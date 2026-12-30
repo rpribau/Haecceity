@@ -7,7 +7,9 @@
 **An agent harness for your terminal and your browser that learns your project.**<br>
 Any model on any provider. The command is `hae`.
 
-Alpha · 0.3.1 (stable) · MIT · macOS and Linux
+Alpha · 0.3.2 (stable) · MIT · macOS and Linux
+
+Documentation: [English](docs/site/en/what-is-haecceity.md) · [Español](docs/site/es/what-is-haecceity.md)
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/assets/web-chat-dark.png">
@@ -31,7 +33,8 @@ project, and the harness works to know *this* project, not projects in general.
   a key, kept on your machine. The agent reads it through a tool that answers with `file:line` evidence.
 - **It uses any model.** NVIDIA (the default), OpenRouter, OpenAI, Anthropic, local servers such as Ollama, or any
   OpenAI-compatible endpoint.
-- **It works where you do.** A terminal UI, a web UI, a headless command for scripts, and an editor protocol.
+- **It works where you do.** A terminal UI, a web UI, a desktop app on macOS, a headless command for scripts, and an editor
+  protocol.
 
 ## Install
 
@@ -42,11 +45,24 @@ curl --proto '=https' --tlsv1.2 -fsSL https://raw.githubusercontent.com/rpribau/
 The script picks the build for your machine (macOS arm64 or x86_64; Linux x86_64 or aarch64 with glibc 2.35 or
 newer), checks its SHA-256 against the release's `SHA256SUMS`, and puts `hae` in `~/.local/bin`. It never uses `sudo`
 and never edits your shell profile: if the folder is not on your `PATH` it prints the line to add. `HAE_VERSION=0.3.0`
-picks a version, `HAE_INSTALL_DIR` another folder, `--uninstall` removes the binary.
+picks a version, `HAE_INSTALL_DIR` another folder, `--uninstall` removes what it installed.
 
-**0.3.1 is the stable release**, and it is what the line above installs. To update from an earlier version, 0.3.0 or a
-0.3.1 pre-release, run the same line again: it replaces `hae` and leaves your settings, keys and sessions as they are.
+On macOS, from 0.3.2 on, it also installs the **desktop app**, `Haecceity` in the Applications folder of your home
+(`~/Applications`); put `HAE_NO_APP=1` before `sh` to leave it out. The app is not signed by Apple, so this line is the only
+way to get it: there is no app to download with a browser.
+
+On Linux, from 0.3.2 on, the same line also installs the desktop app as a **preview**: it is built and smoke-tested on CI
+under X11 only, Wayland is untested, and no person has tried it yet. It needs WebKitGTK 4.1
+(`libwebkit2gtk-4.1-0` on Ubuntu and Debian); `hae` itself does not. `HAE_NO_APP=1` leaves it out.
+
+**0.3.2 is the stable release**, and it is what the line above installs. To update from an earlier version (0.3.1, 0.3.0 or a
+pre-release, none of which has `hae update`), run the same line again: it replaces `hae` and leaves your settings, keys and sessions as they are. Quit the
+desktop app first. If `~/.local/bin/hae` is a link you made yourself, remove it before: the script does not write through a link.
 What changed and the known limits are in the release notes ([`CHANGELOG.md`](CHANGELOG.md)).
+
+From 0.3.2 on, `hae update` updates, and the desktop app has an **Update** button. Once a day Haecceity asks GitHub whether a new version is
+out; it sends nothing about you, installs nothing by itself, and `HAE_NO_UPDATE_CHECK=1` switches it off
+([Updating](docs/site/en/updating.md)).
 
 ### Building from source
 
@@ -94,21 +110,24 @@ The web UI (`hae serve`) has the same set-up:
 
 ```text
 $ hae doctor
-ok    config      no config file, the defaults apply
+ok    config      no settings file yet, the built-in values apply
 fail  api key     nvidia: absent (tried NVIDIA_API_KEY)
-                  fix: export NVIDIA_API_KEY=<your key>, or use another provider (https://github.com/rpribau/Haecceity/blob/main/docs/PROVIDERS.md)
+                  fix: save a key: web page, Settings › Providers and keys, or hae key set nvidia; other ways and other providers: https://github.com/rpribau/Haecceity/blob/main/docs/PROVIDERS.md
 warn  models      not checked: no key
 ok    data dir    ~/.local/share/hae writable
 ok    state dir   ~/.local/state/hae writable
 ok    git         git version 2.56.1
+ok    isolation   on: the commands the agent runs cannot read your stored keys or .env files, or change Haecceity's settings
 ok    web bundle  web UI 3230175347f5 (alpha), wire 1
-5 ok, 1 warn, 1 fail
+ok    update      not checked yet
+7 ok, 1 warn, 1 fail
 ```
 
 Then, in the project folder:
 
 ```sh
 hae serve --open                                          # the web UI, on 127.0.0.1, paired with a one-time link
+hae app                                                   # the same page in a window of its own (macOS)
 hae run --check "cargo test" "fix the failing test"       # one headless turn; exit 4 if your check fails
 hae --model openrouter/<model>                            # any provider/model
 ```
@@ -122,10 +141,13 @@ hae --model openrouter/<model>                            # any provider/model
 | Ollama, LM Studio, vLLM, llama.cpp | none | `ollama/<model>`, `lmstudio/…`, `vllm/…`, `llamacpp/…` |
 | Any OpenAI-compatible endpoint | yours | a `providers` entry in `~/.config/hae/hae.jsonc` |
 
-Keys are read from your config, the environment, then the key file the set-up and `hae key set` write; they are
-never written to logs, sessions or the project, and no process `hae` starts inherits them. Settings live in
-`~/.config/hae/hae.jsonc`. Everything about providers,
+Keys are read from your settings file, the environment, then the key file the set-up and `hae key set` write; they are
+never written to logs, sessions or the project, and no process `hae` starts inherits them. Everything about providers,
 local servers, thinking levels and timeouts: [`docs/PROVIDERS.md`](docs/PROVIDERS.md).
+
+**Change a setting** in the web page: `hae serve --open`, then **Settings**. Every change is listed there and can be
+undone, and one that makes Haecceity less careful asks first. What the page writes is a file you can also edit
+yourself, `~/.config/hae/hae.jsonc` (comments stay): [`docs/WEB-UI.md`](docs/WEB-UI.md#settings).
 
 ## See it work
 
@@ -190,7 +212,7 @@ observed. This is the interface playing a scripted turn, one frame every 0.7 s:
 <tr>
 <td width="50%" valign="top">
 
-**Knowledge map.** The web UI draws the graph; the terminal prints it as a tree. A sample map shaped like this
+**Knowledge map.** The web UI draws the graph; the terminal has a map you walk with the keys, and `hae knowledge` prints it as a tree. A sample map shaped like this
 repository's.<br><br>
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/assets/web-knowledge-dark.png">
@@ -231,7 +253,9 @@ repository's.<br><br>
 </table>
 
 - **Terminal UI** (`hae`): streamed answers, tool calls and diffs, permission modes on Shift+Tab, `/help` for the
-  slash commands, `hae --continue` to resume. The first run, the empty screen of a project, and a turn waiting on
+  slash commands, `hae --continue` to resume. `@path` and `/attach` send files and pictures with a message, Ctrl+S steers a
+  running turn, `/rewind` goes back in the chat and puts the files back. `HAE_SCREEN_READER=1` makes it linear for a screen
+  reader (not tried with one by a person yet). The first run, the empty screen of a project, and a turn waiting on
   an edit, as the tests draw them (test data):
 
 <p align="center">
@@ -251,15 +275,19 @@ repository's.<br><br>
 </picture>
 </p>
 
-- **Web UI** (`hae serve`): the same engine in your browser, on `127.0.0.1` only, paired with a one-time link, no
-  cookies. Every ask goes through the same rules as the terminal. Alpha: [`docs/WEB-UI.md`](docs/WEB-UI.md).
+- **Web UI** (`hae serve`): the same engine in your browser, with all your projects in the sidebar and chats that need no folder, on `127.0.0.1` only, paired with a one-time link, no
+  cookies. Every ask goes through the same rules as the terminal. Files, pictures and pages go with a message, a message can
+  steer a running turn, you can go back in a chat, and a terminal of your own opens under it. Alpha:
+  [`docs/WEB-UI.md`](docs/WEB-UI.md).
+- **Desktop app** (its icon, or `hae app`; macOS): that page in a window, with no port and no pairing. It opens on a chat and asks for no folder.
+  [`docs/WEB-UI.md`](docs/WEB-UI.md#the-desktop-app-macos).
 - **Headless** (`hae run`): one turn, the answer on stdout; `--format json` prints one event per line; `--check` runs
   your command after the turn and sets the exit code. It starts in auto mode, where only the harness's own guards
   ask (see Safety). Editors that speak the Agent Client Protocol use `hae acp`.
 - **Knowledge core**: modules, files, symbols, documents, config keys, dependencies, commits and your past sessions,
   each fact with its evidence and where it came from. Symbols come from Rust, TypeScript, JavaScript, Python, Go,
-  Bash, Swift, C, C++ and C#; packages from Cargo, npm, Python, Go, SwiftPM, CMake, Meson, Make and .NET projects. Secrets the harness knows of are scrubbed before anything is
-  stored. Your past chats are on the map too: which chat made a file or a commit, your notes, forget; a
+  Bash, Swift, C, C++, C#, Java, Kotlin, Ruby and PHP; packages from Cargo, npm, Python, Go, SwiftPM, CMake, Meson, Make,
+  .NET, Maven, Gradle, Bundler and Composer projects. Secrets the harness knows of are scrubbed before anything is stored. Your past chats are on the map too: which chat made a file or a commit, your notes, forget; a
   model reads of them only a short, framed quote.
   [`docs/KNOWLEDGE.md`](docs/KNOWLEDGE.md).
 - **Web engine**: the model gets `web_search` and `webfetch`, answered by asking public sites' own search interfaces
@@ -312,7 +340,7 @@ repository's.<br><br>
 - `bash` is not confined to the project: once a command is allowed it runs as you. For a repository you do not trust,
   keep `"bash": "ask"` and avoid auto mode (the default of `hae run`), `--auto` and `--yolo`.
 - On macOS and Linux, every command the agent runs is under a policy that keeps it from Haecceity's own
-  stored keys, sign-ins and settings, and from `.env` files (it still reads and writes your other files). It is a layer beside the other
+  stored keys, sign-ins and settings, from `.env` files, and from your browsers' folders (it still reads and writes your other files). It is a layer beside the other
   checks, not a guarantee. On Linux it needs kernel 5.14 or later (Ubuntu 22.04, Debian 12, Fedora 35, RHEL 9) and a
   user that is not root; where it is off, Haecceity says so at start. Its tests run on Ubuntu 22.04 and 24.04 only.
   Windows has no such isolation yet.
@@ -331,6 +359,7 @@ Haecceity is **alpha**: commands, settings and on-disk formats may change before
 | Agent loop, prompt and tuning | Measured on NVIDIA Nemotron only |
 | OpenRouter, OpenAI, Anthropic, local servers | Tested against mock servers, not measured live |
 | Web UI | Alpha; tested in Chrome on macOS only |
+| Desktop app | Alpha; macOS only, not signed by Apple |
 | Knowledge core, web engine | Alpha; web search quality not measured with a real model |
 | Teams | Experimental; GitHub (github.com) and your own Gitea; tested with two accounts on a real self-hosted Gitea, and with a fake GitHub |
 | `claude-subscription` provider | Experimental; uses your Claude Code CLI |

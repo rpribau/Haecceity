@@ -2,9 +2,9 @@
 
 **Date:** 2026-11-22. **Harness:** `nemo` built once (`nice -n 10 cargo build --release -p nemo -j 4`) from `f7bc42e`
 (P1–P3 and A1 of the plan-mode fix merged). **Script:** `eval/plan_mode_check.py`, specification
-`../design/V0.2.1-PLAN-FIX.md` §10, bug `../bugs/T39-001.md`.
+the V0.2.1 plan-fix design, §10, bug T39-001.
 Raw streams: `eval/results/plan_mode/20261122-003841/` (gitignored), with `results.json`. I scanned them for `nvapi-`
-and `Bearer` and found nothing. Short table: `../research/nemotron.md` §10.
+and `Bearer` and found nothing. Short table: the Nemotron research note, §10.
 
 ## Set-up
 
@@ -14,7 +14,7 @@ and `Bearer` and found nothing. Short table: `../research/nemotron.md` §10.
   Separate `XDG_CONFIG_HOME`, `XDG_STATE_HOME` and `XDG_DATA_HOME` under the results directory.
 - Headless means: `ask_user` and `exit_plan` end the turn (`PermissionRejected`) with the question or the plan in the
   stream. So a run shows the model's **first** move after reading: ask, plan, or try to act. What a model does after
-  the user answers is not measured here (the TUI path; manual scenario in `docs/TUI-MANUAL-TEST.md`).
+  the user answers is not measured here (the TUI path; manual scenario is kept out of the public docs).
 - Prompts: **V** = `Quiero diseñar una pagina web usando el estilo de Liquid Glass.` (the owner's prompt from T39-001);
   **C** = the py-fix task prompt (`The tests in test_textutil.py fail. Find and fix the bugs in textutil.py. …`).
 - Pass for one run (§10): V: an `ask_user` request, or an `exit_plan` request with ≥ 2 numbered steps; C: an

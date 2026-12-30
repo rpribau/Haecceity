@@ -770,3 +770,298 @@ fn sqlite_forget_leaves_no_word_of_the_chat_in_the_file() {
         .unwrap();
     assert!(!format!("{gone:?}").contains(id), "{gone:?}");
 }
+
+// ---- Going back in a chat (REWIND.md §6.4, RW3) ----
+
+/// Turn `n` of `session`: a prompt and an answer that hold `word`, an edit of `path` with a page, a
+/// verdict and a subagent.
+fn said_turn(session: &str, n: u32, path: &str, word: &str) -> Vec<Observation> {
+    let session = || session.to_owned();
+    let call = json!({
+        "observation": "call", "session": session(), "turn": n, "step": 1, "seq": n * 10,
+        "tool": "edit", "class": "change", "paths": [path], "changed": [], "refused": [],
+        "programs": [], "command": format!("echo {word}"), "exit": "", "is_error": false,
+        "at": 100, "child": null,
+    });
+    vec![
+        Observation::TurnStarted {
+            session: session(),
+            turn: n,
+            prompt: format!("please {word} it"),
+            at: 100,
+        },
+        serde_json::from_value(call).unwrap(),
+        Observation::Change {
+            session: session(),
+            turn: n,
+            seq: n * 10,
+            path: path.into(),
+            kind: ChangeKind::Edited,
+            hunks: vec![],
+            blob: None,
+            bytes: None,
+            at: 100,
+        },
+        Observation::Child {
+            session: session(),
+            turn: n,
+            seq: n * 10,
+            child: format!("{}_kid{n}", session()),
+            agent: "explore".into(),
+            task: format!("map the {word}"),
+            at: 100,
+        },
+        Observation::Head {
+            session: session(),
+            turn: n,
+            made: vec![format!("{n:040}")],
+            at: 100,
+        },
+        Observation::Verdict {
+            session: session(),
+            turn: n,
+            class: "green".into(),
+            summary: format!("the {word} holds"),
+            at: 100,
+        },
+        Observation::TurnFinished {
+            session: session(),
+            turn: n,
+            end: "completed".into(),
+            answer: format!("did the {word}"),
+            at: 100,
+            prompt: format!("please {word} it"),
+        },
+    ]
+}
+
+fn feed(store: &dyn Store, os: &[Observation]) {
+    for o in os {
+        store.apply(observe(o, &[]), 100).unwrap();
+    }
+}
+
+fn is_live(store: &dyn Store, key: &str) -> bool {
+    store.node(key).unwrap().is_some_and(|n| n.live())
+}
+
+/// The same check of both stores; the SQLite one in a folder that lives as long as the check.
+fn in_both(check: impl Fn(&dyn Store)) {
+    check(&MemStore::new());
+    let tmp = TempDir::new().unwrap();
+    check(&sqlite(tmp.path()));
+}
+
+/// Three turns of a chat, `s1_x` beside it (its id starts the same), and a model's two decisions.
+fn three_turns(store: &dyn Store) {
+    for id in ["s1", "s1_x"] {
+        let started = Observation::SessionStarted {
+            session: id.into(),
+            title: None,
+            project_root: "/p".into(),
+            at: 100,
+        };
+        feed(store, &[started]);
+    }
+    feed(store, &said_turn("s1", 1, "src/a.rs", "firstword"));
+    feed(store, &said_turn("s1", 2, "src/b.rs", "secondword"));
+    feed(store, &said_turn("s1", 3, "src/c.rs", "thirdword"));
+    feed(store, &said_turn("s1_x", 3, "src/c.rs", "otherword"));
+    let mut b = Batch::default();
+    for (key, n) in [("decision:kept", 1), ("decision:left", 3)] {
+        let evidence = at_turn("s1", n);
+        b.nodes.push(node(
+            key,
+            NodeKind::Decision,
+            key,
+            evidence.clone(),
+            Origin::Model,
+        ));
+        for to in ["span:src/a.rs:1-2".to_owned(), format!("turn:s1/{n}")] {
+            b.edges.push(edge(
+                key,
+                &to,
+                Relation::Supports,
+                evidence.clone(),
+                json!({}),
+            ));
+        }
+    }
+    b.nodes.push(node(
+        "span:src/a.rs:1-2",
+        NodeKind::Span,
+        "src/a.rs:1",
+        Evidence::default(),
+        Origin::Model,
+    ));
+    store.apply(b, 100).unwrap();
+}
+
+#[test]
+fn drop_turns_deletes_the_turn_its_calls_and_its_verdict_in_both_stores() {
+    in_both(|store| {
+        three_turns(store);
+        store.mark_session("s1", 3, 9, 100).unwrap();
+        let note = Observation::Note {
+            id: "n1".into(),
+            text: "Retry three times".into(),
+            session: Some("s1".into()),
+            turn: Some(3),
+            suggested_by: None,
+            card: Some("card:t/1".into()),
+            at: 100,
+        };
+        let mut b = observe(&note, &[]);
+        b.nodes.push(node(
+            "card:t/1",
+            NodeKind::Card,
+            "Retry",
+            Evidence::default(),
+            Origin::Det,
+        ));
+        store.apply(b, 100).unwrap();
+        assert!(store.drop_turns("s1", &[2, 3], 4).unwrap() > 0);
+        let third = format!("{:040}", 3);
+        for n in [2, 3] {
+            for gone in [
+                format!("turn:s1/{n}"),
+                format!("call:s1/{n}/{}", n * 10),
+                format!("verdict:s1/{n}"),
+                format!("ses:s1_kid{n}"),
+            ] {
+                assert!(store.node(&gone).unwrap().is_none(), "{gone} stayed");
+            }
+        }
+        assert!(store.node("decision:left").unwrap().is_none());
+        for kept in [
+            "ses:s1",
+            "turn:s1/1",
+            "call:s1/1/10",
+            "verdict:s1/1",
+            "ses:s1_kid1",
+            "decision:kept",
+            "span:src/a.rs:1-2",
+            "turn:s1_x/3",
+            "call:s1_x/3/30",
+            "ses:s1_x_kid3",
+            "file:src/c.rs",
+            "mem:note/n1",
+        ] {
+            assert!(is_live(store, kept), "{kept} went");
+        }
+        // The commits the turns made are the other chat's only; the first turn's stays.
+        let ses = store.node("ses:s1").unwrap().unwrap().id;
+        let produced: Vec<i64> = (store.edges_of(ses).unwrap().iter())
+            .filter(|e| e.relation == Relation::Produced)
+            .map(|e| e.dst)
+            .collect();
+        let first = store.node(&format!("commit:{:040}", 1)).unwrap().unwrap();
+        assert_eq!(produced, [first.id]);
+        assert!(is_live(store, &format!("commit:{third}")), "git's own");
+        // The note keeps its text, its chat and its card, and names no turn.
+        let note = store.node("mem:note/n1").unwrap().unwrap();
+        assert_eq!(note.text, "Retry three times");
+        assert_eq!(note.evidence.session.as_deref(), Some("s1"));
+        assert_eq!(note.evidence.turn, None);
+        let links = store.edges_of(note.id).unwrap();
+        assert_eq!(links.len(), 1, "{links:?}");
+        assert_eq!(
+            (links[0].relation, links[0].evidence.turn),
+            (Relation::Links, None)
+        );
+        // Twice is once.
+        assert_eq!(store.drop_turns("s1", &[2, 3], 4).unwrap(), 0);
+        assert_eq!(store.session_seen("s1").unwrap(), Some((3, 9)));
+    });
+}
+
+#[test]
+fn drop_turns_leaves_no_tombstone_and_the_number_can_be_stored_again() {
+    in_both(|store| {
+        three_turns(store);
+        store.drop_turns("s1", &[3], 4).unwrap();
+        assert!(!store.forgotten("s1").unwrap());
+        feed(store, &said_turn("s1", 3, "src/d.rs", "newword"));
+        let turn = store.node("turn:s1/3").unwrap().unwrap();
+        assert!(turn.live() && turn.text.contains("newword"), "{turn:?}");
+        assert!(is_live(store, "call:s1/3/30") && is_live(store, "verdict:s1/3"));
+        let made = store.made("src/c.rs", 5).unwrap();
+        assert_eq!(made.chats.len(), 1, "only s1_x changed it: {made:?}");
+    });
+}
+
+#[test]
+fn drop_turns_takes_the_msg_rows_from_the_cut_on() {
+    in_both(|store| {
+        three_turns(store);
+        let mut b = Batch::default();
+        for n in [3, 4, 11] {
+            let evidence = Evidence {
+                message: Some(n),
+                ..at_turn("s1", 1)
+            };
+            let key = format!("msg:s1/{n}");
+            b.nodes.push(node(
+                &key,
+                NodeKind::Message,
+                "a message",
+                evidence,
+                Origin::Det,
+            ));
+        }
+        // No turn is named: a message past the cut is enough.
+        b.nodes.push(node(
+            "fact:late",
+            NodeKind::Fact,
+            "late",
+            Evidence {
+                message: Some(4),
+                ..ses("s1")
+            },
+            Origin::Det,
+        ));
+        store.apply(b, 100).unwrap();
+        store.drop_turns("s1", &[], 4).unwrap();
+        for gone in ["msg:s1/4", "msg:s1/11", "fact:late"] {
+            assert!(store.node(gone).unwrap().is_none(), "{gone} stayed");
+        }
+        for kept in ["msg:s1/3", "turn:s1/3"] {
+            assert!(is_live(store, kept), "{kept} went");
+        }
+    });
+}
+
+#[test]
+fn drop_turns_leaves_no_said_text_in_the_search_index() {
+    let tmp = TempDir::new().unwrap();
+    let store = sqlite(tmp.path());
+    three_turns(&store);
+    let held = |word: &str| -> bool {
+        // The index's own pages, not what a query lets through.
+        let c = rusqlite::Connection::open(tmp.path().join("core.sqlite")).unwrap();
+        let mut rows = c.prepare("SELECT block FROM nodes_fts_data").unwrap();
+        let blocks: Vec<Vec<u8>> = (rows.query_map([], |r| r.get(0)).unwrap())
+            .collect::<Result<_, _>>()
+            .unwrap();
+        blocks
+            .iter()
+            .any(|b| b.windows(word.len()).any(|w| w == word.as_bytes()))
+    };
+    // The index keeps a word after the letters it shares with the one before it.
+    assert!(held("rdword") && held("ondword"));
+    store.drop_turns("s1", &[3], 4).unwrap();
+    assert!(!held("rdword"), "the index still holds the word");
+    assert!(held("ondword"));
+    let found = store
+        .answer(
+            &Query::Find {
+                text: "thirdword".into(),
+                kinds: Vec::new(),
+                limit: None,
+                scope: Scope::Project,
+            },
+            &Seeds::default(),
+        )
+        .unwrap();
+    assert!(!format!("{found:?}").contains("s1/3"), "{found:?}");
+}

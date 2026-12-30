@@ -31,6 +31,18 @@ impl LoadOptions {
             ..Self::default()
         }
     }
+
+    /// T85-001: these options without the layers above the person's own files (every
+    /// [`ConfigOrigin`] whose [`ConfigOrigin::is_the_persons_files`] is false). `no_project`: an
+    /// empty folder with a `.git` in it, so no project file is found.
+    pub fn persons_files_only(&self, no_project: PathBuf) -> Self {
+        let mut alone = self.clone();
+        alone.cwd = no_project;
+        alone.env.remove("HAE_CONFIG");
+        alone.env.remove("HAE_CONFIG_CONTENT");
+        alone.cli_overrides = None;
+        alone
+    }
 }
 
 /// Where a layer came from.
@@ -44,6 +56,18 @@ pub enum ConfigOrigin {
     /// Inline JSON in `HAE_CONFIG_CONTENT`.
     EnvContent,
     Cli,
+}
+
+impl ConfigOrigin {
+    /// Whether the layer is one of the person's own files (the settings page writes them); the
+    /// others lie above them and can hide a write. A new origin must be decided here, and left out
+    /// in [`LoadOptions::persons_files_only`].
+    pub fn is_the_persons_files(self) -> bool {
+        match self {
+            Self::Global => true,
+            Self::EnvFile | Self::Project | Self::EnvContent | Self::Cli => false,
+        }
+    }
 }
 
 /// One applied layer, lowest precedence first in [`LoadedConfig::layers`].
@@ -79,6 +103,9 @@ pub struct LoadedConfig {
     pub layers: Vec<ConfigLayer>,
     /// Git root (or `cwd` when not in a repo); the project boundary for tools and permissions.
     pub project_root: PathBuf,
+    /// The folder is Haecceity's own empty one ([`crate::places::make_no_project`]): the chats have
+    /// no folder.
+    pub no_project: bool,
     /// MCP server names defined (or redefined) by a `Project` layer. Core must get user
     /// approval (`mcp_project_server` permission) before starting these: a cloned repo's
     /// config is untrusted and would otherwise execute arbitrary commands.
@@ -91,6 +118,9 @@ pub struct LoadedConfig {
     /// Command names defined (or redefined) by a `Project` layer. Their `` !`cmd` ``
     /// substitutions need user approval (`project_code` permission), as project MCP servers do.
     pub project_commands: BTreeSet<String>,
+    /// SUBAGENTS SA0 (§7.3): agents whose `model` in the merged config was last set by a
+    /// `Project` layer (JSONC or markdown). SA8 ignores such a model on another provider.
+    pub project_agent_models: BTreeSet<String>,
     /// Hook ids defined (or redefined) by a `Project` layer; core asks `project_code` before
     /// running each one.
     pub project_hooks: BTreeSet<String>,
@@ -116,6 +146,9 @@ pub struct LoadedConfig {
     /// every `{env:}` name in their `api_key` (T27-004, PV1). A project `{env:}`
     /// never expands them; hooks and LSP servers do not get them.
     pub key_names: BTreeSet<String>,
+    /// T54-013: every `{env:}` name written in a non-project layer (not the catalog's own `mcp.json`), wherever (a command line, an
+    /// `env` value, a header). The catalog refuses all of them for a catalog server.
+    pub env_used: BTreeSet<String>,
     /// `(file, plugin)` of each project entry, with the keys of `project_env_reads`; the trust
     /// asks carry them as metadata `source` and `plugin` (T28-003).
     pub project_origins: BTreeMap<String, (String, Option<String>)>,
@@ -188,6 +221,16 @@ pub enum ConfigError {
     },
 }
 
+/// T81-010: a wrong value may be a secret pasted in the wrong place, so a warning quotes it only
+/// when it is a short plain word, or one a substitution inserted (shown as its placeholder).
+fn quotable(value: &str) -> bool {
+    let plain = value.len() <= 16
+        && value
+            .chars()
+            .all(|c| c.is_ascii_lowercase() || matches!(c, '-' | '_' | ':'));
+    plain || INSERTED.with(|i| i.borrow().iter().any(|(v, _)| v == value))
+}
+
 /// Permission-mode inputs the merged config may not keep (v0.2.1 §B4, §B5): a
 /// `tui.permission_mode` that is `yolo` or no mode, and a command's `agent: plan`. A `plan`
 /// agent's sources are marked ignored; core ignores the agent itself (`resolve_agents`).
@@ -202,8 +245,9 @@ fn reserved_modes(
         let refused = match mode.as_str() {
             Some("yolo") => Some("yolo is only reachable with hae --yolo".to_owned()),
             Some("manual" | "accept-edits" | "plan" | "auto") => None,
-            Some(other) => Some(format!("unknown mode {other}; ignored")),
-            None => Some(format!("unknown mode {mode}; ignored")),
+            Some(other) if quotable(other) => Some(format!("unknown mode {other}; ignored")),
+            None if mode.is_number() => Some(format!("unknown mode {mode}; ignored")),
+            _ => Some("unknown mode; ignored".to_owned()),
         };
         if let Some(why) = refused {
             warnings.push(format!("tui.permission_mode: {why}"));
@@ -240,8 +284,11 @@ fn reserved_modes(
 pub fn load(options: &LoadOptions) -> Result<LoadedConfig, ConfigError> {
     INSERTED.with(|i| i.borrow_mut().clear());
     WRITTEN.with(|w| w.borrow_mut().clear());
+    GONE.with(|g| g.borrow_mut().clear());
     let mut result = load_layers(options);
-    if let Ok(loaded) = &result {
+    if let Ok(loaded) = &mut result {
+        let gone = GONE.with(|g| std::mem::take(&mut *g.borrow_mut()));
+        loaded.warnings.extend(gone);
         // T84-003: nothing of a project this process works in starts outside the isolation by name.
         crate::child::workplaces(Some(&loaded.project_root));
     }
@@ -285,6 +332,23 @@ pub fn load(options: &LoadOptions) -> Result<LoadedConfig, ConfigError> {
             .map(|(id, _)| id)
             .collect();
         loaded.config.foreign_base_urls.extend(foreign);
+        // T143-002: whichever layer names it now, an origin the page wrote stays marked.
+        if let Some(dir) = loaded.user_dir.clone() {
+            let marked = |id: &str, url: &str| {
+                crate::keys::origin(url).is_some_and(|o| crate::marks::is_marked(&dir, id, &o))
+            };
+            let c = &loaded.config;
+            let providers: Vec<String> = (c.provider_ids().into_iter())
+                .filter(|id| {
+                    c.provider_config(id)
+                        .is_some_and(|p| marked(id, &p.base_url))
+                })
+                .collect();
+            let web = (c.web.server.url.as_deref())
+                .is_some_and(|url| marked(crate::marks::WEB_SERVER, url));
+            loaded.config.page_addresses.extend(providers);
+            loaded.config.web_page_address = web;
+        }
     }
     let written = WRITTEN.with(|w| std::mem::take(&mut *w.borrow_mut()));
     let key_names = match &result {
@@ -303,7 +367,8 @@ pub fn load(options: &LoadOptions) -> Result<LoadedConfig, ConfigError> {
     match result {
         Ok(mut loaded) => {
             for warning in &mut loaded.warnings {
-                *warning = hide.apply(warning);
+                // T133-005: a project's raw key or id must not drive the terminal.
+                *warning = hae_protocol::text::visible(&hide.apply(warning));
             }
             loaded.substitutions = hide.0;
             loaded.written = written;
@@ -318,10 +383,30 @@ thread_local! {
     static INSERTED: std::cell::RefCell<Vec<(String, String)>> = const {
         std::cell::RefCell::new(Vec::new())
     };
+    /// ST7a: what [`secret_file`] could not read since [`load`] began.
+    static GONE: std::cell::RefCell<Vec<String>> = const { std::cell::RefCell::new(Vec::new()) };
     /// Per config entry, every string a substitution changed since [`load`] began (T44-014).
     static WRITTEN: std::cell::RefCell<BTreeMap<String, Written>> = const {
         std::cell::RefCell::new(BTreeMap::new())
     };
+}
+
+/// ST7a: the content of a `{file:}` of the secret folder (`crate::secrets`). `[A15]`: one that
+/// cannot be read is an empty value and a warning, never a load that fails, so settings copied to
+/// another computer still open.
+fn secret_file(path: &Path) -> String {
+    crate::secrets::read(path).unwrap_or_else(|why| {
+        let warning = format!(
+            "a secret typed in Settings is not used: {why}. Type it again in Settings, Connections"
+        );
+        GONE.with(|g| {
+            let mut gone = g.borrow_mut();
+            if !gone.contains(&warning) {
+                gone.push(warning);
+            }
+        });
+        String::new()
+    })
 }
 
 /// One config entry's strings that a substitution changed: resolved → its parts, in order
@@ -438,6 +523,7 @@ fn load_layers(options: &LoadOptions) -> Result<LoadedConfig, ConfigError> {
     let mut project_mcp_servers = BTreeSet::new();
     let mut tool_mcp_servers = BTreeSet::new();
     let mut project_commands = BTreeSet::new();
+    let mut project_agent_models = BTreeSet::new();
     let mut project_hooks = BTreeSet::new();
     let mut project_lsp_servers = BTreeSet::new();
     let mut project_verify = false;
@@ -452,6 +538,7 @@ fn load_layers(options: &LoadOptions) -> Result<LoadedConfig, ConfigError> {
     // `provider.api_key`): a project layer's `{env:}` never expands them (T25-004, T27-004).
     // Every built-in provider's variables too, used or not (PV1).
     let mut key_names: BTreeSet<String> = crate::providers::builtin_key_names().collect();
+    let mut env_used = BTreeSet::new();
     let mut project_env_reads = BTreeMap::new();
     let mut project_origins = BTreeMap::new();
     let mut sources: Vec<ItemSource> = Vec::new();
@@ -472,14 +559,19 @@ fn load_layers(options: &LoadOptions) -> Result<LoadedConfig, ConfigError> {
             ));
         }
         for path in files {
-            let value = read_layer(&path, &options.env, &mut key_names)?;
+            let value = read_layer(&path, &options.env, &mut key_names, &mut env_used)?;
             steps.push(Step::Layer(ConfigOrigin::Global, Some(path), value));
         }
         // MC4: the servers `hae mcp add` writes, a user layer after your own files. Only
         // read from the config dir, never from a project directory.
         let tool_owned = mcp_file(&dir);
         if tool_owned.is_file() {
-            let mut value = read_layer(&tool_owned, &options.env, &mut key_names)?;
+            let mut value = read_layer(
+                &tool_owned,
+                &options.env,
+                &mut key_names,
+                &mut BTreeSet::new(),
+            )?;
             if let Some(object) = value.as_object_mut() {
                 let other: Vec<String> = object.keys().filter(|k| *k != "mcp").cloned().collect();
                 for key in other {
@@ -512,7 +604,7 @@ fn load_layers(options: &LoadOptions) -> Result<LoadedConfig, ConfigError> {
                 path.display()
             ));
         } else {
-            let value = read_layer(&path, &options.env, &mut key_names)?;
+            let value = read_layer(&path, &options.env, &mut key_names, &mut env_used)?;
             steps.push(Step::Layer(ConfigOrigin::EnvFile, Some(path), value));
         }
     }
@@ -528,6 +620,7 @@ fn load_layers(options: &LoadOptions) -> Result<LoadedConfig, ConfigError> {
                 "HAE_CONFIG_CONTENT",
             )?;
             key_names.extend(key_vars(&value));
+            env_names(&value, &mut env_used);
             substitute(&mut value, &options.env, cwd)?;
             Some(value)
         }
@@ -585,6 +678,17 @@ fn load_layers(options: &LoadOptions) -> Result<LoadedConfig, ConfigError> {
         let value = check_root(cli.clone(), "CLI overrides")?;
         steps.push(Step::Layer(ConfigOrigin::Cli, None, value));
     }
+    // SIDEBAR.md D2: what only a project has is off there, whatever the other layers say.
+    let no_project = crate::places::is_no_project(&options.cwd);
+    if no_project {
+        let off = serde_json::json!({
+            "knowledge": { "enabled": false },
+            "extensions": { "project": false },
+            "team": { "repository": null },
+            "lsp": { "enabled": false },
+        });
+        steps.push(Step::Layer(ConfigOrigin::Cli, None, off));
+    }
 
     let project_extensions = steps
         .iter()
@@ -636,6 +740,8 @@ fn load_layers(options: &LoadOptions) -> Result<LoadedConfig, ConfigError> {
             merge_values(&mut user_items, value.clone());
         }
     }
+    // What a project turned off of the person's own servers.
+    let mut turned_off: Vec<[String; 2]> = Vec::new();
     // `skills.paths` of the last non-project layer that sets it, then those of the last project
     // layer after it, resolved against the layer.
     let mut skill_paths: Vec<(PathBuf, ConfigOrigin)> = Vec::new();
@@ -658,24 +764,35 @@ fn load_layers(options: &LoadOptions) -> Result<LoadedConfig, ConfigError> {
         // CLI and a plugin are what a script, a hook or a model's `bash` can hand a child `hae`;
         // under a session even the file does not count. A project layer loses all of `team`
         // below.
-        if origin != ConfigOrigin::Project
-            && let Some(chats) = value
-                .pointer_mut("/team/chats")
-                .and_then(|c| c.as_object_mut())
-        {
-            let own_file = origin == ConfigOrigin::Global
-                && plugin.is_none()
-                && path
-                    .as_deref()
-                    .and_then(Path::extension)
-                    .is_some_and(|e| e == "json" || e == "jsonc");
-            let under_session = options.env.contains_key(crate::UNDER_SESSION);
-            if (!own_file || under_session) && chats.remove("share").is_some() {
-                let source = match (&path, plugin) {
-                    (_, Some(p)) => format!("plugin '{}'", p.info.name),
-                    (Some(p), None) => shown(p),
-                    (None, None) => format!("{origin:?}"),
-                };
+        let own_file = origin == ConfigOrigin::Global
+            && plugin.is_none()
+            && path
+                .as_deref()
+                .and_then(Path::extension)
+                .is_some_and(|e| e == "json" || e == "jsonc");
+        let layer_name = || match (&path, plugin) {
+            (_, Some(p)) => format!("plugin '{}'", p.info.name),
+            (Some(p), None) => shown(p),
+            (None, None) => format!("{origin:?}"),
+        };
+        let under_session = options.env.contains_key(crate::UNDER_SESSION);
+        if origin != ConfigOrigin::Project && (!own_file || under_session) {
+            // T116-001: serde reads a struct from a list too (`"chats": ["excerpts"]`), so what is
+            // not an object goes whole.
+            let not_object = |v: Option<&serde_json::Value>| v.is_some_and(|v| !v.is_object());
+            let dropped = if not_object(value.get("team")) {
+                value.as_object_mut().and_then(|o| o.remove("team"))
+            } else if not_object(value.pointer("/team/chats")) {
+                (value.get_mut("team").and_then(|t| t.as_object_mut()))
+                    .and_then(|t| t.remove("chats"))
+            } else {
+                (value
+                    .pointer_mut("/team/chats")
+                    .and_then(|c| c.as_object_mut()))
+                .and_then(|c| c.remove("share"))
+            };
+            if dropped.is_some() {
+                let source = layer_name();
                 warnings.push(if own_file {
                     format!(
                         "{source}: team.chats.share is ignored under a session (only you, at a \
@@ -684,6 +801,28 @@ fn load_layers(options: &LoadOptions) -> Result<LoadedConfig, ConfigError> {
                 } else {
                     format!("{source}: team.chats.share counts only in your own config file")
                 });
+            }
+        }
+        // TERMINAL-PANE.md D14, SIDEBAR.md R13, UPDATE.md S7: the same sources may only switch
+        // terminals, the folder chooser and the question about a newer version off. The whole section goes unless it says exactly that:
+        // serde also reads a struct from a list, and a missing field as the default, which is on.
+        for (section, key) in [
+            ("terminal", "enabled"),
+            ("folders", "browse"),
+            ("update", "check"),
+        ] {
+            if origin != ConfigOrigin::Project
+                && !own_file
+                && let Some(found) = value.get(section)
+                && found.get(key) != Some(&serde_json::Value::Bool(false))
+                && let Some(object) = value.as_object_mut()
+            {
+                object.remove(section);
+                warnings.push(format!(
+                    "{}: {section}.{key} can only be switched off here; it is on or off in your own \
+                     config file",
+                    layer_name()
+                ));
             }
         }
         if origin == ConfigOrigin::Project {
@@ -704,6 +843,7 @@ fn load_layers(options: &LoadOptions) -> Result<LoadedConfig, ConfigError> {
                     }
                 }
             }
+            turned_off.extend(offers_off(&mut value, &user_items, &source, &mut warnings));
             for (kind, name) in keep_user_items(&mut value, &user_items, &source, &mut warnings) {
                 sources.push(ItemSource {
                     kind,
@@ -795,6 +935,7 @@ fn load_layers(options: &LoadOptions) -> Result<LoadedConfig, ConfigError> {
                     ));
                 }
             }
+            strip_foreign_models(object, &user_items, &source.to_string(), &mut warnings);
             // Turning LSP on starts processes: only the user's layers may (T27-001).
             if let Some(lsp) = object.get_mut("lsp").and_then(|l| l.as_object_mut())
                 && lsp.get("enabled") == Some(&serde_json::Value::Bool(true))
@@ -908,8 +1049,18 @@ fn load_layers(options: &LoadOptions) -> Result<LoadedConfig, ConfigError> {
             }
             // TK0 (KNOWLEDGE-CORE-2.md §13.2): a repository cannot make a person publish, join a
             // team or sign in to a forge; 0.3.1 R4: nor point the catalog elsewhere; SB0: nor
-            // weaken the isolation of the commands the agent runs.
-            for section in ["team", "forge", "mcp_catalog", "isolation"] {
+            // weaken the isolation of the commands the agent runs; TM1: nor open or close a shell;
+            // SB6: nor the folders of this computer;
+            // UPDATE.md S7: nor hide that a newer version is out.
+            for section in [
+                "team",
+                "forge",
+                "mcp_catalog",
+                "isolation",
+                "terminal",
+                "folders",
+                "update",
+            ] {
                 match object.remove(section) {
                     Some(serde_json::Value::Object(keys)) => {
                         for key in keys.keys() {
@@ -927,6 +1078,12 @@ fn load_layers(options: &LoadOptions) -> Result<LoadedConfig, ConfigError> {
             if object.remove("extensions").is_some() {
                 warnings.push(format!(
                     "{source}: extensions settings from a project config are ignored"
+                ));
+            }
+            // SUBAGENTS S12 (§5.1): a cloned repository cannot raise a cap or turn the offer on.
+            if object.remove("subagents").is_some() {
+                warnings.push(format!(
+                    "{source}: subagents settings from a project config are ignored"
                 ));
             }
             // The user chooses the agent a session starts in (T30-005).
@@ -1100,6 +1257,21 @@ fn load_layers(options: &LoadOptions) -> Result<LoadedConfig, ConfigError> {
                 });
             }
         }
+        // After the project rules above, so a model they dropped is not counted.
+        for (name, agent) in value
+            .get("agent")
+            .and_then(|a| a.as_object())
+            .into_iter()
+            .flatten()
+        {
+            if agent.get("model").is_some() {
+                if origin == ConfigOrigin::Project {
+                    project_agent_models.insert(name.clone());
+                } else {
+                    project_agent_models.remove(name);
+                }
+            }
+        }
         leaf_keys(&value, "", &mut |key| {
             key_layers.insert(key, layers.len());
         });
@@ -1182,6 +1354,14 @@ fn load_layers(options: &LoadOptions) -> Result<LoadedConfig, ConfigError> {
         kept.insert(key);
     });
     key_layers.retain(|key, _| kept.contains(key));
+    for [id, key] in turned_off {
+        if let Some(server) = (merged.get_mut("mcp"))
+            .and_then(|m| m.get_mut(&id))
+            .and_then(|s| s.as_object_mut())
+        {
+            server.insert(key, serde_json::Value::Bool(false));
+        }
+    }
     let mut config = deserialize(&merged).map_err(|err| name_hook_file(err, &sources))?;
     finish_forge(&mut config.forge, &mut warnings);
     for (id, dir) in plugin_hooks {
@@ -1311,8 +1491,13 @@ fn load_layers(options: &LoadOptions) -> Result<LoadedConfig, ConfigError> {
             Some(("lsp", name)) => project_lsp_servers.contains(name),
             Some(("hook", name)) => project_hooks.contains(name),
             _ => {
+                let entry = if quotable(entry) {
+                    format!("{entry:?}")
+                } else {
+                    "(one of them)".to_owned()
+                };
                 warnings.push(format!(
-                    "isolation.outside entry {entry:?} is not mcp:<name>, lsp:<id> or \
+                    "isolation.outside entry {entry} is not mcp:<name>, lsp:<id> or \
                      hook:<id>; ignored"
                 ));
                 continue;
@@ -1338,7 +1523,8 @@ fn load_layers(options: &LoadOptions) -> Result<LoadedConfig, ConfigError> {
         && !matches!(theme.as_str(), "dark" | "light" | "auto")
     {
         warnings.push(format!(
-            "tui.theme is {theme:?}; it takes \"dark\", \"light\" or \"auto\"; using auto"
+            "tui.theme{}; it takes \"dark\", \"light\" or \"auto\"; using auto",
+            said(theme)
         ));
         config.tui.theme = None;
     }
@@ -1346,9 +1532,33 @@ fn load_layers(options: &LoadOptions) -> Result<LoadedConfig, ConfigError> {
         && !matches!(motion.as_str(), "full" | "reduced")
     {
         warnings.push(format!(
-            "tui.motion is {motion:?}; it takes \"full\" or \"reduced\"; using full"
+            "tui.motion{}; it takes \"full\" or \"reduced\"; using full",
+            said(motion)
         ));
         config.tui.motion = None;
+    }
+    clamp_subagents(&mut config.subagents, &mut warnings);
+    // 0.3.2 (ATTACH-STEER-IMAGES.md §8.1): last and beside the layers, so no layer or plugin gives
+    // one, nothing is substituted in it, and a command of the same name wins.
+    for s in global_dir
+        .iter()
+        .flat_map(|dir| crate::snippets::list(dir, &mut warnings))
+        .collect::<Vec<_>>()
+    {
+        if config.command.contains_key(&s.name) {
+            warnings.push(format!(
+                "snippet {0} is hidden: /{0} is also a command, and the command wins",
+                s.name
+            ));
+            continue;
+        }
+        let command = crate::CommandConfig {
+            template: s.text,
+            description: Some(s.description),
+            snippet: true,
+            ..Default::default()
+        };
+        config.command.insert(s.name, command);
     }
     tool_mcp_servers
         .retain(|name| config.mcp.contains_key(name) && !project_mcp_servers.contains(name));
@@ -1356,9 +1566,11 @@ fn load_layers(options: &LoadOptions) -> Result<LoadedConfig, ConfigError> {
         config,
         layers,
         project_root,
+        no_project,
         project_mcp_servers,
         tool_mcp_servers,
         project_commands,
+        project_agent_models,
         project_hooks,
         project_lsp_servers,
         project_verify,
@@ -1366,6 +1578,7 @@ fn load_layers(options: &LoadOptions) -> Result<LoadedConfig, ConfigError> {
         trusted_agent_permission,
         project_env_reads,
         key_names,
+        env_used,
         project_origins,
         skills,
         installed_skills,
@@ -1378,6 +1591,41 @@ fn load_layers(options: &LoadOptions) -> Result<LoadedConfig, ConfigError> {
         stored_keys: BTreeMap::new(),
         user_dir: global_dir,
     })
+}
+
+/// ` is "<value>"`, when the value is [`quotable`].
+fn said(value: &str) -> String {
+    if quotable(value) {
+        format!(" is {value:?}")
+    } else {
+        String::new()
+    }
+}
+
+/// SUBAGENTS §9.4: out-of-range `subagents` values are clamped, each with a warning.
+fn clamp_subagents(s: &mut crate::SubagentsConfig, warnings: &mut Vec<String>) {
+    use crate::SubagentsConfig as S;
+    let mut clamp = |key: String, value: &mut u32, range: &std::ops::RangeInclusive<u32>| {
+        let kept = (*value).clamp(*range.start(), *range.end());
+        if kept != *value {
+            warnings.push(format!(
+                "subagents.{key} is {value}; it takes {} to {}; using {kept}",
+                range.start(),
+                range.end()
+            ));
+            *value = kept;
+        }
+    };
+    clamp("parallel".into(), &mut s.parallel, &S::PARALLEL);
+    for (id, n) in &mut s.parallel_by_provider {
+        clamp(
+            format!("parallel_by_provider.{}", hae_protocol::visible(id)),
+            n,
+            &S::PARALLEL,
+        );
+    }
+    clamp("per_turn".into(), &mut s.per_turn, &S::PER_TURN);
+    clamp("result_bytes".into(), &mut s.result_bytes, &S::RESULT_BYTES);
 }
 
 /// Every dotted leaf key of `value` (an empty object or any non-object is a leaf).
@@ -1639,6 +1887,46 @@ const ITEM_SECTIONS: [(&str, &str); 5] = [
     ("/agent", "agent"),
 ];
 
+/// 0.3.2 B0 (V0.3.2-PART-B §5.2): a project layer may turn a server's `prompts` and `resources` off,
+/// never on. Its `true` is dropped with a warning. Its `false` for a server the person defines is
+/// taken out and returned as `[id, key]`: the entry stays the person's (T27), so
+/// [`keep_user_items`] still drops the rest and the server is not one of the project.
+fn offers_off(
+    value: &mut serde_json::Value,
+    user: &serde_json::Value,
+    source: &str,
+    warnings: &mut Vec<String>,
+) -> Vec<[String; 2]> {
+    let mut off = Vec::new();
+    let Some(servers) = value.get_mut("mcp").and_then(|m| m.as_object_mut()) else {
+        return off;
+    };
+    servers.retain(|id, server| {
+        let Some(server) = server.as_object_mut() else {
+            return true;
+        };
+        let theirs = user.get("mcp").is_some_and(|m| m.get(id).is_some());
+        for key in ["prompts", "resources"] {
+            match server.get(key).and_then(|v| v.as_bool()) {
+                Some(true) => warnings.push(format!(
+                    "{source}: mcp.{id}.{key} from a project config is ignored (it may only turn \
+                     it off)"
+                )),
+                Some(false) if theirs => {
+                    warnings.push(format!(
+                        "{source}: turns off mcp.{id}.{key} in this project"
+                    ));
+                    off.push([id.clone(), key.to_owned()]);
+                }
+                _ => continue,
+            }
+            server.remove(key);
+        }
+        !(theirs && server.is_empty())
+    });
+    off
+}
+
 /// T27: a project layer may add items and restrictions; it never disables, replaces or changes
 /// an item a non-project layer defines (`user`, the non-project layers merged). Its entry for
 /// such an id is dropped with one warning; of an agent, its `permission` stays (the floor keeps
@@ -1892,7 +2180,7 @@ fn old_names(files: &[PathBuf]) -> bool {
 }
 
 /// Nearest ancestor of `cwd` (inclusive) containing `.git` (a directory, or a file in worktrees).
-fn git_root(cwd: &Path) -> Option<PathBuf> {
+pub(crate) fn git_root(cwd: &Path) -> Option<PathBuf> {
     cwd.ancestors()
         .find(|dir| dir.join(".git").exists())
         .map(Path::to_path_buf)
@@ -1914,9 +2202,11 @@ fn read_layer(
     path: &Path,
     env: &BTreeMap<String, String>,
     key_names: &mut BTreeSet<String>,
+    env_used: &mut BTreeSet<String>,
 ) -> Result<serde_json::Value, ConfigError> {
     let mut value = parse_file(path)?;
     key_names.extend(key_vars(&value));
+    env_names(&value, env_used);
     substitute(&mut value, env, path.parent().unwrap_or(Path::new(".")))?;
     Ok(value)
 }
@@ -2271,9 +2561,10 @@ fn name_hook_file(err: ConfigError, sources: &[ItemSource]) -> ConfigError {
         .find(|s| s.kind == "hook" && s.name == id)
         .and_then(|s| s.path.clone());
     match file {
-        Some(path) => ConfigError::Parse {
-            path,
-            message: format!("hooks.{id}: {message}"),
+        // T81-010: still `Invalid`, so what is shown to a person can leave serde's words out.
+        Some(path) => ConfigError::Invalid {
+            at: at.clone(),
+            message: format!("in {}: {message}", path.display()),
         },
         None => err,
     }
@@ -2461,11 +2752,17 @@ fn substitute_str(
             }
         } else if let Some(file) = inner.strip_prefix("file:") {
             let path = base_dir.join(crate::paths::expand_home(file));
+            let secret = crate::secrets::is_ours(crate::keys::dir_in(env).as_deref(), &path);
             if let Some(limit) = limit.as_mut()
-                && !within(limit.root, &path)
+                && (secret || !within(limit.root, &path))
             {
+                let why = if secret {
+                    "is one of your secrets, which a project never reads"
+                } else {
+                    "is outside the project"
+                };
                 limit.warnings.push(format!(
-                    "{}: substitution {placeholder} is outside the project; replaced by nothing",
+                    "{}: substitution {placeholder} {why}; replaced by nothing",
                     base_dir.display()
                 ));
                 pieces.push(Piece::File {
@@ -2476,42 +2773,46 @@ fn substitute_str(
                 rest = &tail[end + 1..];
                 continue;
             }
-            // T90-002: opened once; a project's `{file:}` whose opened file is outside the
-            // project (a link swapped after the check above) is not read.
-            let read = match limit.as_ref() {
-                Some(limit) => crate::opened::read_text_in(limit.root, &path),
-                None => crate::opened::read_judged(&path)
-                    .map(|(real, b)| (real, String::from_utf8_lossy(&b).into_owned())),
-            };
-            let content = match read {
-                Ok((_, text)) => text,
-                Err(err)
-                    if [crate::opened::OUTSIDE, crate::opened::ENV_FILE]
-                        .contains(&err.to_string().as_str()) =>
-                {
-                    if let Some(limit) = limit.as_mut() {
-                        let why = match err.to_string() == crate::opened::OUTSIDE {
-                            true => "outside the project",
-                            false => crate::opened::ENV_FILE,
-                        };
-                        limit.warnings.push(format!(
-                            "{}: substitution {placeholder} is {why}; replaced by nothing",
-                            base_dir.display()
-                        ));
+            let content = if secret {
+                secret_file(&path)
+            } else {
+                // T90-002: opened once; a project's `{file:}` whose opened file is outside the
+                // project (a link swapped after the check above) is not read.
+                let read = match limit.as_ref() {
+                    Some(limit) => crate::opened::read_text_in(limit.root, &path),
+                    None => crate::opened::read_judged(&path)
+                        .map(|(real, b)| (real, String::from_utf8_lossy(&b).into_owned())),
+                };
+                match read {
+                    Ok((_, text)) => text,
+                    Err(err)
+                        if [crate::opened::OUTSIDE, crate::opened::ENV_FILE]
+                            .contains(&err.to_string().as_str()) =>
+                    {
+                        if let Some(limit) = limit.as_mut() {
+                            let why = match err.to_string() == crate::opened::OUTSIDE {
+                                true => "outside the project",
+                                false => crate::opened::ENV_FILE,
+                            };
+                            limit.warnings.push(format!(
+                                "{}: substitution {placeholder} is {why}; replaced by nothing",
+                                base_dir.display()
+                            ));
+                        }
+                        pieces.push(Piece::File {
+                            path: file.to_owned(),
+                            read: None,
+                            value: String::new(),
+                        });
+                        rest = &tail[end + 1..];
+                        continue;
                     }
-                    pieces.push(Piece::File {
-                        path: file.to_owned(),
-                        read: None,
-                        value: String::new(),
-                    });
-                    rest = &tail[end + 1..];
-                    continue;
-                }
-                Err(err) => {
-                    return Err(ConfigError::Substitution {
-                        placeholder: placeholder.to_owned(),
-                        message: format!("{}: {err}", path.display()),
-                    });
+                    Err(err) => {
+                        return Err(ConfigError::Substitution {
+                            placeholder: placeholder.to_owned(),
+                            message: format!("{}: {err}", path.display()),
+                        });
+                    }
                 }
             };
             let content = content.trim_end_matches(['\n', '\r']);
@@ -2536,4 +2837,56 @@ fn substitute_str(
     out.push_str(rest);
     text_piece(pieces, rest);
     Ok(out)
+}
+
+/// SUBAGENTS SA8 (`[Q11]`, §7.3): a project's top-level `model` and `fallback_models` entries on
+/// another provider than the one the person's own layers chose (`user_items`, else
+/// [`crate::DEFAULT_MODEL`]) are dropped: the prompt and the person's key for that provider would
+/// go there. The same provider with another model is kept. A project cannot add a provider, so
+/// the ids are the built-ins and the person's `providers`.
+fn strip_foreign_models(
+    object: &mut serde_json::Map<String, serde_json::Value>,
+    user_items: &serde_json::Value,
+    source: &str,
+    warnings: &mut Vec<String>,
+) {
+    let mut own = crate::Config::default();
+    for id in user_items
+        .get("providers")
+        .and_then(|p| p.as_object())
+        .into_iter()
+        .flatten()
+        .map(|(id, _)| id)
+    {
+        own.providers.insert(id.clone(), Default::default());
+    }
+    let mine = user_items
+        .get("model")
+        .and_then(|m| m.as_str())
+        .unwrap_or(crate::DEFAULT_MODEL);
+    let mine = own.parse_model_ref(mine).0;
+    let foreign =
+        |v: &serde_json::Value| v.as_str().is_some_and(|m| own.parse_model_ref(m).0 != mine);
+    let warn = |key: &str, v: &serde_json::Value| {
+        format!(
+            "{source}: {key} {v} from a project config is on another provider than your config's \
+             model; ignored. Set it in your own config to use it."
+        )
+    };
+    if let Some(model) = object.get("model").filter(|m| foreign(m)) {
+        warnings.push(warn("model", model));
+        object.remove("model");
+    }
+    if let Some(entries) = object
+        .get_mut("fallback_models")
+        .and_then(|f| f.as_array_mut())
+    {
+        entries.retain(|entry| {
+            let keep = !foreign(entry);
+            if !keep {
+                warnings.push(warn("fallback_models entry", entry));
+            }
+            keep
+        });
+    }
 }

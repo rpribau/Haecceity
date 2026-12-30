@@ -113,7 +113,7 @@ after 1 step with 21 completion tokens, and its log is gone. That makes 9/24 now
 request changed only through round 1: the 2 prompt lines and the longer `edit` description raised the step-1 prompt from
 3,629 to 3,780-3,810 tokens. The correlation is strong, but these runs cannot show which change causes it. The harness
 gap is certain, though. The new intent reminder looks only for English intent phrases, so it lets a markup answer or an
-empty answer end the turn. Filed as T6-001 (`docs/bugs/T6-001.md`).
+empty answer end the turn. Filed as T6-001.
 
 ## Evidence per tuning change
 

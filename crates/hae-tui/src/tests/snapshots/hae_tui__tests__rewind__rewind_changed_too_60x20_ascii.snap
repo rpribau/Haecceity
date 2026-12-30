@@ -1,0 +1,24 @@
+---
+source: crates/hae-tui/src/tests/rewind.rs
+expression: "frame(&mut s, 60, 20, true)"
+---
+  Go back to before turn 2: "Bump the version, write the
+  changelog and commit it."
+
+  3 turns leave this chat. 7 files go back, 2 stay as they
+  are, and 6 commands are not undone.
+
+    put back Cargo.toml
+             docs/upload.md
+             docs/PANEL.md
+             schema/upload.json
+             docs/samples/ceiling.md
+               deleted: the agent made it
+             CHANGELOG.md
+             crates/tamarind-cli/src/upload.rs
+  What was changed in them since is lost once you send the
+  lines 1-15 of 58 - pgdn
+> go back: the chat and the files
+  enter goes back - left/right chat only, files only
+  a leaves the 2 changed ones - pgdn more - esc the list
+  manual - sonnet-5.6 - high                           hae

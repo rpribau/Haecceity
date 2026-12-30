@@ -68,6 +68,8 @@ async fn start(dir: &Path, script: Vec<Reply>) -> Harness {
         trust_screen: true,
         config_write: true,
         config_reload: None,
+        snippet_ask: false,
+        uploads: Default::default(),
         web: None,
         knowledge: None,
         team: None,
@@ -80,7 +82,11 @@ fn ran(dir: &Path, marker: &str) -> bool {
 }
 
 async fn turn(h: &mut Harness) -> Vec<AgentEvent> {
-    h.send(Op::UserInput { text: "go".into() }).await;
+    h.send(Op::UserInput {
+        text: "go".into(),
+        attachments: Vec::new(),
+    })
+    .await;
     let events = tokio::time::timeout(Duration::from_secs(20), h.collect(&mut |_| Vec::new()))
         .await
         .expect("turn timed out");
@@ -221,6 +227,8 @@ async fn a_remembered_plugin_holds_until_its_manifest_changes() {
         trust_screen: true,
         config_write: true,
         config_reload: None,
+        snippet_ask: false,
+        uploads: Default::default(),
         web: None,
         knowledge: None,
         team: None,

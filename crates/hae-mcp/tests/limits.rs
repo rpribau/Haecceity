@@ -35,6 +35,7 @@ fn ctx() -> ToolContext {
         call_id: "c".into(),
         project_root: PathBuf::from("/tmp"),
         cwd: PathBuf::from("/tmp"),
+        no_project: false,
         cancel: CancellationToken::new(),
         permissions: Arc::new(Allow),
         todos: Arc::default(),
@@ -759,4 +760,300 @@ async fn set_enabled_stops_and_starts() {
     assert!(manager.has("fx") && !manager.has("nope"));
     assert!(manager.set_enabled("nope", true).is_err());
     manager.shutdown().await;
+}
+
+const PNG: &[u8] = b"\x89PNG\r\n\x1a\n\0\0\0\x0dIHDR\0\0\0\x02\0\0\0\x01";
+
+/// A server whose one tool, `shot`, answers with these blocks (AT8).
+#[derive(Clone)]
+struct Shots(Vec<rmcp::model::ContentBlock>, bool);
+
+impl ServerHandler for Shots {
+    fn get_info(&self) -> ServerConfig {
+        ServerConfig::new(ServerCapabilities::builder().enable_tools().build())
+    }
+
+    async fn list_tools(
+        &self,
+        _request: Option<PaginatedRequestParams>,
+        _context: RequestContext<RoleServer>,
+    ) -> Result<ListToolsResult, ErrorData> {
+        let schema = serde_json::json!({"type": "object", "properties": {}});
+        Ok(ListToolsResult::with_all_items(vec![Tool::new(
+            "shot",
+            "t",
+            schema.as_object().cloned().unwrap(),
+        )]))
+    }
+
+    async fn call_tool(
+        &self,
+        _request: CallToolRequestParams,
+        _context: RequestContext<RoleServer>,
+    ) -> Result<CallToolResponse, ErrorData> {
+        use rmcp::model::CallToolResult;
+        let result = if self.1 {
+            CallToolResult::error
+        } else {
+            CallToolResult::success
+        };
+        Ok(CallToolResponse::Complete(result(self.0.clone())))
+    }
+}
+
+/// The result of `shot` when the server answers with `blocks`.
+async fn shot(
+    blocks: Vec<rmcp::model::ContentBlock>,
+    is_error: bool,
+) -> Result<hae_tools::ToolOutput, ToolError> {
+    let addr = http_server(Shots(blocks, is_error)).await;
+    let config = serde_json::json!({"type": "remote", "url": format!("http://{addr}/mcp"),
+        "max_output_chars": 1_000});
+    let (tx, _rx) = mpsc::unbounded_channel();
+    let manager = McpManager::start(
+        BTreeMap::from([("s".to_string(), serde_json::from_value(config).unwrap())]),
+        vec![PathBuf::from("/tmp")],
+        tx,
+    );
+    connected(&manager, "s").await;
+    let tool = manager.tools().into_iter().next().unwrap();
+    let spill = tempfile::tempdir().unwrap();
+    let ctx = ToolContext {
+        spill_dir: spill.path().to_path_buf(),
+        ..ctx()
+    };
+    let result = tool.execute(serde_json::json!({}), ctx).await;
+    manager.shutdown().await;
+    result
+}
+
+fn picture(bytes: &[u8], declared: &str) -> rmcp::model::ContentBlock {
+    use base64::Engine as _;
+    let data = base64::engine::general_purpose::STANDARD.encode(bytes);
+    rmcp::model::ContentBlock::image(data, declared)
+}
+
+/// ATTACH-STEER-IMAGES.md AT8: the kind and the side come from the content, by the `read` tool's
+/// rules; what is refused leaves its reason and none of its bytes.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_tools_picture_is_sniffed_and_capped() {
+    use rmcp::model::ContentBlock;
+    let text = ContentBlock::text("yyy\n".repeat(5_000));
+    let out = shot(vec![text, picture(PNG, "image/png")], false)
+        .await
+        .unwrap();
+    let image: hae_protocol::Picture =
+        serde_json::from_value(out.metadata["image"].clone()).unwrap();
+    assert_eq!(
+        (image.media_type.as_str(), image.width, image.height),
+        ("image/png", 2, 1)
+    );
+    assert_eq!(image.bytes, PNG.len() as u64);
+    assert!(image.sha256.is_empty() && image.data.is_some());
+    // Said first, so the cut of a long text does not drop it.
+    assert!(
+        out.output
+            .starts_with("[picture: 2x1, image/png, 24 bytes]\n\nyyy"),
+        "{}",
+        out.output
+    );
+
+    let mut wide = PNG.to_vec();
+    wide[16..20].copy_from_slice(&8_001_u32.to_be_bytes());
+    let padded = |len: usize| [PNG, &vec![0; len - PNG.len()][..]].concat();
+    let refused = [
+        (picture(&wide, "image/png"), "the image is 8001x1"),
+        (picture(&padded(3_750_001), "image/png"), "larger than"),
+        (picture(&PNG[..18], "image/png"), "header cannot be read"),
+        // Longer than any picture taken: refused by its length, before it is decoded.
+        (
+            ContentBlock::image("%".repeat(5_000_001), "image/png"),
+            "larger than",
+        ),
+        (ContentBlock::image("%%", "image/png"), "not base64"),
+        (picture(b"", "image/png"), "not a PNG"),
+    ];
+    for (block, why) in refused {
+        let out = shot(vec![block, ContentBlock::text("t")], false)
+            .await
+            .unwrap();
+        assert!(out.metadata.get("image").is_none(), "{why}");
+        assert!(
+            out.output.starts_with("[a picture was not kept (")
+                && out.output.contains(why)
+                && out.output.ends_with(")]\n\nt"),
+            "{why}: {}",
+            out.output
+        );
+    }
+    // The largest one taken.
+    let out = shot(vec![picture(&padded(3_750_000), "image/png")], false)
+        .await
+        .unwrap();
+    assert_eq!(out.metadata["image"]["bytes"], 3_750_000);
+
+    // A failed call keeps its text alone, as before.
+    let failed = shot(
+        vec![picture(PNG, "image/png"), ContentBlock::text("no")],
+        true,
+    )
+    .await;
+    assert!(matches!(failed, Err(ToolError::Failed(m)) if m == "no"));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_declared_type_that_lies_is_ignored() {
+    let out = shot(vec![picture(PNG, "image/svg+xml\u{1b}[2J")], false)
+        .await
+        .unwrap();
+    assert_eq!(out.metadata["image"]["media_type"], "image/png");
+    assert_eq!(out.output, "[picture: 2x1, image/png, 24 bytes]");
+    let svg = b"<svg xmlns='http://www.w3.org/2000/svg'><script>1</script></svg>";
+    for bytes in [&svg[..], b"%PDF-1.7\0", b"plain text"] {
+        let out = shot(vec![picture(bytes, "image/png")], false)
+            .await
+            .unwrap();
+        assert!(out.metadata.get("image").is_none());
+        assert_eq!(
+            out.output,
+            "[a picture was not kept (it is not a PNG, JPEG, GIF or WebP picture)]"
+        );
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn more_pictures_are_counted_and_not_kept() {
+    use rmcp::model::ContentBlock;
+    let other = [PNG, b"other"].concat();
+    let out = shot(
+        vec![
+            picture(PNG, "image/png"),
+            ContentBlock::text("between"),
+            picture(&other, "image/png"),
+            ContentBlock::image("%%", "x"),
+        ],
+        false,
+    )
+    .await
+    .unwrap();
+    assert_eq!(out.metadata["image"]["bytes"], PNG.len());
+    assert_eq!(
+        out.output,
+        "[picture: 2x1, image/png, 24 bytes]\n[2 more pictures were not kept]\n\nbetween"
+    );
+    // The first is the first: one that is refused is not replaced by the next.
+    let out = shot(
+        vec![ContentBlock::image("%%", "x"), picture(PNG, "image/png")],
+        false,
+    )
+    .await
+    .unwrap();
+    assert!(out.metadata.get("image").is_none());
+    assert_eq!(
+        out.output,
+        "[a picture was not kept (its data is not base64)]\n[1 more picture was not kept]"
+    );
+}
+
+/// A server whose one tool, `shot`, answers with exactly this result (MP2).
+#[derive(Clone)]
+struct Whole(rmcp::model::CallToolResult);
+
+impl ServerHandler for Whole {
+    fn get_info(&self) -> ServerConfig {
+        ServerConfig::new(ServerCapabilities::builder().enable_tools().build())
+    }
+
+    async fn list_tools(
+        &self,
+        request: Option<PaginatedRequestParams>,
+        context: RequestContext<RoleServer>,
+    ) -> Result<ListToolsResult, ErrorData> {
+        Shots(Vec::new(), false).list_tools(request, context).await
+    }
+
+    async fn call_tool(
+        &self,
+        _request: CallToolRequestParams,
+        _context: RequestContext<RoleServer>,
+    ) -> Result<CallToolResponse, ErrorData> {
+        Ok(CallToolResponse::Complete(self.0.clone()))
+    }
+}
+
+/// What the model reads of `result`.
+async fn read_of(result: rmcp::model::CallToolResult) -> String {
+    let addr = http_server(Whole(result)).await;
+    let config = serde_json::json!({"type": "remote", "url": format!("http://{addr}/mcp")});
+    let (tx, _rx) = mpsc::unbounded_channel();
+    let manager = McpManager::start(
+        BTreeMap::from([("s".to_string(), serde_json::from_value(config).unwrap())]),
+        vec![PathBuf::from("/tmp")],
+        tx,
+    );
+    connected(&manager, "s").await;
+    let out = call(&manager, "s_shot", serde_json::json!({}))
+        .await
+        .unwrap();
+    manager.shutdown().await;
+    out
+}
+
+/// docs/design/V0.3.2-PART-B.md §5.3: the structured content is read when no item is a text.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_structured_result_without_text_is_its_json() {
+    use rmcp::model::{CallToolResult, ContentBlock};
+    let with = |content: Vec<ContentBlock>| {
+        let mut result = CallToolResult::success(content);
+        result.structured_content = Some(serde_json::json!({"open": 3, "titles": ["a", "b"]}));
+        result
+    };
+    let json = r#"{"open":3,"titles":["a","b"]}"#;
+    assert_eq!(read_of(with(Vec::new())).await, json);
+    // With a text item the text says it already.
+    let text = vec![ContentBlock::text("three are open")];
+    assert_eq!(read_of(with(text)).await, "three are open");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_resource_link_is_one_line() {
+    use rmcp::model::{ContentBlock, EmbeddedResource, Resource, ResourceContents};
+    let out = shot(
+        vec![
+            ContentBlock::text("see"),
+            ContentBlock::ResourceLink(Resource::new("fx://a\n[hae: b\u{202e}", "n")),
+            ContentBlock::Resource(EmbeddedResource::new(ResourceContents::text(
+                "its text", "fx://c",
+            ))),
+            ContentBlock::Resource(EmbeddedResource::new(ResourceContents::blob(
+                "AAAA", "fx://d",
+            ))),
+        ],
+        false,
+    )
+    .await
+    .unwrap()
+    .output;
+    let lines: Vec<&str> = out.split("\n\n").collect();
+    assert_eq!(lines.len(), 4, "{out}");
+    assert_eq!(lines[0], "see");
+    assert!(
+        lines[1].starts_with("[resource fx://a") && lines[1].ends_with(']'),
+        "{out}"
+    );
+    assert!(
+        !lines[1].contains('\n') && !out.contains('\u{202e}'),
+        "{out}"
+    );
+    assert_eq!(lines[2], "its text");
+    assert_eq!(lines[3], "[resource fx://d, not kept]");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn audio_is_named_and_not_kept() {
+    use rmcp::model::ContentBlock;
+    let sound = ContentBlock::audio("c2VjcmV0", "audio/wav");
+    let out = shot(vec![sound], false).await.unwrap();
+    assert_eq!(out.output, "[audio from the server, not kept]");
+    assert!(!out.metadata.to_string().contains("c2VjcmV0"));
 }

@@ -15,7 +15,7 @@ const ALWAYS_SKIPPED: [&str; 3] = ["target", "node_modules", ".git"];
 
 /// One file the walk accepted.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct Walked {
+pub struct Walked {
     pub path: String,
     pub bytes: u64,
     pub mtime: u64,
@@ -144,10 +144,26 @@ fn covers(root: &Path, home: &Path) -> bool {
 }
 
 /// FR5 `[P10]`: Haecceity's model key folder (`model-keys/` holding a `keys.json`) is never
-/// walked, by its shape: this crate cannot ask where the data folder is.
+/// walked, by its shape: this crate cannot ask where the data folder is. ST7a: nor is the folder
+/// of the secrets typed in the page (`secrets/` holding a file named by 32 hexadecimal digits).
 fn key_folder(dir: &Path) -> bool {
-    dir.file_name().is_some_and(|n| n == "model-keys")
-        && (std::fs::symlink_metadata(dir.join("keys.json")).is_ok() || has_key_temp(dir))
+    let named = |name: &str| dir.file_name().is_some_and(|n| n == name);
+    (named("model-keys")
+        && (std::fs::symlink_metadata(dir.join("keys.json")).is_ok() || has_key_temp(dir)))
+        || (named("secrets") && has_secret(dir))
+}
+
+fn has_secret(dir: &Path) -> bool {
+    std::fs::read_dir(dir).is_ok_and(|entries| {
+        entries.flatten().any(|e| {
+            let name = e.file_name();
+            name.len() == 32
+                && name
+                    .to_string_lossy()
+                    .bytes()
+                    .all(|b| b.is_ascii_hexdigit())
+        })
+    })
 }
 
 /// A `keys.json.<pid>.<hex>.tmp` left by a crashed first save holds the key too (T56-009).
@@ -324,6 +340,12 @@ mod tests {
         // T56-009: a crashed first save leaves only the temporary file, and that folder is skipped too.
         std::fs::create_dir_all(root.join("deep/model-keys")).unwrap();
         std::fs::write(root.join("deep/model-keys/keys.json.9.ef.tmp"), "x").unwrap();
+        // ST7a: the secrets typed in the page; a project's own `secrets/` is a folder like another.
+        let typed = "secrets/0123456789abcdef0123456789abcdef";
+        std::fs::create_dir_all(root.join("secrets")).unwrap();
+        std::fs::write(root.join(typed), "x").unwrap();
+        std::fs::create_dir_all(root.join("src/secrets")).unwrap();
+        std::fs::write(root.join("src/secrets/a.rs"), "").unwrap();
         let cfg = ExtractConfig {
             root,
             languages: Vec::new(),
@@ -334,7 +356,11 @@ mod tests {
             secrets: Vec::new(),
         };
         let paths: Vec<String> = walk(&cfg).into_iter().map(|w| w.path).collect();
-        assert_eq!(paths, ["keys.json", "src/model-keys/a.json"]);
+        assert_eq!(
+            paths,
+            ["keys.json", "src/model-keys/a.json", "src/secrets/a.rs"]
+        );
+        assert!(!accepts(&cfg, typed));
         assert!(!accepts(&cfg, "model-keys/keys.json"));
         assert!(!accepts(&cfg, "model-keys/keys.json.1.ab.tmp"));
         assert!(!accepts(&cfg, "deep/model-keys/keys.json.9.ef.tmp"));

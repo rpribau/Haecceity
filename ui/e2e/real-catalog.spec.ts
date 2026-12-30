@@ -71,6 +71,7 @@ async function openCatalog(page: Page) {
   await send(page, "/mcp");
   await expect(page.getByRole("heading", { level: 2, name: "Connections" })).toBeVisible();
   await page.locator('[data-row="mcp-add"]').getByRole("button", { name: "Add a server" }).click();
+  await page.getByRole("button", { name: /^From the registry/ }).click(); // ST6m: the three ways first
 }
 
 async function search(page: Page, q: string) {
@@ -102,7 +103,7 @@ test.describe("the fixture registry", () => {
     for (const bad of ["\u001b", "\u202e", "\u200b"]) expect(html).not.toContain(bad);
     await expect(page.locator(".cat-results")).toContainText("\\u{202e}evil");
     // Package-only records are counted, never listed.
-    await expect(page.locator(".cat-results")).toContainText("need a program on this machine");
+    await expect(page.locator(".cat-results")).toContainText("need a program on this computer");
     await expect(page.locator('.cat-row[data-name="test.fixture/package-only"]')).toHaveCount(0);
     await page.locator('.cat-row[data-name="test.fixture/plain"]').click();
     await expect(page.getByRole("heading", { level: 2 })).toHaveText("test.fixture/plain");
@@ -141,6 +142,7 @@ test.describe("add, Undo, a new chat, Remove", () => {
     await search(page, "weather");
     await page.locator('.cat-row[data-name="io.github.alice/weather"]').click();
     await expect(page.locator(".cat-host")).toHaveText(PUBLIC);
+    await page.getByText("Use a variable of this computer").click();
     const field = page.getByRole("textbox", { name: "Environment variable" });
     await expect(field).toHaveValue("MCP_WEATHER_API_KEY");
     // The publisher asks for the model's key: not in the catalog's MCP_ namespace, refused before any click (T54-003).
@@ -150,7 +152,7 @@ test.describe("add, Undo, a new chat, Remove", () => {
     await field.fill("MCP_WEATHER_KEY");
     await field.press("Enter");
     await expect(page.locator(".cat-input")).toContainText("Set");
-    await expect(page.locator(".cat-consequence")).toHaveText(`The value of $MCP_WEATHER_KEY is sent to ${PUBLIC} with every request.`);
+    await expect(page.locator(".cat-consequence")).toHaveText(`Its value is sent to ${PUBLIC} with every request.`);
     await expect(page.locator(".cat-json")).toContainText('"Authorization": "Bearer {env:MCP_WEATHER_KEY}"');
     await page.locator(".end-rule").scrollIntoViewIfNeeded();
     await expect(addButton(page)).toBeEnabled();
@@ -166,6 +168,7 @@ test.describe("add, Undo, a new chat, Remove", () => {
     // Again, then a new chat lists it (its config is read when the chat starts).
     await page.getByRole("button", { name: "Back to the results" }).click();
     await page.locator('.cat-row[data-name="io.github.alice/weather"]').click();
+    await page.getByText("Use a variable of this computer").click();
     await page.getByRole("textbox", { name: "Environment variable" }).fill("MCP_WEATHER_KEY");
     await page.getByRole("textbox", { name: "Environment variable" }).press("Enter");
     await expect(page.locator(".cat-json")).toContainText("{env:MCP_WEATHER_KEY}");

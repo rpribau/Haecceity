@@ -23,6 +23,11 @@ pub enum Write {
         number: u64,
         text: String,
     },
+    Create {
+        repo: String,
+        title: String,
+        body: String,
+    },
 }
 
 #[derive(Default)]
@@ -34,6 +39,9 @@ struct State {
     /// `repo:<host>/<owner>/<name>` → its items.
     items: BTreeMap<String, Vec<WorkItem>>,
     writes: Vec<Write>,
+    /// What the next `create_item` answers instead of opening the issue.
+    create_fails: Option<ForgeError>,
+    create_hangs: bool,
 }
 
 /// The double: `ScriptedForge::new("github.com", "alice")`, then `item`, `role`, `keys`.
@@ -60,6 +68,21 @@ impl ScriptedForge {
     /// Every call fails with [`ForgeError::Offline`] while `offline`.
     pub fn set_offline(&self, offline: bool) {
         self.lock().offline = offline;
+    }
+
+    /// The next `create_item` fails with `e`; the one after it works.
+    pub fn fail_create(&self, e: ForgeError) {
+        self.lock().create_fails = Some(e);
+    }
+
+    /// `create_item` takes the request and never answers.
+    pub fn hang_create(&self) {
+        self.lock().create_hangs = true;
+    }
+
+    /// Whom the token belongs to from now on.
+    pub fn set_login(&self, login: &str) {
+        self.lock().login = login.to_owned();
     }
 
     pub fn role(&self, login: &str, role: ForgeRole) {
@@ -211,6 +234,38 @@ impl Forge for ScriptedForge {
             text: text.to_owned(),
         });
         Ok(())
+    }
+
+    /// The issue is in `items` afterwards, one above the highest number there.
+    async fn create_item(
+        &self,
+        slug: &RepoSlug,
+        title: &str,
+        body: &str,
+    ) -> Result<crate::CreatedItem, ForgeError> {
+        self.online()?;
+        if self.lock().create_hangs {
+            std::future::pending::<()>().await;
+        }
+        let mut s = self.lock();
+        if let Some(e) = s.create_fails.take() {
+            return Err(e);
+        }
+        let items = s.items.entry(slug.key()).or_default();
+        let number = items.iter().map(|i| i.number).max().unwrap_or(0) + 1;
+        items.push(issue(number, title, 1));
+        s.writes.push(Write::Create {
+            repo: slug.key(),
+            title: title.to_owned(),
+            body: body.to_owned(),
+        });
+        Ok(crate::CreatedItem {
+            number,
+            url: format!(
+                "https://{}/{}/{}/issues/{number}",
+                self.host, slug.owner, slug.name
+            ),
+        })
     }
 
     fn limits(&self) -> RateLimit {

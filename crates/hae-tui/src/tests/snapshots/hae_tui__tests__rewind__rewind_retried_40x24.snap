@@ -1,0 +1,28 @@
+---
+source: crates/hae-tui/src/tests/rewind.rs
+expression: "frame(&mut s, 40, 24, false)"
+---
+
+
+
+
+
+
+    1   Where does the upload client …
+    2   Respect Retry-After, and make…
+    3   Never wait longer than 60 sec…
+
+  Read that limit from               4
+  tamarind.toml too, and write a
+  test for it.
+
+  Answer 4.
+
+  Show the wait in the command       5
+  line.
+
+  Asked again. The first answer was
+  replaced; 1 file put back.
+
+▌ enter queues · ctrl+s steers
+  manual · working 0s              hae

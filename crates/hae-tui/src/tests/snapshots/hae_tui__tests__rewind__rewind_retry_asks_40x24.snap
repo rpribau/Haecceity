@@ -1,0 +1,28 @@
+---
+source: crates/hae-tui/src/tests/rewind.rs
+expression: "frame(&mut s, 40, 24, false)"
+---
+  Answer 5.
+
+    run
+      cargo xtask gen --client
+                   stopped by you · 0s
+    run
+      rm -rf target/gen
+                         exit 0 · 0.0s
+
+  /retry
+
+  Ask again, and maybe run these
+  again?
+    commands
+      ┃ cargo xtask gen --client
+      ┃ rm -rf target/gen
+  The answer you have now is replaced
+  at once, and /redo cannot bring it
+  back.
+  /retry --yes asks again
+  /branch first keeps this answer
+
+▌ Ask · / commands · @ files or subag…
+  manual · sonnet-5.6 · high       hae

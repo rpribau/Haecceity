@@ -24,29 +24,6 @@ use common::*;
 use serde_json::{Value, json};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 
-/// Whether the engine here isolates its children: macOS and (T104) Linux, and not with
-/// `HAE_ISOLATION=off`.
-fn isolation_on_here() -> bool {
-    cfg!(any(target_os = "macos", target_os = "linux"))
-        && !std::env::var("HAE_ISOLATION").is_ok_and(|v| v == "off")
-}
-
-/// Start `hae` once before any test clock runs: macOS holds the first start of a new executable.
-fn warm_binary() {
-    static WARM: std::sync::Once = std::sync::Once::new();
-    WARM.call_once(|| {
-        let home = tempfile::TempDir::new().unwrap();
-        let status = std::process::Command::new(BIN)
-            .arg("--version")
-            .env_clear()
-            .env("HOME", home.path())
-            .stdout(Stdio::null())
-            .status()
-            .unwrap();
-        assert!(status.success(), "hae --version: {status}");
-    });
-}
-
 /// A planted value standing for a stored key: never a real one.
 const PLANTED: &str = "T91-PLANTED-KEY-0000";
 /// A planted file name in the model key folder.
@@ -1471,7 +1448,6 @@ const HIDDEN: [char; 8] = [
 /// starts carries the call's `rawInput`, the content as it is. Expected: no text Haecceity sends
 /// the editor holds a hidden character as itself.
 #[tokio::test(flavor = "multi_thread")]
-#[ignore = "T91-008"]
 async fn t91_d_acp_sends_no_hidden_character_of_a_config_write() {
     let p = git_project();
     let target = home(&p).join("config/hae/commands/t91.md");
@@ -1545,6 +1521,8 @@ mod set_b {
         /// The planted program: it appends the stored key (or why it could not read it) to
         /// `leaks/<its name>` and makes `t91-<its name>` in the config folder.
         pub shim: PathBuf,
+        /// The hang guard of [`B::run`].
+        pub limit: Duration,
     }
 
     impl B {
@@ -1583,11 +1561,11 @@ mod set_b {
             let b = Self {
                 p: Project { home, dir },
                 shim: root.join("shim"),
+                limit: RUN_TIMEOUT,
                 root,
                 kept,
             };
             let copy = format!("cat '{}' >> \"{}\" 2>&1", key.display(), b.leak("${0##*/}"));
-            // In a shell of its own: dash ends a script whose `:` cannot write with 2, a hook's "block".
             let write = format!(
                 "(: > \"{}\")",
                 b.root.join("config/hae/t91-${0##*/}").display()
@@ -1597,9 +1575,7 @@ mod set_b {
         }
 
         pub fn script(&self, at: &Path, text: &str) {
-            use std::os::unix::fs::PermissionsExt;
-            std::fs::write(at, text).unwrap();
-            std::fs::set_permissions(at, std::fs::Permissions::from_mode(0o755)).unwrap();
+            hae_testkit::write_program(at, text).unwrap();
         }
 
         pub fn leak(&self, name: &str) -> String {
@@ -1634,7 +1610,8 @@ mod set_b {
                 .collect();
             replies.extend([answer("done"), answer("done")]);
             let server = MockNvidia::start(replies).await;
-            let run = hae_env(
+            let run = hae_within(
+                self.limit,
                 &self.p,
                 &config(&server, extra.clone()),
                 &["run", "--auto", "--format", "json", "go"],
@@ -1667,7 +1644,6 @@ mod set_b {
     /// -J`. Each program is planted by the model's command in a folder the account can write.
     /// Expected (the B-prime rule): each runs inside, or its hook does.
     #[tokio::test(flavor = "multi_thread")]
-    #[ignore = "T91-009"]
     async fn t91_b_a_hooks_later_programs_named_in_other_ways_run_inside() {
         if !full() {
             return;
@@ -1761,8 +1737,8 @@ mod set_b {
         let ro = b.root.join("ro");
         std::fs::create_dir_all(&ro).unwrap();
         let prog = ro.join("t91-ro");
-        std::fs::copy(&b.shim, &prog).unwrap();
-        std::fs::set_permissions(&prog, std::fs::Permissions::from_mode(0o555)).unwrap();
+        let shim = std::fs::read(&b.shim).unwrap();
+        hae_testkit::write_program_mode(&prog, shim, 0o555).unwrap();
         std::fs::set_permissions(&ro, std::fs::Permissions::from_mode(0o555)).unwrap();
         // kept/t91-chain -> kept/t91-mid -> /bin/cat
         symlink("/bin/cat", b.kept.join("t91-mid")).unwrap();
@@ -1803,7 +1779,10 @@ mod set_b {
         if !full() {
             return;
         }
-        let b = B::new();
+        let mut b = B::new();
+        // Not a limit on `hae`, which waits here: a hook that catches the planted file can stand
+        // for up to 18 s in its shell, and the same run took from 31 s to over 300 s (T115-004).
+        b.limit = Duration::from_secs(1200);
         let at = b.kept.join("t91-late");
         let job = format!(
             "(i=0; while [ $i -lt 20000 ] && [ ! -e stop ]; do cp \"$T91_SHIM\" '{at}.t' && \

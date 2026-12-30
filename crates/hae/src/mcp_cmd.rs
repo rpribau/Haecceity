@@ -225,12 +225,15 @@ async fn login(
     let paste: std::pin::Pin<Box<dyn std::future::Future<Output = Option<String>> + Send>> =
         Box::pin(async move { rx.await.ok().flatten() });
     let open_name = shown.clone();
+    let server = url.to_owned();
     let signed = mcp_auth::login(mcp_auth::Login {
         server: name.to_owned(),
         url: url.to_owned(),
         oauth,
         auth: mcp_auth::Auth::user(Some(&data_dir)),
-        open: Box::new(move |address: &str| {
+        may_keep: Box::new(|| true),
+        open: Box::new(move |opening: &mcp_auth::Opening<'_>| {
+            let address = opening.url;
             let opened = !no_browser && mcp_auth::open_browser(address);
             let how = if opened {
                 "Your browser opens"
@@ -241,6 +244,13 @@ async fn login(
                 "hae mcp: signing in to {open_name}. {how}:\n\n  {}\n",
                 visible(address)
             );
+            if let Some(host) = mcp_auth::receiver(opening, &server) {
+                eprintln!(
+                    "After you sign in there, the proof that it was you is sent to {}. Go on only \
+                     if you expect that.\n",
+                    visible(&host)
+                );
+            }
             eprintln!(
                 "When the browser cannot reach this machine, paste the address it ends on here and \
                  press Enter."
@@ -874,7 +884,22 @@ fn print_probe(probe: &serde_json::Value) {
 
 fn remove(loaded: &LoadedConfig, config_dir: Option<PathBuf>, name: &str) -> Result<ExitCode> {
     let removed = match config_dir.as_deref() {
-        Some(dir) => mcp_write::remove_user_server(dir, name)?,
+        Some(dir) => {
+            let held = mcp_write::read_user_servers(dir)
+                .ok()
+                .and_then(|mut servers| servers.remove(name));
+            let removed = mcp_write::remove_user_server(dir, name)?;
+            // ST7a: the secrets typed for it in the page go with it.
+            if let (Some(held), Some(data)) = (held.filter(|_| removed), hae_config::data_dir())
+                && !hae_config::secrets::forget(&data, dir, &held)
+            {
+                eprintln!(
+                    "a secret of {name} stays in {}",
+                    data.join("secrets").display()
+                );
+            }
+            removed
+        }
         None => false,
     };
     if !removed {
@@ -884,7 +909,9 @@ fn remove(loaded: &LoadedConfig, config_dir: Option<PathBuf>, name: &str) -> Res
                 bail!("{name} is defined by a project config; edit that file")
             }
             Some(_) => {
-                bail!("{name} is defined in your config file, not by `hae mcp add`; edit it there")
+                bail!(
+                    "{name} is defined in your settings file, not by `hae mcp add`; remove it in the web page (hae serve --open): Settings › Connections › {name}"
+                )
             }
         }
     }

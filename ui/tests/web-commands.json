@@ -1,12 +1,15 @@
 [
   "agent",
+  "attach",
   "compact",
+  "copy",
   "exit",
   "mcp",
   "model",
   "queue",
   "quit",
   "skills",
+  "steer",
   "stop",
   "thinking",
   "trust"

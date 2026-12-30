@@ -236,13 +236,33 @@ pub fn calls(list: &[(&str, &str, Value)]) -> Reply {
 fn first_launch(home: &Path) {
     static ONCE: std::sync::Once = std::sync::Once::new();
     ONCE.call_once(|| {
-        let out = Command::new(BIN)
-            .arg("--version")
-            .env_clear()
-            .env("HOME", home)
-            .output();
+        let out = output_of(
+            Command::new(BIN)
+                .arg("--version")
+                .env_clear()
+                .env("HOME", home),
+        );
         assert!(out.is_ok_and(|o| o.status.success()), "hae --version");
     });
+}
+
+/// Runs one spawn at a time. macOS sets close-on-exec only after it made a pipe, so a spawn on
+/// another thread hands its child the write end of this one's, and the pipe stays open as long as
+/// that child lives: "the output stayed open 10s after hae ended" (T115-004).
+pub fn spawned<T>(spawn: impl FnOnce() -> T) -> T {
+    static LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    let _one = LOCK
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    spawn()
+}
+
+/// `Command::output`, with the spawn through [`spawned`].
+pub fn output_of(cmd: &mut std::process::Command) -> std::io::Result<std::process::Output> {
+    cmd.stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped());
+    spawned(|| cmd.spawn())?.wait_with_output()
 }
 
 /// A tempdir HOME with a `project/` working directory (canonical path, so macOS `/var` →
@@ -252,8 +272,25 @@ pub struct Project {
     pub dir: PathBuf,
 }
 
+/// Start `hae` once before any test clock runs. cargo writes a new `target/debug/hae` on each run
+/// and macOS holds the first start of a new executable (9 s measured, then 0.01 s): T80-003.
+pub fn warm_binary() {
+    static WARM: std::sync::Once = std::sync::Once::new();
+    WARM.call_once(|| {
+        let home = TempDir::new().unwrap();
+        let mut cmd = std::process::Command::new(BIN);
+        cmd.arg("--version")
+            .env_clear()
+            .env("HOME", home.path())
+            .stdout(std::process::Stdio::null());
+        let status = spawned(|| cmd.spawn()).and_then(|mut c| c.wait()).unwrap();
+        assert!(status.success(), "hae --version: {status}");
+    });
+}
+
 impl Project {
     pub fn new() -> Self {
+        warm_binary();
         let home = TempDir::new().unwrap();
         let dir = home.path().canonicalize().unwrap().join("project");
         std::fs::create_dir_all(&dir).unwrap();
@@ -274,6 +311,14 @@ impl Project {
         let path = self.path(rel);
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
         std::fs::write(&path, content).unwrap();
+        path
+    }
+
+    /// An executable program at `rel`, written and started the T139-001 way (`hae_testkit`).
+    pub fn program(&self, rel: &str, content: impl AsRef<[u8]>) -> PathBuf {
+        let path = self.path(rel);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        hae_testkit::write_program(&path, content).unwrap();
         path
     }
 
@@ -304,11 +349,12 @@ impl Project {
 pub fn mechanism() -> bool {
     use hae_config::child::{Mode, Policy, WATCHED, encode};
     let nothing_closed = encode(&Policy::default()).unwrap();
-    let out = Command::new(BIN)
-        .args(["__session", &format!("--iso={nothing_closed}")])
-        .args(["/bin/sh", "-c", ":"])
-        .output()
-        .unwrap();
+    let out = output_of(
+        Command::new(BIN)
+            .args(["__session", &format!("--iso={nothing_closed}")])
+            .args(["/bin/sh", "-c", ":"]),
+    )
+    .unwrap();
     let mut why = String::from_utf8_lossy(&out.stderr).into_owned();
     if let Mode::Off(reason) = hae_core::isolation::decide(&Default::default(), None) {
         why = reason.sentence();
@@ -333,8 +379,14 @@ pub fn mechanism() -> bool {
 /// `isolation: off: <reason>` first: `HAE_ISOLATION=off` in the test process is a way to check that
 /// shape, and to run the suite on a Linux that cannot hold it (root, a kernel before 5.14).
 pub fn isolation_notice_expected() -> bool {
-    !cfg!(any(target_os = "macos", target_os = "linux"))
-        || std::env::var("HAE_ISOLATION").is_ok_and(|v| v == "off")
+    !isolation_on_here()
+}
+
+/// Whether the engine here isolates its children: macOS and (T104) Linux, and not with
+/// `HAE_ISOLATION=off`.
+pub fn isolation_on_here() -> bool {
+    cfg!(any(target_os = "macos", target_os = "linux"))
+        && !std::env::var("HAE_ISOLATION").is_ok_and(|v| v == "off")
 }
 
 /// `events` without the isolation notice: where the notice is expected it must be exactly one,
@@ -503,6 +555,17 @@ pub async fn hae_env(
     args: &[&str],
     env: &[(&str, &str)],
 ) -> Run {
+    hae_within(RUN_TIMEOUT, project, config, args, env).await
+}
+
+/// [`hae_env`] with its own hang guard.
+pub async fn hae_within(
+    limit: Duration,
+    project: &Project,
+    config: &Value,
+    args: &[&str],
+    env: &[(&str, &str)],
+) -> Run {
     let mut cmd = Command::new(BIN);
     cmd.args(args)
         .current_dir(&project.dir)
@@ -528,20 +591,32 @@ pub async fn hae_env(
     for (k, v) in env {
         cmd.env(k, v);
     }
-    tokio::task::spawn_blocking(move || run_with_timeout(cmd, RUN_TIMEOUT))
+    tokio::task::spawn_blocking(move || run_with_timeout(cmd, limit))
         .await
         .unwrap()
+        .unwrap_or_else(|why| panic!("{why}"))
 }
 
-fn run_with_timeout(mut cmd: Command, timeout: Duration) -> Run {
+/// How long the pipes may stay open after `hae` has exited or been killed (T88-001): a child it
+/// started that kept them (a grandchild git did not reap) must not hold the test for ever.
+const PIPE_WAIT: Duration = Duration::from_secs(10);
+
+fn run_with_timeout(mut cmd: Command, timeout: Duration) -> Result<Run, String> {
     let start = Instant::now();
-    let mut child = cmd.spawn().unwrap();
+    let what = format!(
+        "{:?} {:?}",
+        cmd.get_program(),
+        cmd.get_args().collect::<Vec<_>>()
+    );
+    let mut child = spawned(|| cmd.spawn()).unwrap();
     let pipe = |mut r: Box<dyn Read + Send>| {
+        let (tx, rx) = std::sync::mpsc::channel();
         std::thread::spawn(move || {
             let mut s = Vec::new();
             let _ = r.read_to_end(&mut s);
-            String::from_utf8_lossy(&s).into_owned()
-        })
+            let _ = tx.send(String::from_utf8_lossy(&s).into_owned());
+        });
+        rx
     };
     let out = pipe(Box::new(child.stdout.take().unwrap()));
     let err = pipe(Box::new(child.stderr.take().unwrap()));
@@ -557,13 +632,18 @@ fn run_with_timeout(mut cmd: Command, timeout: Duration) -> Run {
         std::thread::sleep(Duration::from_millis(20));
     };
     let elapsed = start.elapsed();
-    Run {
+    let drained = |rx: std::sync::mpsc::Receiver<String>| {
+        rx.recv_timeout(PIPE_WAIT).map_err(|_| {
+            format!("{what}: the output stayed open {PIPE_WAIT:?} after hae ended (a child still holds it)")
+        })
+    };
+    Ok(Run {
         success: status.is_some_and(|s| s.success()),
         code: status.and_then(|s| s.code()),
-        stdout: out.join().unwrap(),
-        stderr: err.join().unwrap(),
+        stdout: drained(out)?,
+        stderr: drained(err)?,
         elapsed,
-    }
+    })
 }
 
 /// `target/<profile>/examples/fixture_server` from `hae-mcp` (built by `cargo test --workspace`).
@@ -638,6 +718,8 @@ pub fn exists(path: &Path) -> bool {
 /// remember), a pause, Enter, Esc. No code is read or typed anywhere.
 pub const TRUST_SESSION: &str = "\u{0}trust-session";
 pub const TRUST_REMEMBER: &str = "\u{0}trust-remember";
+/// The first half of the two above: open the first pending item's detail and leave it open.
+pub const TRUST_OPEN: &str = "\u{0}trust-open";
 
 /// Write one entry of a pty test's key list; [`TRUST_SESSION`] and [`TRUST_REMEMBER`] drive the
 /// trust screen, reading what hae has drawn so far into `raw` (`rows`×`cols`).
@@ -648,6 +730,7 @@ pub fn send_keys(
     keys: &str,
 ) {
     let arrows = match keys {
+        TRUST_OPEN => 0,
         TRUST_SESSION => 1,
         TRUST_REMEMBER => 2,
         _ => {
@@ -662,7 +745,8 @@ pub fn send_keys(
         std::thread::sleep(Duration::from_millis(pause));
     };
     let wait_for = |what: &str| {
-        let deadline = Instant::now() + Duration::from_secs(5);
+        // a hang guard: a busy host draws late
+        let deadline = Instant::now() + Duration::from_secs(60);
         while !screen_text(&raw.lock().unwrap(), size).contains(what) {
             assert!(Instant::now() < deadline, "{what:?} never on screen");
             std::thread::sleep(Duration::from_millis(50));
@@ -678,6 +762,9 @@ pub fn send_keys(
     std::thread::sleep(Duration::from_millis(450));
     send("\r", 0);
     wait_for("enter decides");
+    if arrows == 0 {
+        return;
+    }
     std::thread::sleep(Duration::from_millis(400));
     for _ in 0..6 {
         send("\x1b[6~", 80);
@@ -733,12 +820,13 @@ pub fn gitea_repo(forge: &hae_fixture_forge::FakeForge, root: &Path, owner: &str
         &["init", "--bare", "-q", "-b", "main"][..],
         &["config", "receive.denyNonFastForwards", "true"][..],
     ] {
-        let out = Command::new("git")
-            .args(args)
-            .current_dir(&bare)
-            .env("GIT_CONFIG_NOSYSTEM", "1")
-            .output()
-            .unwrap();
+        let out = output_of(
+            Command::new("git")
+                .args(args)
+                .current_dir(&bare)
+                .env("GIT_CONFIG_NOSYSTEM", "1"),
+        )
+        .unwrap();
         assert!(out.status.success(), "{out:?}");
     }
     let root = root.to_path_buf();
@@ -865,13 +953,11 @@ pub fn fake_claude(p: &Project) -> Vec<(&'static str, String)> {
         "{}/../hae-provider/tests/fixtures/claude_code/fake_claude.py",
         env!("CARGO_MANIFEST_DIR")
     );
-    std::fs::write(
+    hae_testkit::write_program(
         &claude,
         format!("#!/bin/sh\nexec python3 -I '{script}' \"$@\"\n"),
     )
     .unwrap();
-    #[cfg(unix)]
-    std::fs::set_permissions(&claude, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
     vec![
         (
             "CLAUDE_SUBSCRIPTION_DIRECTSDK_COMMAND",

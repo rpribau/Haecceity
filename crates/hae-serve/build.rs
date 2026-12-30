@@ -1,10 +1,12 @@
 //! Embeds `web/` (the built web app, UI.md §6.2): a table of `(path, content type, bytes)` with
-//! `include_bytes!`, no embedding crate. Only `index.html`, `assets/*` and the licence notices are served.
+//! `include_bytes!`, no embedding crate. Only `index.html`, `terminal.html` (at `/terminal-frame`), `assets/*` and the
+//! licence notices are served.
 
 use std::path::Path;
 
 fn main() {
-    let web = Path::new(env!("CARGO_MANIFEST_DIR")).join("web");
+    // Also the build script of `hae-app`, which embeds the same files.
+    let web = Path::new(env!("CARGO_MANIFEST_DIR")).join("../hae-serve/web");
     println!("cargo:rerun-if-changed={}", web.display());
     let mut files = Vec::new();
     collect(&web, &web, &mut files);
@@ -58,7 +60,7 @@ fn content_type(path: &str) -> Option<&'static str> {
     if path == "THIRD-PARTY-NOTICES.txt" {
         return Some("text/plain; charset=utf-8");
     }
-    if path != "index.html" && !path.starts_with("assets/") {
+    if !["index.html", "terminal.html"].contains(&path) && !path.starts_with("assets/") {
         return None;
     }
     let ext = path.rsplit('.').next()?;

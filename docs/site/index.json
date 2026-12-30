@@ -1,0 +1,632 @@
+[
+  {
+    "slug": "what-is-haecceity",
+    "section": {
+      "en": "Start",
+      "es": "Empezar"
+    },
+    "title": {
+      "en": "What Haecceity is",
+      "es": "Qué es Haecceity"
+    },
+    "summary": {
+      "en": "What it does, what it does not do, and where it runs.",
+      "es": "Qué hace, qué no hace y dónde funciona."
+    }
+  },
+  {
+    "slug": "install",
+    "section": {
+      "en": "Start",
+      "es": "Empezar"
+    },
+    "title": {
+      "en": "Install and uninstall",
+      "es": "Instalar y desinstalar"
+    },
+    "summary": {
+      "en": "The install line, what it puts on your computer, and how to remove it.",
+      "es": "La línea de instalación, qué pone en tu computadora y cómo quitarlo."
+    }
+  },
+  {
+    "slug": "first-chat",
+    "section": {
+      "en": "Start",
+      "es": "Empezar"
+    },
+    "title": {
+      "en": "Your first chat",
+      "es": "Tu primer chat"
+    },
+    "summary": {
+      "en": "From the install to an answer about your project in five minutes.",
+      "es": "De la instalación a una respuesta sobre tu proyecto en cinco minutos."
+    }
+  },
+  {
+    "slug": "models",
+    "section": {
+      "en": "Models",
+      "es": "Modelos"
+    },
+    "title": {
+      "en": "Choose a model",
+      "es": "Elegir un modelo"
+    },
+    "summary": {
+      "en": "How a model is named, how to change it, and what to expect from each provider.",
+      "es": "Cómo se nombra un modelo, cómo cambiarlo y qué esperar de cada proveedor."
+    }
+  },
+  {
+    "slug": "keys",
+    "section": {
+      "en": "Models",
+      "es": "Modelos"
+    },
+    "title": {
+      "en": "Where your key goes",
+      "es": "Dónde va tu clave"
+    },
+    "summary": {
+      "en": "Save a provider's key, see where it comes from, replace it or remove it.",
+      "es": "Guardar la clave de un proveedor, ver de dónde sale, reemplazarla o quitarla."
+    }
+  },
+  {
+    "slug": "local-models",
+    "section": {
+      "en": "Models",
+      "es": "Modelos"
+    },
+    "title": {
+      "en": "Local models and your own endpoint",
+      "es": "Modelos locales y tu propio endpoint"
+    },
+    "summary": {
+      "en": "Use Ollama, LM Studio, vLLM, llama.cpp or any OpenAI-compatible server.",
+      "es": "Usar Ollama, LM Studio, vLLM, llama.cpp o cualquier servidor compatible con OpenAI."
+    }
+  },
+  {
+    "slug": "permission-modes",
+    "section": {
+      "en": "Permissions and safety",
+      "es": "Permisos y seguridad"
+    },
+    "title": {
+      "en": "Permission modes",
+      "es": "Modos de permiso"
+    },
+    "summary": {
+      "en": "What runs without asking in each mode, and how to answer an ask.",
+      "es": "Qué se ejecuta sin preguntar en cada modo y cómo responder cuando pregunta."
+    }
+  },
+  {
+    "slug": "permission-rules",
+    "section": {
+      "en": "Permissions and safety",
+      "es": "Permisos y seguridad"
+    },
+    "title": {
+      "en": "Your own permission rules",
+      "es": "Tus propias reglas de permiso"
+    },
+    "summary": {
+      "en": "Allow, ask or deny a tool, a command or a path for good.",
+      "es": "Permitir, preguntar o negar una herramienta, un comando o una ruta para siempre."
+    }
+  },
+  {
+    "slug": "isolation",
+    "section": {
+      "en": "Permissions and safety",
+      "es": "Permisos y seguridad"
+    },
+    "title": {
+      "en": "What the agent can touch",
+      "es": "Qué puede tocar el agente"
+    },
+    "summary": {
+      "en": "The isolation of the agent's commands: what it closes, what it leaves open.",
+      "es": "El aislamiento de los comandos del agente: qué cierra y qué deja abierto."
+    }
+  },
+  {
+    "slug": "project-code",
+    "section": {
+      "en": "Permissions and safety",
+      "es": "Permisos y seguridad"
+    },
+    "title": {
+      "en": "Code a project brings",
+      "es": "El código que trae un proyecto"
+    },
+    "summary": {
+      "en": "Why a project's servers, hooks and commands wait for you, and how to approve them.",
+      "es": "Por qué los servidores, hooks y comandos de un proyecto te esperan, y cómo aprobarlos."
+    }
+  },
+  {
+    "slug": "page",
+    "section": {
+      "en": "Everyday work",
+      "es": "Trabajo diario"
+    },
+    "title": {
+      "en": "The page",
+      "es": "La página"
+    },
+    "summary": {
+      "en": "Open Haecceity in your browser with hae serve.",
+      "es": "Abrir Haecceity en tu navegador con hae serve."
+    }
+  },
+  {
+    "slug": "desktop-app",
+    "section": {
+      "en": "Everyday work",
+      "es": "Trabajo diario"
+    },
+    "title": {
+      "en": "The desktop app",
+      "es": "La app de escritorio"
+    },
+    "summary": {
+      "en": "The same page in a window of its own, on macOS.",
+      "es": "La misma página en su propia ventana, en macOS."
+    }
+  },
+  {
+    "slug": "no-folder",
+    "section": {
+      "en": "Everyday work",
+      "es": "Trabajo diario"
+    },
+    "title": {
+      "en": "A chat with no folder",
+      "es": "Un chat sin carpeta"
+    },
+    "summary": {
+      "en": "Work from your home folder: what the agent asks for and what it cannot do there.",
+      "es": "Trabajar desde tu carpeta personal: qué pregunta el agente y qué no puede hacer ahí."
+    }
+  },
+  {
+    "slug": "projects",
+    "section": {
+      "en": "Everyday work",
+      "es": "Trabajo diario"
+    },
+    "title": {
+      "en": "Projects in the sidebar",
+      "es": "Los proyectos en la barra lateral"
+    },
+    "summary": {
+      "en": "Open a folder as a project, find its chats, and work on several at once.",
+      "es": "Abrir una carpeta como proyecto, encontrar sus chats y trabajar en varios a la vez."
+    }
+  },
+  {
+    "slug": "terminal-ui",
+    "section": {
+      "en": "Everyday work",
+      "es": "Trabajo diario"
+    },
+    "title": {
+      "en": "Haecceity in your terminal",
+      "es": "Haecceity en tu terminal"
+    },
+    "summary": {
+      "en": "The keys, the screens and the screen reader mode.",
+      "es": "Las teclas, las pantallas y el modo para lector de pantalla."
+    }
+  },
+  {
+    "slug": "attach",
+    "section": {
+      "en": "Everyday work",
+      "es": "Trabajo diario"
+    },
+    "title": {
+      "en": "Attach files, folders and pictures",
+      "es": "Adjuntar archivos, carpetas e imágenes"
+    },
+    "summary": {
+      "en": "Send files, folders, pictures and web pages with a message.",
+      "es": "Enviar archivos, carpetas, imágenes y páginas web con un mensaje."
+    }
+  },
+  {
+    "slug": "steer-and-queue",
+    "section": {
+      "en": "Everyday work",
+      "es": "Trabajo diario"
+    },
+    "title": {
+      "en": "Write while the agent works",
+      "es": "Escribir mientras el agente trabaja"
+    },
+    "summary": {
+      "en": "Queue the next message, steer the running turn, or stop it.",
+      "es": "Poner en cola el siguiente mensaje, corregir el rumbo del turno o detenerlo."
+    }
+  },
+  {
+    "slug": "go-back",
+    "section": {
+      "en": "Everyday work",
+      "es": "Trabajo diario"
+    },
+    "title": {
+      "en": "Go back in a chat",
+      "es": "Volver atrás en un chat"
+    },
+    "summary": {
+      "en": "Take turns out of the chat and put the files back.",
+      "es": "Quitar turnos del chat y devolver los archivos a como estaban."
+    }
+  },
+  {
+    "slug": "subagents",
+    "section": {
+      "en": "Everyday work",
+      "es": "Trabajo diario"
+    },
+    "title": {
+      "en": "Subagents and your own agents",
+      "es": "Subagentes y tus propios agentes"
+    },
+    "summary": {
+      "en": "Hand a search to a helper, or define an agent with its own prompt and rules.",
+      "es": "Encargar una búsqueda a un ayudante o definir un agente con su propio prompt y reglas."
+    }
+  },
+  {
+    "slug": "terminals",
+    "section": {
+      "en": "Everyday work",
+      "es": "Trabajo diario"
+    },
+    "title": {
+      "en": "Terminals in the page",
+      "es": "Terminales en la página"
+    },
+    "summary": {
+      "en": "Open your own shell under the chat.",
+      "es": "Abrir tu propio shell debajo del chat."
+    }
+  },
+  {
+    "slug": "in-the-chat",
+    "section": {
+      "en": "Everyday work",
+      "es": "Trabajo diario"
+    },
+    "title": {
+      "en": "Copy, context and side questions",
+      "es": "Copiar, contexto y preguntas aparte"
+    },
+    "summary": {
+      "en": "The small commands you use in the middle of a chat.",
+      "es": "Los comandos breves que usas a mitad de un chat."
+    }
+  },
+  {
+    "slug": "past-chats",
+    "section": {
+      "en": "Everyday work",
+      "es": "Trabajo diario"
+    },
+    "title": {
+      "en": "Past chats",
+      "es": "Chats anteriores"
+    },
+    "summary": {
+      "en": "Find, resume, rename, branch and export a chat.",
+      "es": "Encontrar, retomar, renombrar, ramificar y exportar un chat."
+    }
+  },
+  {
+    "slug": "check-the-work",
+    "section": {
+      "en": "Everyday work",
+      "es": "Trabajo diario"
+    },
+    "title": {
+      "en": "Check what a turn did",
+      "es": "Revisar qué hizo un turno"
+    },
+    "summary": {
+      "en": "Read the outcome line, see the diff, and set a check that must pass.",
+      "es": "Leer la línea de resultado, ver el diff y fijar una comprobación que debe pasar."
+    }
+  },
+  {
+    "slug": "scripts",
+    "section": {
+      "en": "Everyday work",
+      "es": "Trabajo diario"
+    },
+    "title": {
+      "en": "Scripts, CI and editors",
+      "es": "Scripts, CI y editores"
+    },
+    "summary": {
+      "en": "Run one turn with hae run, and use Haecceity from an editor.",
+      "es": "Ejecutar un turno con hae run y usar Haecceity desde un editor."
+    }
+  },
+  {
+    "slug": "knowledge-map",
+    "section": {
+      "en": "What it knows",
+      "es": "Lo que sabe"
+    },
+    "title": {
+      "en": "The knowledge map",
+      "es": "El mapa de conocimiento"
+    },
+    "summary": {
+      "en": "What Haecceity knows about your project, and how to look at it.",
+      "es": "Lo que Haecceity sabe de tu proyecto y cómo consultarlo."
+    }
+  },
+  {
+    "slug": "memory",
+    "section": {
+      "en": "What it knows",
+      "es": "Lo que sabe"
+    },
+    "title": {
+      "en": "Instructions and memory",
+      "es": "Instrucciones y memoria"
+    },
+    "summary": {
+      "en": "Tell every chat how your project works, and decide what it remembers.",
+      "es": "Decirle a cada chat cómo funciona tu proyecto y decidir qué recuerda."
+    }
+  },
+  {
+    "slug": "team-start",
+    "section": {
+      "en": "Teams",
+      "es": "Equipos"
+    },
+    "title": {
+      "en": "Start or join a team",
+      "es": "Iniciar un equipo o unirte a uno"
+    },
+    "summary": {
+      "en": "Sign in to GitHub, create the team, and invite people.",
+      "es": "Iniciar sesión en GitHub, crear el equipo e invitar a otras personas."
+    }
+  },
+  {
+    "slug": "team-gitea",
+    "section": {
+      "en": "Teams",
+      "es": "Equipos"
+    },
+    "title": {
+      "en": "A team on your own Gitea",
+      "es": "Un equipo en tu propio Gitea"
+    },
+    "summary": {
+      "en": "Add your server, its certificate and its sign-in app.",
+      "es": "Agregar tu servidor, su certificado y su app de inicio de sesión."
+    }
+  },
+  {
+    "slug": "team-work",
+    "section": {
+      "en": "Teams",
+      "es": "Equipos"
+    },
+    "title": {
+      "en": "Work with a team",
+      "es": "Trabajar con un equipo"
+    },
+    "summary": {
+      "en": "Work records, cards, the board and directives, and what is never shared.",
+      "es": "Registros de trabajo, tarjetas, el tablero y las directivas, y lo que nunca se comparte."
+    }
+  },
+  {
+    "slug": "mcp",
+    "section": {
+      "en": "Add to it",
+      "es": "Agregar funciones"
+    },
+    "title": {
+      "en": "MCP servers",
+      "es": "Servidores MCP"
+    },
+    "summary": {
+      "en": "Add a server, sign in to it, and use its tools, prompts and resources.",
+      "es": "Agregar un servidor, iniciar sesión en él y usar sus herramientas, prompts y recursos."
+    }
+  },
+  {
+    "slug": "skills",
+    "section": {
+      "en": "Add to it",
+      "es": "Agregar funciones"
+    },
+    "title": {
+      "en": "Skills",
+      "es": "Skills"
+    },
+    "summary": {
+      "en": "Give the agent instructions for one kind of task.",
+      "es": "Darle al agente instrucciones para un tipo de tarea."
+    }
+  },
+  {
+    "slug": "commands-and-snippets",
+    "section": {
+      "en": "Add to it",
+      "es": "Agregar funciones"
+    },
+    "title": {
+      "en": "Your own commands and snippets",
+      "es": "Tus propios comandos y snippets"
+    },
+    "summary": {
+      "en": "Keep a prompt under a name and send it with a slash.",
+      "es": "Guardar un prompt con un nombre y enviarlo con una diagonal."
+    }
+  },
+  {
+    "slug": "hooks-and-plugins",
+    "section": {
+      "en": "Add to it",
+      "es": "Agregar funciones"
+    },
+    "title": {
+      "en": "Hooks and plugins",
+      "es": "Hooks y plugins"
+    },
+    "summary": {
+      "en": "Run your own command at a fixed moment, and package what you made.",
+      "es": "Ejecutar tu propio comando en un momento fijo y empaquetar lo que hiciste."
+    }
+  },
+  {
+    "slug": "web",
+    "section": {
+      "en": "Add to it",
+      "es": "Agregar funciones"
+    },
+    "title": {
+      "en": "Web search and pages",
+      "es": "Búsqueda web y páginas"
+    },
+    "summary": {
+      "en": "What the agent reads on the web, how it says who it is, and how to limit it.",
+      "es": "Qué lee el agente en la web, cómo se identifica y cómo limitarlo."
+    }
+  },
+  {
+    "slug": "settings",
+    "section": {
+      "en": "Settings and care",
+      "es": "Ajustes y mantenimiento"
+    },
+    "title": {
+      "en": "Change a setting",
+      "es": "Cambiar un ajuste"
+    },
+    "summary": {
+      "en": "The settings page, the settings file, and which value wins.",
+      "es": "La página de ajustes, el archivo de ajustes y qué valor gana."
+    }
+  },
+  {
+    "slug": "updating",
+    "section": {
+      "en": "Settings and care",
+      "es": "Ajustes y mantenimiento"
+    },
+    "title": {
+      "en": "Updating",
+      "es": "Actualizar"
+    },
+    "summary": {
+      "en": "Run the install line again.",
+      "es": "Ejecutar otra vez la línea de instalación."
+    }
+  },
+  {
+    "slug": "troubleshooting",
+    "section": {
+      "en": "Settings and care",
+      "es": "Ajustes y mantenimiento"
+    },
+    "title": {
+      "en": "When something fails",
+      "es": "Cuando algo falla"
+    },
+    "summary": {
+      "en": "hae doctor, the common messages and what each one means.",
+      "es": "hae doctor, los mensajes comunes y qué significa cada uno."
+    }
+  },
+  {
+    "slug": "privacy",
+    "section": {
+      "en": "Settings and care",
+      "es": "Ajustes y mantenimiento"
+    },
+    "title": {
+      "en": "Privacy and security",
+      "es": "Privacidad y seguridad"
+    },
+    "summary": {
+      "en": "What leaves your computer and to whom, where data is kept, and the known limits.",
+      "es": "Qué sale de tu computadora y a quién, dónde se guardan los datos y los límites conocidos."
+    }
+  },
+  {
+    "slug": "slash-commands",
+    "section": {
+      "en": "Reference",
+      "es": "Referencia"
+    },
+    "title": {
+      "en": "Slash commands",
+      "es": "Comandos con diagonal"
+    },
+    "summary": {
+      "en": "Every command you can type in a chat.",
+      "es": "Todos los comandos que puedes escribir en un chat."
+    }
+  },
+  {
+    "slug": "cli",
+    "section": {
+      "en": "Reference",
+      "es": "Referencia"
+    },
+    "title": {
+      "en": "The hae command",
+      "es": "El comando hae"
+    },
+    "summary": {
+      "en": "Every subcommand and flag of hae.",
+      "es": "Todos los subcomandos y opciones de hae."
+    }
+  },
+  {
+    "slug": "config",
+    "section": {
+      "en": "Reference",
+      "es": "Referencia"
+    },
+    "title": {
+      "en": "Settings file reference",
+      "es": "Referencia del archivo de ajustes"
+    },
+    "summary": {
+      "en": "Every setting of hae.jsonc, with its built-in value and what it does.",
+      "es": "Todos los ajustes de hae.jsonc, con su valor de fábrica y qué hacen."
+    }
+  },
+  {
+    "slug": "glossary",
+    "section": {
+      "en": "Reference",
+      "es": "Referencia"
+    },
+    "title": {
+      "en": "Glossary",
+      "es": "Glosario"
+    },
+    "summary": {
+      "en": "The words these pages use, each with one meaning.",
+      "es": "Las palabras que usan estas páginas, cada una con un solo significado."
+    }
+  }
+]

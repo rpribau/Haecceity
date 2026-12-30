@@ -155,7 +155,7 @@ describe("the set-up against the mock wire", () => {
     expect(lists[0]!.getAttribute("aria-labelledby")).toBe("setup-now");
     const now = [...lists[0]!.querySelectorAll(".setup-row")].map((r) => r.textContent);
     expect(now[0]).toContain("NVIDIA");
-    expect(now[0]).toContain("Key in NVIDIA_API_KEY (your environment)");
+    expect(now[0]).toContain("Key provided by this computer (NVIDIA_API_KEY)");
     expect(now[1]).toContain("OpenRouter");
     expect(now[1]).toContain("Key saved 21 Dec");
     expect(now[2]).toContain("Claude plan, through the Claude Code CLI · experimental");
@@ -227,7 +227,7 @@ describe("the set-up against the mock wire", () => {
     await click(button(root, "Use for new chats"));
     await settle(12);
     expect(heading(root)).toBe("Ready");
-    expect(root.textContent).toContain("New chats use openai/gpt-5-mini, saved in ~/.config/hae/hae.jsonc.");
+    expect(root.textContent).toContain("New chats use openai/gpt-5-mini, saved in your settings.");
     nowhere(root, mock);
   });
 
@@ -334,7 +334,7 @@ describe("the set-up against the mock wire", () => {
     await settle();
     await click(button(root, /^NVIDIA/));
     expect(heading(root)).toBe("Check this key with integrate.api.nvidia.com?");
-    expect(root.textContent).toContain("The key: Key in NVIDIA_API_KEY (your environment).");
+    expect(root.textContent).toContain("The key: Key provided by this computer (NVIDIA_API_KEY).");
     await wait();
     await click(button(root, "Check"));
     await settle(12);
@@ -353,6 +353,11 @@ describe("the set-up against the mock wire", () => {
     });
     await settle();
     expect(root.querySelector('[aria-checked="true"]')!.textContent).toBe("Use “nemotron-3.5-bolt”not in the list");
+    // ST-A: the step names no file; the typed id is saved as it is.
+    expect(root.querySelector(".lede")!.textContent).toBe("Any model id is accepted. Settings › Models changes it later.");
+    await click(button(root, "Use for new chats"));
+    await settle(12);
+    expect(heading(root)).toBe("Ready");
   });
 
   it("a long list draws 60 and counts the rest; the filter narrows it", async () => {
@@ -451,7 +456,7 @@ describe("the set-up against the mock wire", () => {
     expect(root.querySelector(".setup-label")!.textContent).toBe("Keyempty");
   });
 
-  it("a config file that is a link: the model is not saved, the line to write is shown", async () => {
+  it("a config file that is a link: the model is not saved, the refusal is shown and no line for a file (ST-A)", async () => {
     await connect({ ready: "all", save: "link" });
     const root = await mount(<Setup />);
     await settle();
@@ -462,23 +467,29 @@ describe("the set-up against the mock wire", () => {
     await click(button(root, "Use for new chats"));
     await settle(12);
     expect(root.querySelector('[role="alert"]')!.textContent).toContain("is a link");
-    expect(root.querySelector(".turn-error-cmd pre")!.textContent).toBe('"model": "nvidia/nemotron-3-ultra"');
+    expect(heading(root)).toBe("Choose a model · NVIDIA");
+    expect(root.querySelector(".turn-error-cmd")).toBeNull();
+    expect(root.textContent).not.toContain("Put this line");
+    expect(root.textContent).not.toContain('"model":');
   });
 });
 
 describe("Settings › Providers and keys, and the missing-key block", () => {
-  it("a saved key: its date and path, Replace opens its key step, Remove asks once", async () => {
+  it("a saved key: its date in words and no path, Replace opens its key step, Remove asks once", async () => {
     const mock = await connect({ ready: "all" }, { settings: { config: { settings: [{ key: "providers.openrouter", value: { dialect: "openai", base_url: "https://openrouter.ai/api/v1", api_key: { set: true, variable: "key file" } }, origin: "builtin", path: null, default: {} }] }, permissions: {} } });
-    const root = await mount(<Providers data={{ loaded: true, config: { settings: [{ key: "providers.openrouter", value: { dialect: "openai", base_url: "https://openrouter.ai/api/v1", api_key: { set: true, variable: "key file" } }, origin: "builtin", path: null }] } } as never} />);
+    const root = await mount(<Providers />);
     await settle(12);
-    expect(root.textContent).toContain("Saved 21 Dec · in ~/.local/share/hae/model-keys/keys.json");
+    // ST6a (§9.2): the source in words; no file, no variable outside a provider's Details.
+    expect(root.textContent).toContain("Saved here on 21 Dec.");
+    expect(root.textContent).not.toContain("keys.json");
+    expect(root.textContent).not.toContain("NVIDIA_API_KEY");
     await click(button(root, "Remove"));
     expect(button(root, "Remove the saved key?")).toBeTruthy();
     await click(button(root, "Remove the saved key?"));
     await settle(12);
     expect(mock.setup!.saved.has("openrouter")).toBe(false);
-    expect(root.textContent).not.toContain("Saved 21 Dec");
-    await click(button(root, "Set up a model"));
+    expect(root.textContent).not.toContain("Saved here on 21 Dec");
+    await click(button(root, "Add a key"));
     expect(pages.getState().page).toBe("setup");
   });
 

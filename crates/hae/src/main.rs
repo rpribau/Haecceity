@@ -31,6 +31,7 @@
 //!   and status, then `learned.md` and the config warnings; needs no API key.
 //! - `hae trust list [--json]` — the remembered trust approvals of this project
 //!   (`<state_dir>/trust/`), read-only: no command approves, forgets or writes one.
+//! - `hae app` — opens this folder in the desktop app (`app_cmd.rs`) and gives the prompt back.
 //! - `hae knowledge build|status|open <name>|find <text> [--json]` — the project's knowledge
 //!   store (`<data_dir>/knowledge/`): build it from the files, git and memory, or read it; needs no
 //!   API key and never calls a model.
@@ -42,9 +43,12 @@
 use std::io::Write;
 use std::process::ExitCode;
 use std::sync::{LazyLock, Mutex};
+#[cfg(unix)]
+use std::task::Poll;
 use std::time::Duration;
 
 use anyhow::{Context, Result};
+mod app_cmd;
 mod doctor_cmd;
 mod forge_cmd;
 mod key_cmd;
@@ -54,6 +58,7 @@ mod launch;
 mod mcp_cmd;
 mod setup_cmd;
 mod team_cmd;
+mod update_cmd;
 mod web_cmd;
 
 use clap::{Parser, Subcommand, ValueEnum};
@@ -80,18 +85,32 @@ static LONG_VERSION: LazyLock<String> = LazyLock::new(|| {
         "{}\n{}\n{}\n{LICENCE_LINE}",
         env!("CARGO_PKG_VERSION"),
         hae_core::commands::version_lines(),
-        web_version_line(include_str!("../../hae-serve/web/BUILD.json"))
-    )
+        web_version_line()
+    ) + &update_line()
 });
 
-/// `web UI <first 12 of the bundle's sources_sha256> (alpha), wire N` (UI.md §7), from the
-/// embedded bundle's `BUILD.json`.
-fn web_version_line(build_json: &str) -> String {
-    let build: serde_json::Value = serde_json::from_str(build_json).unwrap_or_default();
-    let sources = build["sources_sha256"].as_str().unwrap_or("unknown");
+/// UPDATE.md §8: the last line of `hae --version` when a newer version is known, from the stamp. This text is made at every
+/// start of every command, which must not read the stamp for it.
+fn update_line() -> String {
+    if !std::env::args_os().any(|a| a == "--version") {
+        return String::new();
+    }
+    let on = || {
+        std::env::current_dir()
+            .ok()
+            .and_then(|cwd| hae_host::load_config(cwd, None, None, None).ok())
+            .is_some_and(|(_, loaded)| loaded.config.update.check)
+    };
+    hae_config::state_dir()
+        .and_then(|state| hae_host::update::version_line(&state, on))
+        .map_or_else(String::new, |line| format!("\n{line}"))
+}
+
+/// `web UI <first 12 of the bundle's sources_sha256> (alpha), wire N` (UI.md §7).
+fn web_version_line() -> String {
     format!(
         "web UI {} (alpha), wire {}",
-        sources.get(..12).unwrap_or(sources),
+        hae_serve::http::web_ui(),
         hae_protocol::wire::WIRE_VERSION
     )
 }
@@ -125,7 +144,7 @@ struct Cli {
     session: Option<String>,
     /// Start permission mode: manual (edits and commands ask), accept-edits, plan (read-only,
     /// ends with a plan to approve) or auto (only hae's guards ask). Default: `tui.permission_mode`
-    /// or manual in the TUI, auto for `hae run`.
+    /// or manual in the TUI and `hae serve`, auto for `hae run`.
     #[arg(long, global = true, value_enum, value_name = "MODE")]
     permission_mode: Option<ModeArg>,
     /// TUI only: start in yolo (asks nothing except project code, hae's config files and
@@ -282,15 +301,36 @@ enum Command {
     /// once (`p` then Enter for a new one); Ctrl+C stops and saves every session. `--stdio`
     /// speaks the wire on stdin/stdout instead (for scripts; never decides trust).
     Serve {
-        /// Port on 127.0.0.1 (0: a free one).
-        #[arg(long, default_value_t = 0)]
-        port: u16,
+        /// Port on 127.0.0.1 (0: any free one). By default the first free of 29760 to 29775,
+        /// which the commands the agent runs cannot connect to.
+        #[arg(long)]
+        port: Option<u16>,
         /// Open the pairing link in the default browser.
         #[arg(long)]
         open: bool,
         /// Speak the wire on stdin/stdout: no web UI, no pairing.
         #[arg(long, conflicts_with_all = ["open", "port"])]
         stdio: bool,
+        /// Internal: the engine of the desktop app, which starts it with one socket pair as its
+        /// input and output (DESKTOP-APP.md §3).
+        #[arg(long, hide = true, conflicts_with_all = ["open", "port", "stdio"])]
+        app: bool,
+        /// Internal: the engine of the chats with no folder (SIDEBAR.md §3.1).
+        #[arg(long, hide = true, requires = "app")]
+        no_project: bool,
+        /// Internal: the engine of a project whose folder is not there: its chats are read (§5.4).
+        #[arg(long, hide = true, requires = "app", conflicts_with = "no_project")]
+        gone: Option<std::path::PathBuf>,
+        /// Internal: the version of the program that carries several pages to this engine, whose lines
+        /// are numbered then (SIDEBAR.md §2.3).
+        #[arg(long, hide = true, requires = "app", value_name = "VERSION")]
+        parent: Option<String>,
+        /// Internal: it tells that program when nothing lives here (D7).
+        #[arg(long, hide = true, requires = "parent")]
+        sleeps: bool,
+        /// Internal: that program is a `hae serve`, whose pages come in at this port (§2.3).
+        #[arg(long, hide = true, requires = "parent", value_name = "PORT")]
+        behind: Option<u16>,
         /// Allow yolo mode, with the TUI's refusals (root, a git repository).
         #[arg(long)]
         yolo: bool,
@@ -298,6 +338,15 @@ enum Command {
         #[arg(long, default_value_t = 4, value_parser = clap::value_parser!(u32).range(1..=16))]
         max_sessions: u32,
     },
+    /// Update Haecceity to the newest release: runs that release's own installer, which verifies the
+    /// download, for the folder this program is in. Nothing that runs is stopped.
+    Update {
+        /// Only say whether a newer version is out.
+        #[arg(long)]
+        check: bool,
+    },
+    /// Open this folder's project in the desktop app, and give the prompt back.
+    App,
     /// Internal: extract a PDF's text from stdin in this child process (web engine [A16]).
     #[command(name = "__pdf-extract", hide = true)]
     PdfExtract,
@@ -377,6 +426,14 @@ fn main() -> ExitCode {
     if std::env::args_os().nth(1).as_deref() == Some(hae_config::child::LAUNCH_ARG.as_ref()) {
         return launch::run();
     }
+    // T144-001: an engine lives long and is started by a `hae serve` or the app, not through the
+    // launcher: what it was handed by accident goes now, before the runtime opens anything.
+    #[cfg(unix)]
+    if std::env::args_os().nth(1).is_some_and(|a| a == "serve")
+        && std::env::args_os().any(|a| a == "--app")
+    {
+        hae_config::child::close_inherited();
+    }
     // T103-007: `hae … | head` closes the pipe while a command prints: `print!` panics then. The
     // panic still unwinds (a running turn is dropped as before), without a word.
     let previous = std::panic::take_hook();
@@ -390,7 +447,15 @@ fn main() -> ExitCode {
         .build()
     {
         Ok(runtime) => {
-            let run = std::panic::AssertUnwindSafe(|| runtime.block_on(start()));
+            let run = std::panic::AssertUnwindSafe(|| {
+                runtime.block_on(async {
+                    #[cfg(unix)]
+                    let code = until_signal(start()).await;
+                    #[cfg(not(unix))]
+                    let code = start().await;
+                    code
+                })
+            });
             std::panic::catch_unwind(run).unwrap_or_else(|panic| match closed_pipe(&*panic) {
                 // what a shell reports for a program its closed pipe stopped (128 + SIGPIPE)
                 true => ExitCode::from(141),
@@ -404,6 +469,56 @@ fn main() -> ExitCode {
     }
 }
 
+/// T114: no command outlives `hae`. A signal that would end it stops them first (they have sessions
+/// of their own, so the terminal's signal does not reach them). `serve` ends on Ctrl+C by itself.
+#[cfg(unix)]
+async fn until_signal(work: impl Future<Output = ExitCode>) -> ExitCode {
+    use tokio::signal::unix::{SignalKind, signal};
+    let serve = matches!(
+        Cli::try_parse().map(|c| c.command),
+        Ok(Some(Command::Serve { stdio: false, .. }))
+    );
+    let stop = || async {
+        let _ = tokio::task::spawn_blocking(hae_config::tree::stop_all).await;
+    };
+    let mut caught: Vec<_> = (ending_signals().into_iter())
+        .filter(|n| !(serve && *n == SignalKind::interrupt().as_raw_value()))
+        .filter_map(|n| Some((n, signal(SignalKind::from_raw(n)).ok()?)))
+        .collect();
+    let next = std::future::poll_fn(|cx| {
+        (caught.iter_mut())
+            .find_map(|(n, s)| matches!(s.poll_recv(cx), Poll::Ready(Some(()))).then_some(*n))
+            .map_or(Poll::Pending, Poll::Ready)
+    });
+    let number = tokio::select! {
+        code = work => {
+            stop().await;
+            return code;
+        }
+        number = next => number,
+    };
+    // `work` is dropped: the front end says nothing about what the stop does to the turn.
+    stop().await;
+    // Not a return: the runtime would wait for whatever blocks on the terminal or a pipe.
+    std::process::exit(128 + number)
+}
+
+/// T117-005: every signal that would end `hae` by default and may be caught. Not those of a crash
+/// (SEGV, ABRT and the like), nor SIGPIPE, which Rust ignores.
+#[cfg(unix)]
+fn ending_signals() -> Vec<i32> {
+    use nix::sys::signal::Signal::*;
+    #[cfg_attr(not(target_os = "linux"), allow(unused_mut))]
+    let mut signals = vec![
+        SIGTERM, SIGHUP, SIGINT, SIGQUIT, SIGUSR1, SIGUSR2, SIGALRM, SIGVTALRM, SIGPROF, SIGXCPU,
+        SIGXFSZ,
+    ];
+    // Elsewhere SIGIO is ignored by default.
+    #[cfg(target_os = "linux")]
+    signals.extend([SIGIO, SIGPWR, SIGSTKFLT]);
+    signals.into_iter().map(|s| s as i32).collect()
+}
+
 /// Whether a panic is `print!` or `eprint!` finding its pipe closed.
 fn closed_pipe(panic: &(dyn std::any::Any + Send)) -> bool {
     panic
@@ -414,7 +529,12 @@ fn closed_pipe(panic: &(dyn std::any::Any + Send)) -> bool {
 async fn start() -> ExitCode {
     // fix-T91r: every reader of a file sent on judges it by the credential table from the start.
     hae_core::install_door();
-    if let Ok(exe) = std::env::current_exe() {
+    // SB2 `[SA1]`: on Linux the launcher is the running program itself, whatever its path holds
+    // now (a command cannot swap the file the engine starts outside every policy).
+    let running = std::path::Path::new("/proc/self/exe");
+    if cfg!(target_os = "linux") && running.exists() {
+        hae_config::child::set_launcher(running.to_owned());
+    } else if let Ok(exe) = std::env::current_exe() {
         hae_config::child::set_launcher(exe);
     }
     // TK6 (audit F13): git runs this binary as the team clone's `GIT_ASKPASS`.
@@ -434,6 +554,7 @@ async fn start() -> ExitCode {
                 | Command::Key { .. }
                 | Command::Doctor
                 | Command::Models { .. }
+                | Command::Update { .. }
         )
     ) && let Some(verb) = hae_core::person_verb(&std::env::args().skip(1).collect::<Vec<_>>())
         && let Err(e) = knowledge_cmd::refuse_under_session(&verb)
@@ -441,16 +562,16 @@ async fn start() -> ExitCode {
         return failed(e);
     }
     // T54-014: a front end that makes this process a person's (the terminal UI, the paired page,
-    // the set-up) does not start for a session's child; `hae run`, `hae acp` and `serve --stdio`
+    // the desktop app, the set-up) does not start for a session's child; `hae run`, `hae acp` and `serve --stdio`
     // do, and refuse the engine's person-only commands (`hae_core::commands::PERSON_COMMANDS`).
     let person_front = matches!(
         cli.command,
-        None | Some(Command::Setup) | Some(Command::Serve { stdio: false, .. })
+        None | Some(Command::Setup | Command::App | Command::Serve { stdio: false, .. })
     );
     if person_front && std::env::var_os(hae_config::UNDER_SESSION).is_some() {
         eprintln!(
-            "hae: a Haecceity session started this command; the terminal UI, `hae serve` and \
-             `hae setup` are for you: run them in your own terminal"
+            "hae: a Haecceity session started this command; the terminal UI, `hae serve`, \
+             `hae app` and `hae setup` are for you: run them in your own terminal"
         );
         return ExitCode::from(2);
     }
@@ -498,6 +619,18 @@ async fn start() -> ExitCode {
         }
         Err(e) => failed(e),
     }
+}
+
+/// `--no-project`: the working folder is the home, also of what this process starts without naming
+/// one, and the project Haecceity's own empty folder (the second), checked before anything is loaded.
+fn no_project() -> Result<(std::path::PathBuf, std::path::PathBuf), String> {
+    let data = hae_config::data_dir().ok_or("no data folder: HOME is not set")?;
+    let folder = hae_config::places::make_no_project(&data)?;
+    let home = std::env::home_dir().ok_or("no home folder: HOME is not set")?;
+    let cwd = std::env::set_current_dir(&home)
+        .and_then(|()| std::env::current_dir())
+        .map_err(|e| format!("{}: {e}", home.display()))?;
+    Ok((cwd, folder))
 }
 
 /// SB0 (SANDBOX-CHILDREN.md §4.5): never silent; where an engine is about to start, the
@@ -628,6 +761,10 @@ async fn run(cli: Cli) -> Result<ExitCode> {
     if let Some(Command::Skills { command }) = cli.command {
         return hae_skills::run(command, hae_config::data_dir().as_deref()).await;
     }
+    if let Some(Command::Update { check }) = cli.command {
+        // No config: a file that does not load must not keep the person from an update.
+        return update_cmd::run(check).await;
+    }
     if let Some(Command::Trace { command }) = cli.command {
         return match command {
             TraceCommand::Show { session } => trace_show(&session),
@@ -639,7 +776,46 @@ async fn run(cli: Cli) -> Result<ExitCode> {
             } => trace_replay(&files, json, root.as_deref(), protected),
         };
     }
+    if let Some(Command::Serve {
+        app: true,
+        yolo: true,
+        behind: None,
+        ..
+    }) = cli.command
+    {
+        usage_error("the desktop app has no --yolo");
+    }
     let cwd = std::env::current_dir().context("cannot read the current directory")?;
+    if let Some(Command::App) = cli.command {
+        // T134-007: the mode reaches the window's engines; dropped, a chat could start looser.
+        let mode = cli.permission_mode.and_then(|m| m.to_possible_value());
+        return Ok(app_cmd::run(&cwd, mode.as_ref().map(|m| m.get_name())));
+    }
+    // Before any child starts: the socket is nobody else's.
+    let channel = match cli.command {
+        Some(Command::Serve { app: true, .. }) => match hae_serve::app::Channel::take() {
+            Ok(channel) => Some(channel),
+            Err(_) => {
+                eprintln!("hae: the desktop app starts `hae serve --app` itself: use `hae app`");
+                return Ok(ExitCode::from(2));
+            }
+        },
+        _ => None,
+    };
+    if let Some(Command::Serve {
+        parent: Some(parent),
+        ..
+    }) = &cli.command
+        && parent != env!("CARGO_PKG_VERSION")
+    {
+        // [S109]: before a config is read or a folder made. An update changed this file under a window
+        // that runs.
+        if let Some(channel) = channel {
+            channel.of_another_version(env!("CARGO_PKG_VERSION"));
+        }
+        eprintln!("hae: Haecceity was updated: start it again");
+        return Ok(ExitCode::from(2));
+    }
     if let Some(Command::Doctor) = cli.command {
         // Before loading: an invalid config is one of the things it reports.
         return Ok(doctor_cmd::run(cwd, cli.model.as_deref()).await);
@@ -648,12 +824,46 @@ async fn run(cli: Cli) -> Result<ExitCode> {
         Some(Command::Run { check, .. }) => check.as_deref(),
         _ => None,
     };
-    let (options, loaded) = hae_host::load_config(
-        cwd.clone(),
-        cli.model.as_deref(),
-        cli.agent.as_deref(),
-        check,
-    )?;
+    // SIDEBAR.md D10: the page of a `hae serve` started in the home, or above it, has no folder.
+    let no_folder = match &cli.command {
+        Some(Command::Serve {
+            app: false,
+            stdio: false,
+            ..
+        }) => hae_config::projects::judge(&cwd) == Err(hae_protocol::wire::PlacesRefusal::Home),
+        Some(Command::Serve { no_project, .. }) => *no_project,
+        _ => false,
+    };
+    let (cwd, project) = match cli.command {
+        Some(Command::Serve { .. }) if no_folder => match no_project() {
+            Ok(found) => found,
+            Err(why) => {
+                eprintln!("hae: {why}");
+                return Ok(ExitCode::from(2));
+            }
+        },
+        // It works in the empty folder, and only names the one that is not there.
+        Some(Command::Serve { gone: Some(_), .. }) => match no_project() {
+            Ok((_, folder)) => {
+                std::env::set_current_dir(&folder).context("cannot enter the empty folder")?;
+                (folder.clone(), folder)
+            }
+            Err(why) => {
+                eprintln!("hae: {why}");
+                return Ok(ExitCode::from(2));
+            }
+        },
+        _ => (cwd.clone(), cwd),
+    };
+    let (options, loaded) =
+        hae_host::load_config(project, cli.model.as_deref(), cli.agent.as_deref(), check)?;
+    if matches!(&cli.command, Some(Command::Serve { gone, .. })
+        if (no_folder || gone.is_some()) != loaded.no_project)
+    {
+        // Never with half its rules, nor by its folder alone.
+        eprintln!("hae: this folder is Haecceity's own, for the chats with no folder");
+        return Ok(ExitCode::from(2));
+    }
     // SB0: the isolation of every child, decided before the first one starts; T90-003: with the
     // config files that hold a key among its rows.
     hae_core::note_secret_files(&loaded);
@@ -697,7 +907,13 @@ async fn run(cli: Cli) -> Result<ExitCode> {
         port,
         open,
         stdio,
-        yolo,
+        app: _,
+        no_project: _,
+        gone,
+        parent,
+        sleeps,
+        behind,
+        mut yolo,
         max_sessions,
     }) = cli.command
     {
@@ -709,7 +925,11 @@ async fn run(cli: Cli) -> Result<ExitCode> {
             )
         {
             eprintln!("hae: {why}");
-            return Ok(ExitCode::from(2));
+            if behind.is_none() {
+                return Ok(ExitCode::from(2));
+            }
+            // One project of several, which the page opened: its chats go without.
+            yolo = false;
         }
         // The same checks as the TUI (the main model's key) before anything is served; 0.3.1 FR4
         // (Q7): with no key the page serves and opens on the set-up. `--stdio` fails as before.
@@ -721,6 +941,8 @@ async fn run(cli: Cli) -> Result<ExitCode> {
             .unwrap_or(hae_config::DEFAULT_MODEL);
         let main_provider = loaded.config.parse_model_ref(model).0;
         match providers.get(&main_provider) {
+            // Its parent said it.
+            Err(hae_provider::ProviderError::MissingApiKey { .. }) if behind.is_some() => {}
             Err(hae_provider::ProviderError::MissingApiKey { .. }) if !stdio => {
                 eprintln!("No key for {main_provider}: the page opens on the set-up.");
             }
@@ -728,13 +950,25 @@ async fn run(cli: Cli) -> Result<ExitCode> {
             Ok(_) => {}
         }
         // S2: each new chat loads the config again, so `/config set` applies to it.
-        let host = hae_host::Host::setup(loaded, providers, cwd, hae_serve::web_commands())?
+        let mut host = hae_host::Host::setup(loaded, providers, cwd, hae_serve::web_commands())?
             .with_reload(options.clone());
+        if let Some(folder) = gone {
+            host = host.with_gone(folder);
+        }
         let options = hae_serve::run::RunOptions {
             port,
             open,
             stdio,
+            app: channel,
+            parent: parent.map(|_| hae_serve::run::Parent { sleeps }),
+            behind,
+            first_args: [("--model", &cli.model), ("--agent", &cli.agent)]
+                .into_iter()
+                .filter_map(|(flag, value)| Some([flag.into(), value.clone()?.into()]))
+                .flatten()
+                .collect(),
             yolo_allowed: yolo,
+            start_mode: cli.permission_mode.map(Into::into),
             max_sessions,
             version: env!("CARGO_PKG_VERSION").to_owned(),
         };
@@ -743,7 +977,9 @@ async fn run(cli: Cli) -> Result<ExitCode> {
     if let Some(Command::Acp) = cli.command {
         // The TUI's key check before the editor gets an answer; no front-end commands.
         let providers = hae_host::providers(&loaded, &options);
-        let host = hae_host::Host::new(loaded, providers, cwd, Vec::new())?;
+        // SK5: `/skills reload` loads the config files again.
+        let host =
+            hae_host::Host::new(loaded, providers, cwd, Vec::new())?.with_reload(options.clone());
         say_isolation();
         return Ok(ExitCode::from(hae_acp::run_stdio(host).await));
     }
@@ -819,6 +1055,8 @@ async fn run(cli: Cli) -> Result<ExitCode> {
             | Command::Trace { .. }
             | Command::Skills { .. }
             | Command::Doctor
+            | Command::App
+            | Command::Update { .. }
             | Command::PdfExtract,
         ) => {
             unreachable!("dispatched before loading the config")
@@ -853,7 +1091,8 @@ async fn run(cli: Cli) -> Result<ExitCode> {
         .model
         .clone()
         .unwrap_or_else(|| DEFAULT_MODEL.to_owned());
-    let host = hae_host::Host::new(loaded, providers, cwd, hae_tui::builtin_commands())?;
+    let host = hae_host::Host::new(loaded, providers, cwd, hae_tui::builtin_commands())?
+        .with_reload(options.clone());
     let resume = host.resolve_resume(cli.continue_session, cli.session)?;
     // The resumed transcript, shown by the TUI before the first prompt (T29-002).
     let history = host.history(resume.as_deref())?;
@@ -906,6 +1145,8 @@ async fn run(cli: Cli) -> Result<ExitCode> {
         headless: first.is_some(),
         person: first.is_none(),
         questions: first.is_none() || questions,
+        snippet_ask: first.is_none(),
+        uploads: Default::default(),
     });
     let plan = mode == PermissionMode::Plan;
     match first {
@@ -924,8 +1165,17 @@ async fn run(cli: Cli) -> Result<ExitCode> {
             let reading = hae_core::knowledge::progress_for(host.project_root());
             state.set_reading(Box::new(move || reading.snapshot()));
             state.set_agents(catalogs.agents.clone());
-            state.set_commands(catalogs.commands.iter().map(Into::into).collect());
+            // SUBAGENTS SA6 (Q-C): the composer says what `@<subagent>` does before Enter
+            state.set_subagents(
+                hae_core::person_subagents(&host.loaded().config),
+                host.cwd().to_path_buf(),
+            );
             state.set_builtins(catalogs.core_builtins.clone());
+            // AT6: read again once a snippet is saved or deleted
+            let source = host.clone();
+            state.set_command_source(Box::new(move || {
+                source.commands().iter().map(Into::into).collect()
+            }));
             // UIB1: starred models first, in the table's order otherwise.
             let source = host.clone();
             state.set_model_source(Box::new(move || {
@@ -940,6 +1190,21 @@ async fn run(cli: Cli) -> Result<ExitCode> {
             state.allow_yolo(cli.yolo);
             if let Some(notice) = &purge_notice {
                 state.startup_notice(notice);
+            }
+            // ST3a (§6.5, Q6): a weakening since the last start, said once in the first frame.
+            if let Some(dir) = host.state_dir() {
+                let tui = hae_config::settings_log::Viewer::Tui;
+                for line in hae_host::start_notice::say_once(dir, tui) {
+                    state.startup_notice(&line);
+                }
+                // UPDATE.md §8, U5: what is known, then the question behind the first frame.
+                let check = host.loaded().config.update.check;
+                if let Some(updates) = hae_host::update::Updates::here(dir, check) {
+                    for line in updates.start_lines() {
+                        state.startup_notice(&line);
+                    }
+                    tokio::spawn(async move { updates.check_daily().await });
+                }
             }
             let result = hae_tui::run_with_state(state, ops.clone(), events).await;
             shutdown(ops, task).await;
@@ -1288,17 +1553,24 @@ fn trace_show(session: &str) -> Result<ExitCode> {
     Ok(ExitCode::SUCCESS)
 }
 
-/// The rows of `hae trace show`: one per `call` record (a subagent's marked `[sub]`), each
-/// top-level verdict's summary and each `note` (RETR's lookup outcome). Other records and
-/// unreadable lines are skipped.
+/// The rows of `hae trace show`: one per `call` record (a subagent's marked `[sub]`), one per
+/// `subagent` record, each top-level verdict's summary and each `note` (RETR's lookup
+/// outcome). Other records and unreadable lines are skipped.
 fn trace_table(text: &str) -> String {
     use hae_core::{ExitStatus, TraceRecord};
     let mut out = format!(
         "{:<4} {:<4} {:<6} {:<10} {}\n",
         "turn", "step", "class", "exit", "command or path"
     );
-    for record in text.lines().filter_map(|l| serde_json::from_str(l).ok()) {
+    let records: Vec<TraceRecord> = (text.lines())
+        .filter_map(|l| serde_json::from_str(l).ok())
+        .collect();
+    let left = hae_core::left(&records);
+    for (record, left) in records.into_iter().zip(left) {
         match record {
+            TraceRecord::Turn {
+                turn, child: None, ..
+            } if left => out.push_str(&format!("{turn:<4} left the chat\n")),
             TraceRecord::Call {
                 turn,
                 step,
@@ -1343,6 +1615,23 @@ fn trace_table(text: &str) -> String {
                 child: None,
                 ..
             } => out.push_str(&format!("{turn:<4} verdict  {}\n", verdict.summary)),
+            // SUBAGENTS §9.3: one row per child, `[sub explore ro 7 steps 41 s]`.
+            TraceRecord::Subagent {
+                turn,
+                step,
+                end,
+                agent,
+                read_only,
+                steps,
+                seconds,
+                ..
+            } => out.push_str(&format!(
+                "{turn:<4} {step:<4} {:<6} {:<10} [sub {}{} {steps} steps {seconds} s]\n",
+                "task",
+                visible(&end),
+                visible(agent.as_deref().unwrap_or("subagent")),
+                if read_only { " ro" } else { "" },
+            )),
             // RETR's per-turn lookup outcome and the cap notice: harness-written text only.
             TraceRecord::Note { turn, text } => out.push_str(&format!(
                 "{turn:<4} note     {}\n",
@@ -1430,11 +1719,15 @@ fn first_op(
 ) -> Result<Op, String> {
     let config = &loaded.config;
     let Some((name, args)) = cmd::parse_slash(&prompt) else {
-        return Ok(Op::UserInput { text: prompt });
+        return Ok(Op::UserInput {
+            text: prompt,
+            attachments: Vec::new(),
+        });
     };
     let custom = |name: &str| Op::RunCommand {
         name: name.to_owned(),
         arguments: args.to_owned(),
+        attachments: Vec::new(),
     };
     let def = match cmd::find(builtins, name) {
         // a user file replacing a `Prompt` built-in (a project one never reaches the config)
@@ -1590,12 +1883,22 @@ async fn headless(
     // Printed after the answer's closing newline, not in the middle of its line.
     let mut verdict_line = None;
     let mut check_failed = false;
+    // SUBAGENTS SA2 (§8.6): the label of each running `task` call, for its child's lines.
+    let mut labels = std::collections::HashMap::new();
     // The answer's last line is still open: the plan or question after it starts on its own (T108-003).
     let mut mid_line = false;
+    // A tool call or a reminder came after the last text: what follows is another step (T119-009).
+    let mut stepped = false;
     let mut last_error = None;
     while let Some(event) = events.recv().await {
         match &event {
-            AgentEvent::TextDelta { text } if !text.is_empty() => mid_line = !text.ends_with('\n'),
+            AgentEvent::ToolCallStarted { .. } | AgentEvent::Reminder { .. } => stepped = true,
+            AgentEvent::TextDelta { text } if !text.is_empty() => {
+                if std::mem::take(&mut stepped) && mid_line && format == Format::Text {
+                    println!();
+                }
+                mid_line = !text.ends_with('\n');
+            }
             AgentEvent::PermissionRequested { request }
                 if format == Format::Text
                     && std::mem::take(&mut mid_line)
@@ -1614,7 +1917,10 @@ async fn headless(
             {
                 println!();
             }
-            Format::Text => print_text(&event, auto, plan),
+            Format::Text => {
+                child_lines(&event, &mut labels);
+                print_text(&event, auto, plan)
+            }
         }
         if let Some(reply) = responder.on_event(&event) {
             if let Some(notice) = responder.take_notice() {
@@ -1710,6 +2016,56 @@ fn reply_text(text: &str) -> String {
 /// `--format text`: answer text, the plan and a plan run's question go to stdout as written (the
 /// run's output), command replies through [`reply_text`]; every stderr note shows model- or project-supplied text through `visible` (one line, controls
 /// and bidi marks escaped; T40-009) or [`note`].
+/// SUBAGENTS SA2 (§8.6): `[explore] started: <label>` when a child starts and
+/// `[explore] finished: completed, 7 steps, 41 s` when its `task` call returns, on stderr. The
+/// label is the call's `description`, else the first 40 characters of its `prompt` (model text,
+/// escaped); the finished line reads the call's record, which the harness wrote.
+fn child_lines(event: &AgentEvent, labels: &mut std::collections::HashMap<String, String>) {
+    match event {
+        AgentEvent::ToolCallStarted { call } if keys::is_task(&call.name) => {
+            let args: serde_json::Value = serde_json::from_str(&call.arguments).unwrap_or_default();
+            let label = match args["description"].as_str() {
+                Some(d) if !d.trim().is_empty() => d.to_owned(),
+                _ => args["prompt"]
+                    .as_str()
+                    .unwrap_or("")
+                    .chars()
+                    .take(40)
+                    .collect(),
+            };
+            labels.insert(call.id.clone(), label);
+        }
+        AgentEvent::Subagent {
+            parent_call_id,
+            agent,
+            event,
+            ..
+        } if matches!(event.as_ref(), AgentEvent::TurnStarted) => eprintln!(
+            "[{}] started: {}",
+            visible(agent),
+            visible(labels.get(parent_call_id).map_or("", String::as_str))
+        ),
+        AgentEvent::ToolCallFinished {
+            call_id, metadata, ..
+        } => {
+            if labels.remove(call_id).is_none() {
+                return;
+            }
+            for child in metadata["children"].as_array().into_iter().flatten() {
+                let text = |key: &str| visible(child[key].as_str().unwrap_or(""));
+                eprintln!(
+                    "[{}] finished: {}, {} steps, {} s",
+                    text("agent"),
+                    text("status"),
+                    child["steps"].as_u64().unwrap_or(0),
+                    child["seconds"].as_u64().unwrap_or(0)
+                );
+            }
+        }
+        _ => {}
+    }
+}
+
 fn print_text(event: &AgentEvent, auto: bool, plan: bool) {
     match event {
         // hae's listing of project, server and model items: escaped (T43-008)
@@ -1806,7 +2162,8 @@ fn print_text(event: &AgentEvent, auto: bool, plan: bool) {
             let outside = request.permission == keys::EXTERNAL_DIRECTORY;
             if !(outside && auto) {
                 eprintln!(
-                    "[permission] rejected {} {} ({})",
+                    "[permission] {}rejected {} {} ({})",
+                    asker(request),
                     visible(&request.permission),
                     visible(&request.patterns.join(" ")),
                     if outside {
@@ -1823,13 +2180,15 @@ fn print_text(event: &AgentEvent, auto: bool, plan: bool) {
         {
             // T47-001: a forced ask; `--auto` refuses it too.
             eprintln!(
-                "[permission] rejected {} {} (--auto never approves this; answer it in the TUI)",
+                "[permission] {}rejected {} {} (--auto never approves this; answer it in the TUI)",
+                asker(request),
                 visible(&request.permission),
                 visible(&request.patterns.join(" "))
             )
         }
         AgentEvent::PermissionRequested { request } if !auto => eprintln!(
-            "[permission] rejected {} {} (use --auto to allow)",
+            "[permission] {}rejected {} {} (use --auto to allow)",
+            asker(request),
             visible(&request.permission),
             visible(&request.patterns.join(" "))
         ),
@@ -1854,6 +2213,12 @@ fn print_text(event: &AgentEvent, auto: bool, plan: bool) {
         }
         _ => {}
     }
+}
+
+/// SUBAGENTS §7.2: `explore: ` before what a subagent asked for; nothing for the session's own.
+fn asker(request: &hae_protocol::PermissionRequest) -> String {
+    let child = request.child.as_ref();
+    child.map_or_else(String::new, |c| format!("{}: ", visible(&c.agent)))
 }
 
 async fn shutdown(ops: tokio::sync::mpsc::Sender<Op>, task: tokio::task::JoinHandle<()>) {
@@ -1986,6 +2351,20 @@ mod tests {
 
     /// T40-009: a stderr note keeps its line breaks, every other control, escape and bidi mark
     /// is shown escaped.
+    #[test]
+    fn a_task_call_in_another_case_gets_its_label() {
+        for name in ["task", "Task"] {
+            let call = hae_protocol::ToolCall {
+                id: "c1".into(),
+                name: name.into(),
+                arguments: r#"{"description": "map it"}"#.into(),
+            };
+            let mut labels = std::collections::HashMap::new();
+            super::child_lines(&AgentEvent::ToolCallStarted { call }, &mut labels);
+            assert_eq!(labels["c1"], "map it", "{name}");
+        }
+    }
+
     #[test]
     fn note_escapes_controls_and_keeps_lines() {
         assert_eq!(
@@ -2170,6 +2549,7 @@ mod tests {
             description: description.into(),
             takes_args,
             project,
+            snippet: false,
         };
         assert_eq!(
             row("explain"),
@@ -2242,6 +2622,7 @@ mod tests {
                 description: "[ticker]  quotes skill".into(),
                 takes_args: true,
                 project: false,
+                snippet: false,
             })
         );
         assert!(row("local").is_some_and(|r| r.project && !r.takes_args));

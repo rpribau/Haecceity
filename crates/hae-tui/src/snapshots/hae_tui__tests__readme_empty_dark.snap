@@ -27,7 +27,7 @@ Buffer {
         "  Waiting for you                                                               ",
         "  ?  Project code: fmt             not run yet, /trust                          ",
         "                                                                                ",
-        "▌ Ask · / commands · @ files · ? keys                                           ",
+        "▌ Ask · / commands · @ files or subagents · ? keys                              ",
         "  manual · nemotron-3-ultra-550b-a55b · high                     1 waits   hae  ",
     ],
     styles: [
@@ -50,7 +50,7 @@ Buffer {
         x: 0, y: 22, fg: Rgb(235, 235, 230), bg: Reset, underline: Reset, modifier: BOLD,
         x: 1, y: 22, fg: Reset, bg: Reset, underline: Reset, modifier: NONE,
         x: 2, y: 22, fg: Rgb(154, 154, 147), bg: Reset, underline: Reset, modifier: NONE,
-        x: 37, y: 22, fg: Reset, bg: Reset, underline: Reset, modifier: NONE,
+        x: 50, y: 22, fg: Reset, bg: Reset, underline: Reset, modifier: NONE,
         x: 2, y: 23, fg: Rgb(235, 235, 230), bg: Reset, underline: Reset, modifier: NONE,
         x: 8, y: 23, fg: Rgb(154, 154, 147), bg: Reset, underline: Reset, modifier: NONE,
         x: 44, y: 23, fg: Reset, bg: Reset, underline: Reset, modifier: NONE,

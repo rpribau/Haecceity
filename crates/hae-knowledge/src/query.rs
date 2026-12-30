@@ -5,7 +5,7 @@
 use crate::types::{Evidence, Node, NodeKind, Origin, Relation};
 use hae_protocol::visible;
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 pub const DEFAULT_LIMIT: u32 = 10;
 pub const MAX_LIMIT: u32 = 30;
@@ -679,6 +679,10 @@ pub struct Opened {
     /// its word. Absent for every other node.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub commits: Vec<crate::types::MadeCommit>,
+    /// For a chat, the lines of each file of its "changed" group, in that group's order. Absent
+    /// for every other node.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub changed: Vec<ChatChange>,
     /// What the team store adds to the opened node itself (T100-003).
     #[serde(default, skip_serializing_if = "Team::is_empty")]
     pub team: Team,
@@ -799,6 +803,36 @@ pub struct ChatChange {
     pub start: Option<u32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub end: Option<u32>,
+    /// Every line range the chat changed, first line first, each once, as the file was at that
+    /// change (a chat's `open` only). `start` and `end` are the first of them.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub ranges: Vec<[u32; 2]>,
+}
+
+/// [`Opened::changed`]: `files` as the chat's group shows them, with the lines of its `changes`
+/// (`Call touches File`). A file changed by paths only has no lines.
+pub(crate) fn changed<'a>(
+    files: &[NodeRef],
+    changes: impl Iterator<Item = &'a crate::types::Edge>,
+) -> Vec<ChatChange> {
+    let mut lines: BTreeMap<i64, BTreeSet<[u32; 2]>> = BTreeMap::new();
+    for e in changes {
+        if let Some(a) = e.evidence.start {
+            let to = e.evidence.end.unwrap_or(a);
+            lines.entry(e.dst).or_default().insert([a, to]);
+        }
+    }
+    (files.iter())
+        .map(|f| {
+            let ranges: Vec<_> = lines.remove(&f.id).into_iter().flatten().collect();
+            ChatChange {
+                path: f.key.strip_prefix("file:").unwrap_or(&f.key).to_owned(),
+                start: ranges.first().map(|r| r[0]),
+                end: ranges.first().map(|r| r[1]),
+                ranges,
+            }
+        })
+        .collect()
 }
 
 /// One row of `/knowledge chats` (CHATS-IN-ONTOLOGY.md §5): a chat of this project, newest
@@ -1115,9 +1149,18 @@ pub fn said_quote(text: &str, words: &[String], max: usize) -> String {
 }
 
 /// A person's gloss of a commit's word (§4.3).
-fn how_said(h: crate::How) -> String {
+fn how_said(m: &crate::types::MadeCommit) -> String {
     use crate::words;
-    match h {
+    if let Some(p) = &m.partly {
+        return format!(
+            "{} from this {}: {} {} in this commit",
+            words::PARTLY,
+            words::CHAT,
+            words::runs(p),
+            if p.runs == 1 { "is" } else { "are" }
+        );
+    }
+    match m.how {
         crate::How::Made => format!("{} in the {}", words::MADE, words::CHAT),
         crate::How::Carried => format!("{} (committed later)", words::CARRIED),
         crate::How::Probable => format!("{} (a guess)", words::PROBABLE),
@@ -1210,6 +1253,14 @@ enum Said {
     Command,
 }
 
+/// `plural`, or without its `s` for one (T119-011).
+fn singular(n: usize, plural: &str) -> &str {
+    match n {
+        1 => plural.strip_suffix('s').unwrap_or(plural),
+        _ => plural,
+    }
+}
+
 /// The lines after an answer that left parts out: how many, and of the groups which and how each
 /// is read.
 fn left_out(a: &Answer, parts: &[Part], kept: &[bool], said: Said) -> String {
@@ -1228,7 +1279,7 @@ fn left_out(a: &Answer, parts: &[Part], kept: &[bool], said: Said) -> String {
         ),
     ] {
         if n > 0 {
-            out.push_str(&format!("… {n} {word} omitted\n"));
+            out.push_str(&format!("… {n} {} omitted\n", singular(n, word)));
         }
     }
     let groups: Vec<&str> = (gone.iter())
@@ -1238,7 +1289,8 @@ fn left_out(a: &Answer, parts: &[Part], kept: &[bool], said: Said) -> String {
         })
         .collect();
     if let (false, Answer::Opened(o)) = (groups.is_empty(), a) {
-        out.push_str(&format!("… {} groups omitted", groups.len()));
+        let word = singular(groups.len(), "groups");
+        out.push_str(&format!("… {} {word} omitted", groups.len()));
         if said != Said::Count {
             out.push_str(&format!(": {}", groups.join(", ")));
         }
@@ -1410,11 +1462,7 @@ fn model_lines(a: &Answer) -> (String, Vec<Part>) {
             if !o.commits.is_empty() {
                 head.push_str("commits\n");
                 for c in &o.commits {
-                    head.push_str(&format!(
-                        "  {} {}\n",
-                        crate::words::how(c.how),
-                        item(&c.commit, false)
-                    ));
+                    head.push_str(&format!("  {} {}\n", crate::words::of(c), commit_item(c)));
                 }
             }
             if !o.parents.is_empty() {
@@ -1556,11 +1604,7 @@ fn model_lines(a: &Answer) -> (String, Vec<Part>) {
                     ));
                 }
                 for c in &c.commits {
-                    head.push_str(&format!(
-                        "    {} {}\n",
-                        crate::words::how(c.how),
-                        item(&c.commit, false)
-                    ));
+                    head.push_str(&format!("    {} {}\n", crate::words::of(c), commit_item(c)));
                 }
                 if let Some(why) = &c.unknown {
                     head.push_str(&format!(
@@ -1577,6 +1621,14 @@ fn model_lines(a: &Answer) -> (String, Vec<Part>) {
         }
     }
     (head, groups)
+}
+
+/// A commit's row for the model, with the counts of a `partly` one.
+fn commit_item(m: &crate::types::MadeCommit) -> String {
+    let runs = (m.partly.iter())
+        .map(|p| format!(" {}", crate::words::runs(p)))
+        .collect::<String>();
+    format!("{}{runs}", item(&m.commit, false))
 }
 
 /// `6 chats`, `26 chats, 20 shown`.
@@ -1598,7 +1650,7 @@ fn chat_tail(c: &crate::types::MadeIn) -> String {
     if let Some(change) = &c.change {
         out.push_str(&format!(" {}", json(change)));
     }
-    let mut words: Vec<&str> = c.commits.iter().map(|m| crate::words::how(m.how)).collect();
+    let mut words: Vec<&str> = c.commits.iter().map(|m| crate::words::of(m)).collect();
     words.dedup();
     if !words.is_empty() {
         out.push_str(&format!("; commits {}", words.join(", ")));
@@ -1650,7 +1702,7 @@ fn chat_hit(n: &NodeRef, c: &ChatHit) -> String {
     what.extend(
         c.commits
             .iter()
-            .map(|m| format!("commit {} {}", json(&m.commit.label), words::how(m.how))),
+            .map(|m| format!("commit {} {}", json(&m.commit.label), words::of(m))),
     );
     if !what.is_empty() {
         out.push_str(&format!("    {}\n", what.join(" · ")));
@@ -1660,6 +1712,11 @@ fn chat_hit(n: &NodeRef, c: &ChatHit) -> String {
         json(&n.key)
     ));
     out
+}
+
+/// `ana` of `acct:<host>/ana`, for a person's lines; `--json` and a model keep the key (T119-012).
+fn login(by: &str) -> &str {
+    (by.strip_prefix("acct:").and_then(|a| a.split_once('/'))).map_or(by, |(_, login)| login)
 }
 
 /// Text for a person (`/knowledge`, `hae knowledge`): an indented tree, one node per line.
@@ -1681,10 +1738,13 @@ pub fn for_human(answer: &Answer) -> String {
         } else {
             format!("  {}", v(&ev))
         };
-        let team: String = [("", &n.team.state), ("by ", &n.team.by)]
-            .iter()
-            .filter_map(|(word, said)| Some(format!("  · {word}{}", v(said.as_deref()?))))
-            .collect();
+        let team: String = [
+            ("", n.team.state.as_deref()),
+            ("by ", n.team.by.as_deref().map(login)),
+        ]
+        .iter()
+        .filter_map(|(word, said)| Some(format!("  · {word}{}", v((*said)?))))
+        .collect();
         let link = match n.team.link.as_deref() {
             Some(l) => format!(" [{}]", v(link_said(l))),
             None => String::new(),
@@ -1706,6 +1766,15 @@ pub fn for_human(answer: &Answer) -> String {
                 _ => String::new(),
             };
             out.push_str(&format!("{}{id}\n", line(&o.this())));
+            // A row a pin or a link made for a number nothing has described (T119-006).
+            if o.node.kind == NodeKind::Card
+                && o.node.label == o.node.key
+                && o.node.extra.get("state").is_none()
+            {
+                out.push_str(
+                    "  not read from the forge: the number may not exist, or a sync has not reached it\n",
+                );
+            }
             let text = o.node.text.trim_end();
             // `|` before each line of several: none can pass for a line of the answer.
             let bar = if text.contains('\n') { "| " } else { "" };
@@ -1746,7 +1815,7 @@ pub fn for_human(answer: &Answer) -> String {
             if !o.commits.is_empty() {
                 out.push_str("  commits\n");
                 for c in &o.commits {
-                    out.push_str(&format!("  · {} {}\n", how_said(c.how), line(&c.commit)));
+                    out.push_str(&format!("  · {} {}\n", how_said(c), line(&c.commit)));
                 }
             }
             if !o.notes.is_empty() {
@@ -1788,7 +1857,7 @@ pub fn for_human(answer: &Answer) -> String {
                         out.push_str(&format!(
                             "  · commit {} {}\n",
                             v(&m.commit.label),
-                            crate::words::how(m.how)
+                            crate::words::of(m)
                         ));
                     }
                 }
@@ -1828,7 +1897,7 @@ pub fn for_human(answer: &Answer) -> String {
                 for c in &r.chats {
                     let turns: Vec<String> = c.turns.iter().map(|t| t.turn.to_string()).collect();
                     let mut words: Vec<&str> =
-                        c.commits.iter().map(|m| crate::words::how(m.how)).collect();
+                        c.commits.iter().map(|m| crate::words::of(m)).collect();
                     words.dedup();
                     let change = (c.change.iter())
                         .map(|k| format!(" · {}", v(k)))
@@ -1869,7 +1938,7 @@ pub fn for_human(answer: &Answer) -> String {
             ));
             for c in &m.chats {
                 let by = (c.session.team.by.iter())
-                    .map(|by| format!(" by {}", v(by)))
+                    .map(|by| format!(" by {}", v(login(by))))
                     .collect::<String>();
                 out.push_str(&format!(
                     "  {}  \"{}\" ({}){by}\n",
@@ -1891,7 +1960,7 @@ pub fn for_human(answer: &Answer) -> String {
                     out.push_str(&format!("  · turn {} {what}\n", t.turn));
                 }
                 let commits: Vec<String> = (c.commits.iter())
-                    .map(|m| format!("{} {}", v(&m.commit.label), how_said(m.how)))
+                    .map(|m| format!("{} {}", v(&m.commit.label), how_said(m)))
                     .collect();
                 match (commits.is_empty(), &c.unknown) {
                     (false, _) => out.push_str(&format!("  · commits {}\n", commits.join(" · "))),
@@ -2079,6 +2148,7 @@ pub fn sanitize(answer: &mut Answer) {
                 .for_each(r);
             o.notes.iter_mut().for_each(r);
             o.commits.iter_mut().for_each(|m| r(&mut m.commit));
+            o.changed.retain(|ch| suspicious(&ch.path).is_none());
             for rec in &mut o.records {
                 r(&mut rec.chat);
                 rec.cards.iter_mut().for_each(r);
@@ -2367,5 +2437,12 @@ mod tests {
         for (label, parts) in cases {
             assert_eq!(name_parts(label), parts, "{label}");
         }
+    }
+
+    /// T119-012: a person reads the member's login, not the account's store key.
+    #[test]
+    fn a_teammate_is_named_by_login() {
+        assert_eq!(super::login("acct:git.example.com/ana"), "ana");
+        assert_eq!(super::login("ana"), "ana");
     }
 }

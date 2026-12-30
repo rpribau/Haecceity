@@ -1,5 +1,5 @@
-//! The JSON-RPC dispatcher of one connection (WIRE §2, §3, §7), shared by the WebSocket and
-//! stdio transports. `initialize` and every protocol error are answered inline; the WIRE §4
+//! The JSON-RPC dispatcher of one connection (WIRE §2, §3, §7), shared by the WebSocket, stdio
+//! and desktop app transports. `initialize` and every protocol error are answered inline; the WIRE §4
 //! methods (UI4b, [`crate::methods`]) run each in a task of their own, at most
 //! [`MAX_IN_FLIGHT`] at a time and [`MAX_PER_SECOND`] per second, and write their answer and the
 //! slots' notifications into the connection's one outgoing queue. Unreadable input fails closed
@@ -53,24 +53,38 @@ struct State {
 /// The parts a method task needs.
 pub(crate) struct Shared {
     pub(crate) server: Arc<Server>,
+    pub(crate) transport: Transport,
     pub(crate) id: std::sync::Mutex<String>,
     pub(crate) out: mpsc::Sender<String>,
     /// One task per subscribed slot, forwarding its notices.
     pub(crate) forwarders: std::sync::Mutex<HashMap<String, tokio::task::JoinHandle<()>>>,
     control: std::sync::Mutex<Option<tokio::task::JoinHandle<()>>>,
     in_flight: AtomicUsize,
+    /// Set at `initialize`.
+    pub(crate) person: std::sync::Mutex<Person>,
+}
+
+/// Who a connection is, for what belongs to a person's page and not to a chat (its terminals).
+#[derive(Default)]
+pub(crate) struct Person {
+    pub(crate) info: ConnectionInfo,
+    /// The pairing, by its place ([`crate::Pairing`]).
+    pairing: usize,
 }
 
 impl Shared {
     pub(crate) fn connection_id(&self) -> String {
         lock(&self.id).clone()
     }
+
+    pub(crate) fn owner(&self) -> usize {
+        lock(&self.person).pairing
+    }
 }
 
 /// One connection after the transport accepted it.
 pub struct Connection {
     shared: Arc<Shared>,
-    transport: Transport,
     state: std::sync::Mutex<State>,
 }
 
@@ -82,16 +96,17 @@ impl Connection {
         let (out, rx) = mpsc::channel(OUT_QUEUE);
         let shared = Arc::new(Shared {
             server,
+            transport,
             id: std::sync::Mutex::new(id),
             out,
             forwarders: Default::default(),
             control: Default::default(),
             in_flight: AtomicUsize::new(0),
+            person: Default::default(),
         });
         (
             Self {
                 shared,
-                transport,
                 state: Default::default(),
             },
             rx,
@@ -102,11 +117,21 @@ impl Connection {
         self.shared.connection_id()
     }
 
+    /// [S113] The pairing its parent named, for a connection [`Transport::Behind`] one.
+    pub(crate) fn of_pairing(&self, pairing: usize) {
+        lock(&self.shared.person).pairing = pairing;
+    }
+
+    pub(crate) fn pairing(&self) -> usize {
+        self.shared.owner()
+    }
+
     pub fn initialized(&self) -> bool {
         lock(&self.state).initialized
     }
 
-    /// The capabilities accepted at `initialize` (`trust_screen` only on a paired WebSocket).
+    /// The capabilities accepted at `initialize` (`trust_screen` only on a paired WebSocket or in
+    /// the desktop app).
     pub fn capabilities(&self) -> Capabilities {
         lock(&self.state).capabilities
     }
@@ -128,6 +153,11 @@ impl Connection {
     pub fn close(&self) {
         if let Some(slots) = &self.shared.server.slots {
             slots.disconnect(&self.shared.connection_id());
+            // ST0 (`[A7]`): what the settings verbs remembered for it goes too.
+            slots.host().settings().forget(&self.shared.connection_id());
+        }
+        if let Some(terminals) = &self.shared.server.terminals {
+            terminals.disconnect(&self.shared.connection_id());
         }
         for (_, task) in lock(&self.shared.forwarders).drain() {
             task.abort();
@@ -209,6 +239,10 @@ impl Connection {
             let what = format!("unknown method {}", visible(&clip(method, 80)));
             return reply(error(Some(id), codes::METHOD_NOT_FOUND, &what, None));
         }
+        // What is typed in a terminal is applied in the order it came (TERMINAL-PANE.md §10.3).
+        if let Some(line) = crate::term::inline(&self.shared, &id, method, &params) {
+            return reply(line);
+        }
         // Counted before the task starts, so a burst cannot pass the limit.
         let shared = self.shared.clone();
         if shared.in_flight.fetch_add(1, Ordering::AcqRel) >= MAX_IN_FLIGHT {
@@ -222,8 +256,10 @@ impl Connection {
             ));
         }
         let method = method.to_owned();
+        let work = slots.work();
         tokio::spawn(async move {
             crate::methods::call(&shared, &slots, id, &method, params).await;
+            drop(work);
             shared.in_flight.fetch_sub(1, Ordering::AcqRel);
         });
         None
@@ -255,14 +291,20 @@ impl Connection {
             let what = "initialize was sent already";
             return Outcome::Reply(error(Some(id), codes::INVALID_REQUEST, what, None));
         }
-        let websocket = self.transport == Transport::Websocket;
+        // A person's front end: a browser with the token, or the desktop app, which is trusted
+        // because of how the engine was started (DESKTOP-APP.md S2), or a browser whose token this
+        // engine's parent checked (SIDEBAR.md [S113]). Never stdio.
+        let person = self.shared.transport != Transport::Stdio;
         // The token is checked before anything else, the wire version included (WIRE §3).
-        if websocket {
+        if self.shared.transport == Transport::Websocket {
             let token = params
                 .get("token")
                 .and_then(Value::as_str)
                 .unwrap_or_default();
-            if !lock(&self.shared.server.pairing).token_live(token) {
+            let pairing = lock(&self.shared.server.pairing).pairing_of(token);
+            if let Some(pairing) = pairing {
+                lock(&self.shared.person).pairing = pairing;
+            } else {
                 let reply = error(
                     Some(id),
                     codes::UNAUTHORIZED,
@@ -285,31 +327,33 @@ impl Connection {
             let what = format!("this server speaks wire {WIRE_VERSION}");
             return Outcome::Reply(error(Some(id), codes::INCOMPATIBLE_WIRE, &what, Some(data)));
         }
-        if websocket && params.capabilities.auto_respond {
+        if person && params.capabilities.auto_respond {
             let data = json!({ "field": "capabilities.auto_respond" });
             let what = "auto_respond is for stdio only";
             return Outcome::Reply(error(Some(id), codes::INVALID_PARAMS, what, Some(data)));
         }
         let capabilities = Capabilities {
             interactive: params.capabilities.interactive,
-            // The trust screen needs a paired browser (WIRE §3); stdio never decides trust.
-            trust_screen: websocket && params.capabilities.trust_screen,
-            auto_respond: !websocket && params.capabilities.auto_respond,
+            // The trust screen needs a person's front end (WIRE §3); stdio never decides trust.
+            trust_screen: person && params.capabilities.trust_screen,
+            auto_respond: !person && params.capabilities.auto_respond,
         };
         {
             let mut state = lock(&self.state);
             state.initialized = true;
-            state.paired = websocket;
+            state.paired = person;
             state.capabilities = capabilities;
         }
         // The host's connection: its id is the wire's `connection_id` (the trust log's too).
         if let Some(slots) = &self.shared.server.slots {
-            let (host_id, mut control) = slots.connect(ConnectionInfo {
-                paired: websocket,
+            let info = ConnectionInfo {
+                paired: person,
                 interactive: capabilities.interactive,
                 trust_screen: capabilities.trust_screen,
                 auto_respond: capabilities.auto_respond,
-            });
+            };
+            lock(&self.shared.person).info = info.clone();
+            let (host_id, mut control) = slots.connect(info);
             *lock(&self.shared.id) = host_id;
             let shared = self.shared.clone();
             let task = tokio::spawn(async move {
@@ -328,8 +372,8 @@ impl Connection {
                 version: options.version.clone(),
             },
             connection_id: self.shared.connection_id(),
-            transport: self.transport,
-            paired: websocket,
+            transport: self.shared.transport,
+            paired: person,
             project: options.project.clone(),
             yolo_allowed: options.yolo_allowed,
             limits: Limits {
@@ -337,9 +381,11 @@ impl Connection {
                 max_live_sessions: options.max_sessions,
                 ring_bytes: RING_BYTES,
             },
+            // 0.3.2 AT5a: what a paired page may attach; stdio is refused uploads (R4).
+            attach: (person && self.shared.server.slots.is_some()).then(hae_host::attach::limits),
             // 0.3.1 FR4: a page learns whether to open on the set-up (read now, so a key saved
             // since the server started counts); stdio has no page and says nothing.
-            setup_needed: websocket
+            setup_needed: person
                 .then(|| {
                     self.shared
                         .server
@@ -350,11 +396,26 @@ impl Connection {
                 .flatten(),
             // SB1 `[SA15]`: a page shows a mode that is not fully on for its whole length;
             // stdio has no page.
-            isolation_warning: websocket
+            isolation_warning: person
                 .then(|| {
                     hae_config::child::isolation().and_then(hae_config::child::Mode::start_line)
                 })
                 .flatten(),
+            // 0.3.2 ST2: the settings verbs answer a paired page; stdio is refused them (R1).
+            settings: person && self.shared.server.slots.is_some(),
+            // ST3a (§6.5): the page's copy of the start notice; its "Keep it" marks it seen.
+            weakenings: if person {
+                (self.shared.server.slots.as_ref())
+                    .and_then(|s| s.host().state_dir().map(hae_host::start_notice::for_page))
+                    .unwrap_or_default()
+            } else {
+                Vec::new()
+            },
+            terminal: crate::term::offer(&self.shared),
+            web_ui: person.then(crate::http::web_ui),
+            update: crate::update::offer(&self.shared),
+            no_project: (self.shared.server.slots.as_ref()).is_some_and(|s| s.host().is_home()),
+            folders: crate::methods::folders(&self.shared, person),
         };
         Outcome::Reply(response(
             id,

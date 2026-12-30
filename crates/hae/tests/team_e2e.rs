@@ -164,6 +164,17 @@ fn reasons(sync: &Value) -> Vec<(String, String)> {
 
 // ------------------------------------------------------------------------ a paired WebSocket
 
+/// The longest one wait for `hae serve` may last (T88-001). Ping and pong frames do not extend
+/// it: a server that is stuck but still pings every 20 s must fail here, not hang the run.
+const WAIT: Duration = Duration::from_secs(120);
+
+/// `fut`, or a panic naming what it waited for once [`WAIT`] has passed.
+async fn within<T>(what: &str, fut: impl std::future::Future<Output = T>) -> T {
+    tokio::time::timeout(WAIT, fut)
+        .await
+        .unwrap_or_else(|_| panic!("no {what} within {WAIT:?}"))
+}
+
 type Ws =
     tokio_tungstenite::WebSocketStream<tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>>;
 
@@ -177,17 +188,16 @@ struct Served {
     unread: VecDeque<Value>,
 }
 
-/// The longest one wait here takes, whatever arrives meanwhile: then its test fails.
-const LIMIT: Duration = Duration::from_secs(120);
-
-async fn within<T>(what: &str, wait: impl Future<Output = T>) -> T {
-    (tokio::time::timeout(LIMIT, wait).await)
-        .unwrap_or_else(|_| panic!("{what} did not come within {LIMIT:?}"))
-}
-
-fn serve(p: &Project, config: &Value, env: &[(&str, &str)]) -> Child {
+/// `hae serve` for a browser, or over `--stdio` with its output piped.
+fn serve(p: &Project, config: &Value, env: &[(&str, &str)], stdio: bool) -> Child {
     let mut cmd = Command::new(BIN);
-    cmd.args(["serve", "--port", "0"])
+    let how: &[&str] = if stdio {
+        &["--stdio"]
+    } else {
+        &["--port", "0"]
+    };
+    cmd.arg("serve")
+        .args(how)
         .current_dir(&p.dir)
         .env_clear()
         .env("PATH", std::env::var("PATH").unwrap_or_default())
@@ -195,8 +205,10 @@ fn serve(p: &Project, config: &Value, env: &[(&str, &str)]) -> Child {
         .env("HOME", p.home.path())
         .env("HAE_CONFIG_CONTENT", config.to_string())
         .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
+        // Nothing in web mode writes stdout; a pipe nobody reads could only fill and stall it.
+        .stdout(if stdio { Stdio::piped() } else { Stdio::null() })
+        // Nobody reads it over stdio.
+        .stderr(if stdio { Stdio::null() } else { Stdio::piped() })
         .kill_on_drop(true);
     for (var, dir) in [
         ("XDG_CONFIG_HOME", "config"),
@@ -214,18 +226,21 @@ fn serve(p: &Project, config: &Value, env: &[(&str, &str)]) -> Child {
 async fn pairing_link(child: &mut Child) -> (u16, String) {
     let err = child.stderr.take().unwrap();
     let mut lines = BufReader::new(err).lines();
-    loop {
-        let line = tokio::time::timeout(Duration::from_secs(30), lines.next_line())
-            .await
-            .expect("the link within 30 s")
-            .unwrap()
-            .expect("stderr ended");
-        if let Some(link) = line.trim().strip_prefix("http://127.0.0.1:") {
-            let (port, secret) = link.split_once("/#pair=").unwrap();
-            tokio::spawn(async move { while let Ok(Some(_)) = lines.next_line().await {} });
-            return (port.parse().unwrap(), secret.to_owned());
+    within("pairing link on hae serve's stderr", async move {
+        loop {
+            let line = lines
+                .next_line()
+                .await
+                .unwrap()
+                .expect("hae serve's stderr ended before the link");
+            if let Some(link) = line.trim().strip_prefix("http://127.0.0.1:") {
+                let (port, secret) = link.split_once("/#pair=").unwrap();
+                tokio::spawn(async move { while let Ok(Some(_)) = lines.next_line().await {} });
+                return (port.parse().unwrap(), secret.to_owned());
+            }
         }
-    }
+    })
+    .await
 }
 
 async fn pair(port: u16, secret: &str) -> String {
@@ -236,14 +251,18 @@ async fn pair(port: u16, secret: &str) -> String {
          Content-Length: {}\r\nConnection: close\r\n\r\n{body}",
         body.len()
     );
-    let mut stream = tokio::net::TcpStream::connect(("127.0.0.1", port))
-        .await
-        .unwrap();
-    stream.write_all(request.as_bytes()).await.unwrap();
-    let mut reply = String::new();
-    tokio::io::AsyncReadExt::read_to_string(&mut stream, &mut reply)
-        .await
-        .unwrap();
+    let reply = within("answer to POST /pair", async {
+        let mut stream = tokio::net::TcpStream::connect(("127.0.0.1", port))
+            .await
+            .unwrap();
+        stream.write_all(request.as_bytes()).await.unwrap();
+        let mut reply = String::new();
+        tokio::io::AsyncReadExt::read_to_string(&mut stream, &mut reply)
+            .await
+            .unwrap();
+        reply
+    })
+    .await;
     assert!(reply.starts_with("HTTP/1.1 200"), "{reply}");
     let body = reply.split("\r\n\r\n").nth(1).unwrap();
     let v: Value = serde_json::from_str(body.trim()).unwrap();
@@ -256,7 +275,7 @@ fn event_type(v: &Value) -> &str {
 
 impl Served {
     async fn start(p: &Project, config: &Value, env: &[(&str, &str)]) -> Self {
-        let mut child = serve(p, config, env);
+        let mut child = serve(p, config, env, false);
         let (port, secret) = pairing_link(&mut child).await;
         let token = pair(port, &secret).await;
         let mut request = format!("ws://127.0.0.1:{port}/ws")
@@ -266,7 +285,12 @@ impl Served {
             "origin",
             format!("http://127.0.0.1:{port}").parse().unwrap(),
         );
-        let (ws, _) = tokio_tungstenite::connect_async(request).await.unwrap();
+        let (ws, _) = within(
+            "WebSocket handshake with hae serve",
+            tokio_tungstenite::connect_async(request),
+        )
+        .await
+        .unwrap();
         let mut s = Self {
             child,
             ws,
@@ -312,10 +336,10 @@ impl Served {
     async fn call(&mut self, method: &str, params: Value) -> Value {
         self.id += 1;
         let id = self.id;
-        self.ws
-            .send(Message::text(
-                json!({"jsonrpc": "2.0", "id": id, "method": method, "params": params}).to_string(),
-            ))
+        let sent = self.ws.send(Message::text(
+            json!({"jsonrpc": "2.0", "id": id, "method": method, "params": params}).to_string(),
+        ));
+        within(&format!("request {method} written to hae serve"), sent)
             .await
             .unwrap();
         within(method, async {
@@ -344,8 +368,9 @@ impl Served {
         assert_eq!(r["result"]["accepted"], true, "{r}");
     }
 
-    async fn until(&mut self, pred: impl Fn(&Value) -> bool) -> Value {
-        within("the event", async {
+    /// The first event that `pred` accepts; `what` names it in the panic if it never comes.
+    async fn until(&mut self, what: &str, pred: impl Fn(&Value) -> bool) -> Value {
+        within(what, async {
             loop {
                 let v = self.next().await;
                 if pred(&v) {
@@ -380,7 +405,10 @@ impl Served {
     async fn command(&mut self, name: &str, args: &str) -> (String, bool, Value) {
         self.op(json!({"type": "command", "name": name, "args": args}))
             .await;
-        let v = self.until(|v| event_type(v) == "command_reply").await;
+        let what = format!("command_reply to /{name}");
+        let v = self
+            .until(&what, |v| event_type(v) == "command_reply")
+            .await;
         let e = &v["params"]["event"];
         (
             e["text"].as_str().unwrap_or("").to_owned(),
@@ -664,7 +692,9 @@ async fn a_team_end_to_end() {
     let cfg2 = alice.config(&url, config(&server2, json!({})));
     let mut web = Served::start(&alice.p, &cfg2, &env).await;
     web.turn("tune the retry delay").await;
-    let proposed = web.until(|v| event_type(v) == "card_proposed").await;
+    let proposed = web
+        .until("card_proposed event", |v| event_type(v) == "card_proposed")
+        .await;
     assert_eq!(proposed["params"]["event"]["card"], CARD4, "{proposed}");
     web.op(json!({"type": "new_session"})).await;
     let mut published = None;
@@ -1428,7 +1458,7 @@ async fn a_piece_of_a_chat_leaves_only_by_its_authors_gesture() {
     // a level-3 gesture at level 2
     let (said, error, _) = web.command("team", "share turn 1").await;
     assert!(
-        error && (said == EXCERPTS_OFF || said.contains("\"excerpts\"")),
+        error && (said == EXCERPTS_OFF || said.contains("Notes and excerpts")),
         "{said}"
     );
     // `[A14]` rule 3: a confirm names the bytes it was shown
@@ -1441,11 +1471,19 @@ async fn a_piece_of_a_chat_leaves_only_by_its_authors_gesture() {
         .await;
     assert!(!error && said.contains("shared piece"), "{said}");
     let piece_id = data["id"].as_str().unwrap().to_owned();
+    // T65-002: the same confirm sent again is the same piece, pushed once
+    let (said, error, data) = web
+        .command("team", &format!("share note {id} --yes {hash}"))
+        .await;
+    assert!(!error, "{said}");
+    assert_eq!(data["id"], piece_id.as_str(), "{said}");
     web.child.kill().await.unwrap();
 
     // ---- bob's map: alice's confirmed words, nothing withheld
     let sync = json_of(&bob.team_cli(&forge, &url, &["sync", "--json"]).await);
     assert_eq!(reasons(&sync), vec![], "{sync}");
+    let pieces = count_files(&bob.team(&url).clone_dir().join("people/alice/chat"));
+    assert_eq!(pieces, 1, "the repeated confirm pushed no second piece");
     let key = hae_team::build::piece_key(&piece_id);
     let node = bob.store(&url).node(&key).unwrap().expect("the piece");
     assert_eq!(node.text, "Retry three times before failing the export");
@@ -1475,6 +1513,21 @@ async fn a_piece_of_a_chat_leaves_only_by_its_authors_gesture() {
     assert_eq!(reasons(&sync), vec![], "{sync}");
     let gone = bob.store(&url).node(&key).unwrap();
     assert!(gone.is_none_or(|n| !n.live()), "withdrawn");
+}
+
+/// `.json` files under `dir`, at any depth.
+fn count_files(dir: &Path) -> usize {
+    std::fs::read_dir(dir)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .fold(0, |n, e| {
+            n + if e.file_type().unwrap().is_dir() {
+                count_files(&e.path())
+            } else {
+                usize::from(e.path().extension().is_some_and(|x| x == "json"))
+            }
+        })
 }
 
 // ------------------------------------------------------------- CH6: forget a shared chat, two homes
@@ -1851,7 +1904,8 @@ async fn the_board_takes_a_move_while_a_turn_runs() {
 
     web.op(json!({"type": "user_input", "text": "work for a long time"}))
         .await;
-    web.until(|v| event_type(v) == "text_delta").await;
+    web.until("text_delta", |v| event_type(v) == "text_delta")
+        .await;
     let lane_of = |board: &Value, key: &str| {
         board["lanes"]
             .as_array()
@@ -1957,7 +2011,8 @@ async fn the_team_place_answers_while_a_turn_runs() {
     assert!(pending, "a pending publish after the session end");
     web.op(json!({"type": "user_input", "text": "work for a long time"}))
         .await;
-    web.until(|v| event_type(v) == "text_delta").await;
+    web.until("text_delta", |v| event_type(v) == "text_delta")
+        .await;
 
     // Before the fix each of these answered when the turn ended (the mock holds it).
     let run = async |web: &mut Served, name: &str, args: &str| {
@@ -1995,6 +2050,12 @@ async fn the_team_place_answers_while_a_turn_runs() {
     assert!(published.starts_with("published "), "{published}");
     let packet = published.split_whitespace().nth(1).unwrap().to_owned();
     let (text, error, _) = run(&mut web, "team", "publish").await;
+    assert!(
+        error && text.contains("when the agent has finished"),
+        "{text}"
+    );
+    // T133-004: nor with a view's hash.
+    let (text, error, _) = run(&mut web, "team", "publish --yes 000000000000").await;
     assert!(
         error && text.contains("when the agent has finished"),
         "{text}"
@@ -2193,11 +2254,7 @@ async fn a_refused_push_is_never_reported_as_done() {
 
     let hook = bare.join("hooks/pre-receive");
     std::fs::create_dir_all(hook.parent().unwrap()).unwrap();
-    std::fs::write(&hook, "#!/bin/sh\necho closed for the day >&2\nexit 1\n").unwrap();
-    {
-        use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(&hook, std::fs::Permissions::from_mode(0o755)).unwrap();
-    }
+    hae_testkit::write_program(&hook, "#!/bin/sh\necho closed for the day >&2\nexit 1\n").unwrap();
     let head = git(&bare, &["rev-parse", "main"]);
 
     let mut wrong = Vec::new();
@@ -2276,25 +2333,90 @@ async fn a_refused_push_is_never_reported_as_done() {
     panic!("the kept packet was not sent by the next sync");
 }
 
-/// T94-001: the home folder as the project is said at once and its files are never walked.
-#[tokio::test(flavor = "multi_thread")]
-async fn a_home_folder_is_served_without_a_walk() {
+/// A home folder with a source file in it, as the folder `hae` is started in.
+fn home_project() -> Project {
     let mut p = Project::new();
     p.dir = p.home.path().canonicalize().unwrap();
     p.write("src/retry.rs", "pub fn retry() {}\n");
+    p
+}
+
+/// SIDEBAR.md D10 (T146-007): the page of `hae serve` started in the home has a chat with no folder,
+/// which has no knowledge core: nothing is walked and no store is made.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_home_folder_is_served_without_a_walk() {
+    let p = home_project();
     let server = MockNvidia::start(vec![answer("ok")]).await;
     let mut s = Served::start(&p, &config(&server, json!({})), &[]).await;
     assert!(!s.slot.is_empty(), "{:?}", s.events);
-    // A turn settles the start build before the map is read.
     s.turn("hello").await;
-    let (text, is_error, data) = s.command("knowledge", "").await;
-    assert!(!is_error, "{text}");
-    assert_eq!(data["map"]["files"], 0, "{text} {data}");
-    let said = s
-        .events
+    let (text, is_error, _) = s.command("knowledge", "").await;
+    assert!(is_error, "{text}");
+    assert_eq!(text, "/knowledge: this chat has no folder");
+    let store = p.home.path().join("data/hae/knowledge");
+    assert!(!store.exists(), "a store was made: {}", store.display());
+}
+
+/// T94-001, D12: over `--stdio` the home is the project as before: the core is on, it is said at once
+/// and the home's files are never walked.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_home_folder_over_stdio_is_the_project_and_is_not_walked() {
+    let p = home_project();
+    let server = MockNvidia::start(vec![answer("ok")]).await;
+    let mut child = serve(&p, &config(&server, json!({})), &[], true);
+    let mut stdin = child.stdin.take().unwrap();
+    let mut lines = BufReader::new(child.stdout.take().unwrap()).lines();
+    let mut seen: Vec<Value> = Vec::new();
+    macro_rules! send {
+        ($id:expr, $method:expr, $params:expr) => {
+            let line = json!({"jsonrpc": "2.0", "id": $id, "method": $method, "params": $params});
+            stdin
+                .write_all(format!("{line}\n").as_bytes())
+                .await
+                .unwrap();
+        };
+    }
+    macro_rules! until {
+        ($what:expr, $pred:expr) => {
+            within($what, async {
+                loop {
+                    let line = lines.next_line().await.unwrap().expect("the server ended");
+                    let v: Value = serde_json::from_str(&line).unwrap();
+                    seen.push(v.clone());
+                    if $pred(&v) {
+                        break v;
+                    }
+                }
+            })
+            .await
+        };
+    }
+    send!(
+        1,
+        "initialize",
+        json!({"wire": 1, "client": {"name": "e2e", "version": "1"},
+               "capabilities": {"interactive": true}})
+    );
+    until!("initialize", |v: &Value| v["id"] == 1);
+    send!(2, "session/open", json!({}));
+    let opened = until!("session/open", |v: &Value| v["id"] == 2);
+    let slot = opened["result"]["slot"].clone();
+    assert!(slot.is_string(), "{opened}");
+    // A turn settles the start build before the map is read.
+    let op = json!({"type": "user_input", "text": "hello"});
+    send!(3, "session/op", json!({"slot": slot, "op": op}));
+    until!("the turn's end", |v: &Value| event_type(v)
+        == "turn_finished");
+    let op = json!({"type": "command", "name": "knowledge", "args": ""});
+    send!(4, "session/op", json!({"slot": slot, "op": op}));
+    let reply = until!("/knowledge", |v: &Value| event_type(v) == "command_reply");
+    let e = &reply["params"]["event"];
+    assert_ne!(e["is_error"], true, "{reply}");
+    assert_eq!(e["data"]["map"]["files"], 0, "{reply}");
+    let said = seen
         .iter()
         .any(|v| v.to_string().contains("is your home folder"));
-    assert!(said, "{:?}", s.events);
+    assert!(said, "{seen:?}");
 }
 
 /// T94-001: why a session did not open reaches the page, which used to get "engine exit".
@@ -2671,6 +2793,10 @@ async fn a_record_is_the_sessions_work() {
     assert!(!error, "{view}");
     let record: Value = serde_json::from_str(&view).unwrap_or_else(|e| panic!("{e}: {view}"));
     assert!(view.lines().count() > 20, "{view}");
+    // T133-004: the data is the record and the hash that `--yes` sends back.
+    let mut data = data;
+    let hash = data.as_object_mut().and_then(|d| d.remove("hash"));
+    assert_eq!(hash.and_then(|h| h.as_str().map(str::len)), Some(12));
     assert_eq!(record, data);
     assert_eq!(record["commits"], json!([head]), "{view}");
     assert_eq!(record["repository"]["head"], head, "{view}");
@@ -2870,6 +2996,97 @@ async fn what_one_process_saved_outlives_the_others() {
     web.child.kill().await.unwrap();
 }
 
+/// T134-008 (test-RT134, fix-T133's T133-004): two spellings the running turn's refusal does not
+/// read. (a) `/team publish ses:<this chat>` (the map's and `/knowledge chats`' name for a chat, which
+/// `named_to_publish` takes) is not "this chat" to `answer_beside`, so the unfinished record of the
+/// chat whose agent is working leaves. (b) `/team publish --yes <hash>` with another chat waiting
+/// publishes that other chat's record by the T102-003 rule, and the hash, which names the record the
+/// person saw, is dropped: a record nobody was shown leaves.
+#[tokio::test(flavor = "multi_thread")]
+async fn t134_008_a_running_chat_or_an_unseen_record_is_not_published() {
+    let tmp = tempfile::tempdir().unwrap();
+    let bare = tmp.path().join("team.git");
+    std::fs::create_dir_all(&bare).unwrap();
+    git(&bare, &["init", "--bare", "-q", "-b", "main"]);
+    let url = format!("file://{}", bare.display());
+    let forge = FakeForge::start().await;
+    let bob = Person::new("bob", BOB_TOKEN, "feat/4-retry-webhooks");
+    let none = json!({"forge": {"github.com": {"token_env": "E2E_FORGE_PAT"}}});
+    let init = ["team", "init", &url, "--as", "github.com/bob"];
+    let run = bob.cli(&forge, &none, &init).await;
+    assert!(run.success, "{run:?}");
+    bob.team_cli(&forge, &url, &["roster", "scope", "add", BILLING])
+        .await;
+    bob.team_cli(&forge, &url, &["sync"]).await;
+    let server = MockNvidia::start(vec![
+        write_call(&bob.p, "src/backoff.rs", "pub fn delay() {}\n"),
+        answer("One."),
+        write_call(&bob.p, "src/jitter.rs", "pub fn jitter() {}\n"),
+        answer("Two."),
+        Reply::Stall(vec![text("working on it")]),
+    ])
+    .await;
+    let cfg = bob.config(
+        &url,
+        config(
+            &server,
+            json!({"provider": {"stream_idle_timeout_ms": 300_000}}),
+        ),
+    );
+    let forge_url = forge.url();
+    let env: [(&str, &str); 2] = [
+        ("HAE_FORGE_TEST_URL", &forge_url),
+        ("E2E_FORGE_PAT", BOB_TOKEN),
+    ];
+    let mut web = Served::start(&bob.p, &cfg, &env).await;
+    web.turn("write the backoff").await;
+    web.op(json!({"type": "new_session"})).await;
+    let mut waits = Vec::new();
+    for _ in 0..40 {
+        let (_, _, data) = web.command("team", "").await;
+        waits = data["pending_publish"].as_array().unwrap().clone();
+        if !waits.is_empty() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(250)).await;
+    }
+    assert_eq!(waits.len(), 1, "the ended chat waits");
+    let first = waits[0]["session"].as_str().unwrap().to_owned();
+    web.turn("write the jitter").await;
+    let (_, _, chats) = web.command("knowledge", "chats --json").await;
+    let this = (chats["chats"].as_array().unwrap().iter())
+        .filter_map(|c| c["session"]["key"].as_str()?.strip_prefix("ses:"))
+        .find(|id| *id != first)
+        .unwrap_or_else(|| panic!("{chats}"))
+        .to_owned();
+    web.op(json!({"type": "user_input", "text": "work for a long time"}))
+        .await;
+    web.until("text_delta", |v| event_type(v) == "text_delta")
+        .await;
+
+    // The refusal is there for this chat as it is named elsewhere.
+    let (refused, error, _) = web.command("team", &format!("publish {this}")).await;
+    assert!(
+        error && refused.contains("when the agent has finished"),
+        "{refused}"
+    );
+    let mut open = Vec::new();
+    // (b) A hash that names no record shown: the waiting chat's record goes.
+    let (said, error, _) = web.command("team", "publish --yes 000000000000").await;
+    println!("T134-008 --yes with a chat waiting: {error} {said}");
+    if !error {
+        open.push(format!("--yes <hash>: {said}"));
+    }
+    // (a) This chat, as `ses:<id>`.
+    let (said, error, _) = web.command("team", &format!("publish ses:{this}")).await;
+    println!("T134-008 ses:<this chat> while it runs: {error} {said}");
+    if !error {
+        open.push(format!("ses:{this}: {said}"));
+    }
+    web.child.kill().await.unwrap();
+    assert!(open.is_empty(), "published: {open:?}");
+}
+
 /// `/team publish` right after `turn_finished`: under load the engine may still be leaving the turn.
 async fn publish_after_turn(web: &mut Served) -> (String, bool, Value) {
     for _ in 0..50 {
@@ -3026,4 +3243,117 @@ async fn t109_002_a_record_names_the_branch_the_work_ended_on() {
     let shell = json_of(&run);
     assert_eq!(shell["repository"], work, "{run:?}");
     web.child.kill().await.unwrap();
+}
+
+/// T119-008: after a headless chat, `hae run "/team publish --view"` names the command that
+/// publishes it.
+#[tokio::test]
+async fn t119_008_nothing_to_publish_names_the_earlier_chat() {
+    let tmp = tempfile::tempdir().unwrap();
+    let bare = tmp.path().join("team.git");
+    std::fs::create_dir_all(&bare).unwrap();
+    git(&bare, &["init", "--bare", "-q", "-b", "main"]);
+    let url = format!("file://{}", bare.display());
+    let forge = FakeForge::start().await;
+    let bob = Person::new("bob", BOB_TOKEN, "feat/4-retry-webhooks");
+    let none = json!({"forge": {"github.com": {"token_env": "E2E_FORGE_PAT"}}});
+    let args = ["team", "init", &url, "--as", "github.com/bob"];
+    let run = bob.cli(&forge, &none, &args).await;
+    assert!(run.success, "{run:?}");
+    bob.team_cli(&forge, &url, &["roster", "scope", "add", BILLING])
+        .await;
+    bob.team_cli(&forge, &url, &["sync"]).await;
+    let file = bob.p.path("src/backoff.rs").display().to_string();
+    let server = MockNvidia::start(vec![
+        calls(&[(
+            "w1",
+            "write",
+            json!({"filePath": file, "content": "pub fn delay() {}\n"}),
+        )]),
+        answer("Done."),
+    ])
+    .await;
+    let cfg = bob.config(&url, config(&server, json!({})));
+    let run = bob
+        .cli(&forge, &cfg, &["run", "--auto", "add a delay"])
+        .await;
+    assert!(run.success, "{run:?}");
+    let run = bob
+        .cli(&forge, &cfg, &["run", "/team publish --view"])
+        .await;
+    let said = format!("{}{}", run.stdout, run.stderr);
+    assert!(said.contains("/team publish ses_"), "{run:?}");
+}
+
+/// T132-002: git slower than the identity's deadline is said as that, not as "outside the team's
+/// scope"; a git slower than the old 2 s is waited for, and the chat gets its repository then.
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread")]
+async fn t132_002_a_slow_git_is_said_and_waited_for() {
+    let tmp = tempfile::tempdir().unwrap();
+    let bare = tmp.path().join("team.git");
+    std::fs::create_dir_all(&bare).unwrap();
+    git(&bare, &["init", "--bare", "-q", "-b", "main"]);
+    let url = format!("file://{}", bare.display());
+    let forge = FakeForge::start().await;
+    let bob = Person::new("bob", BOB_TOKEN, "feat/4-retry-webhooks");
+    let none = json!({"forge": {"github.com": {"token_env": "E2E_FORGE_PAT"}}});
+    let init = ["team", "init", &url, "--as", "github.com/bob"];
+    let run = bob.cli(&forge, &none, &init).await;
+    assert!(run.success, "{run:?}");
+    bob.team_cli(&forge, &url, &["roster", "scope", "add", BILLING])
+        .await;
+    bob.team_cli(&forge, &url, &["sync"]).await;
+
+    // A stand-in `git`: in the project's folder it takes `slow` seconds first.
+    let path = std::env::var("PATH").unwrap();
+    let real = std::env::split_paths(&path)
+        .map(|d| d.join("git"))
+        .find(|p| p.is_file())
+        .unwrap();
+    let slow = tmp.path().join("slow");
+    let stand_in = tmp.path().join("bin/git");
+    std::fs::create_dir_all(stand_in.parent().unwrap()).unwrap();
+    let script = format!(
+        "#!/bin/sh\nif [ \"$(pwd -P)\" = \"{dir}\" ]; then\n  s=$(cat \"{slow}\")\n  \
+         [ \"$s\" = hang ] && exec sleep 30\n  sleep \"$s\"\nfi\nexec \"{real}\" \"$@\"\n",
+        dir = std::fs::canonicalize(&bob.p.dir).unwrap().display(),
+        slow = slow.display(),
+        real = real.display(),
+    );
+    hae_testkit::write_program(&stand_in, script).unwrap();
+    std::fs::write(&slow, "hang").unwrap();
+    let server = MockNvidia::start(vec![
+        write_call(&bob.p, "src/order.rs", "pub fn order() {}\n"),
+        answer("Done."),
+    ])
+    .await;
+    let cfg = bob.config(&url, config(&server, json!({})));
+    let forge_url = forge.url();
+    let path = format!("{}:{path}", stand_in.parent().unwrap().display());
+    let env: [(&str, &str); 3] = [
+        ("HAE_FORGE_TEST_URL", &forge_url),
+        ("E2E_FORGE_PAT", BOB_TOKEN),
+        ("PATH", &path),
+    ];
+    let mut web = Served::start(&bob.p, &cfg, &env).await;
+    web.turn("write the order").await;
+    let (said, error, _) = web.command("team", "publish --view").await;
+    assert!(
+        error && said.contains("git did not answer in time"),
+        "{said}"
+    );
+    assert!(!said.contains("scope"), "{said}");
+    // T134-009: the other reader of the repository says the same.
+    let (said, error, _) = web.command("team", "people --forge").await;
+    assert!(
+        error && said.contains("git did not answer in time"),
+        "{said}"
+    );
+
+    // Seven commands at 0.6 s: past the old 2 s, within the deadline.
+    std::fs::write(&slow, "0.6").unwrap();
+    let (view, error, record) = web.command("team", "publish --view").await;
+    assert!(!error, "{view}");
+    assert_eq!(record["repository"]["key"], BILLING, "{view}");
 }

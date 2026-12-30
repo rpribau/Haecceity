@@ -16,7 +16,7 @@ const files = (dir: string): string[] =>
 describe("icons", () => {
   // The mock's icon files are not in the public tree (scripts/public-tree.sh): the test runs where they are.
   const mockIcons = join(process.cwd(), "../docs/design/ui-mock/icons"); // public-tree: optional
-  it.skipIf(!existsSync(mockIcons))("has the 54 icons of the mock, each from its file", () => {
+  it.skipIf(!existsSync(mockIcons))("has the 56 icons of the mock, each from its file", () => {
     const mock = readdirSync(mockIcons).filter((f) => f.endsWith(".svg"));
     expect([...ICON_NAMES].sort()).toEqual(mock.map((f) => f.slice(0, -4)).sort());
   });

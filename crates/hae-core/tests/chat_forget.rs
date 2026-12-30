@@ -285,6 +285,140 @@ async fn forget_leaves_no_byte_of_the_chat_anywhere() {
     assert!(in_store.is_empty(), "read back: {in_store:#?}");
 }
 
+/// AT2 (ATTACH-STEER-IMAGES.md §10.2, D17): a picture the chat read goes with it: not its bytes,
+/// not its base64, not its hash is left, and forget says the folder it deleted.
+#[tokio::test]
+async fn forget_leaves_no_byte_of_a_picture_anywhere() {
+    use base64::Engine as _;
+    let root = tempfile::tempdir().unwrap();
+    let dir = root.path().join("home");
+    std::fs::create_dir_all(dir.join("project")).unwrap();
+    let picture = [
+        &b"\x89PNG\r\n\x1a\n\0\0\0\x0dIHDR\0\0\0\x01\0\0\0\x01"[..],
+        b"Qzwpictureword",
+    ]
+    .concat();
+    std::fs::write(dir.join("project/a.png"), &picture).unwrap();
+    let store: Arc<dyn Store> = Arc::new(
+        SqliteStore::open(&dir.join("knowledge/project"), &dir.join("project"), 1).unwrap(),
+    );
+    let holder = tempfile::tempdir().unwrap();
+    let provider = ScriptedProvider::new(vec![
+        calls(&[("r", "read", r#"{"filePath":"a.png"}"#)]),
+        text("seen"),
+        text("ok"),
+    ]);
+    let mut deps = deps(
+        &dir,
+        provider.clone(),
+        hae_tools::ToolRegistry::with_builtins(),
+        json!({"model": "anthropic/claude-haiku-4-5", "providers": {"anthropic": {}}}),
+    );
+    // The map of the project hashes its files, this one too: that is the project's, not the chat's.
+    deps.config.config.knowledge.exclude = vec!["*.png".into()];
+    deps.knowledge = Some(store.clone());
+    deps.trust_state_dir = Some(dir.join("state"));
+    let mut h = Harness::from_deps(deps, provider, holder).await;
+    let id = h.session_id.clone();
+    h.turn("look").await;
+    settle().await;
+    let blob = files(&dir.join("blobs").join(&id)).remove(0);
+    let hash = blob.file_name().unwrap().to_str().unwrap().to_owned();
+    let base64 = base64::engine::general_purpose::STANDARD.encode(&picture);
+    let planted = ["Qzwpictureword", hash.as_str(), base64.as_str()];
+    let before = holding(&dir, &planted);
+    for place in ["blobs/", "sessions/"] {
+        assert!(before.iter().any(|f| f.contains(place)), "{before:#?}");
+    }
+    assert_eq!(before.len(), 2, "nowhere else, and no base64: {before:#?}");
+    let _ = switched(&mut h).await;
+    h.turn("another").await;
+    settle().await;
+    let (done, error, data) = command(&mut h, "knowledge", &format!("forget {id} --yes")).await;
+    assert!(!error, "{done}");
+    assert_eq!(data["forgot"]["errors"], json!([]), "{data}");
+    let gone = data["forgot"]["files"].as_array().unwrap();
+    assert!(gone.contains(&json!(format!("blobs/{id}/"))), "{data}");
+    h.send(Op::Shutdown).await;
+    h.handle.task.await.unwrap();
+    drop(store);
+    let after = holding(&dir, &planted);
+    assert!(after.is_empty(), "left behind: {after:#?}");
+    assert!(!files(&dir).contains(&blob) && !dir.join("blobs").join(&id).exists());
+}
+
+/// RW1 (REWIND.md §1.17, R6): what a chat's folder of copies holds goes with the chat: a file's
+/// earlier content, its hash, and a going-back's record, which has the text of turns that left.
+#[tokio::test]
+async fn forget_leaves_no_byte_of_a_checkpoint_anywhere() {
+    use hae_core::checkpoints::{Checkpoints, Redo, RedoState};
+    let root = tempfile::tempdir().unwrap();
+    let dir = root.path().join("home");
+    std::fs::create_dir_all(dir.join("project")).unwrap();
+    std::fs::write(dir.join("project/a.txt"), "Qzwearlierword\n").unwrap();
+    let store: Arc<dyn Store> = Arc::new(
+        SqliteStore::open(&dir.join("knowledge/project"), &dir.join("project"), 1).unwrap(),
+    );
+    let write = r#"{"filePath": "a.txt", "content": "later\n"}"#;
+    let script = vec![calls(&[("w", "write", write)]), text("done"), text("ok")];
+    let (mut h, _unused) = start(&dir, store.clone(), script, true).await;
+    let id = h.session_id.clone();
+    h.turn("change it").await;
+    settle().await;
+    let checkpoints = Checkpoints::beside(&SessionStore {
+        dir: dir.join("sessions"),
+    });
+    let line = checkpoints.lines(&id).unwrap().remove(0);
+    let hash = line.before.clone().unwrap();
+    let redo = Redo {
+        state: RedoState::Done,
+        what: hae_protocol::RewindWhat::All,
+        turn: 2,
+        turns: 1,
+        cut: 4,
+        last: None,
+        messages: vec![hae_protocol::Message::user("Qzwtakenword")],
+        summaries: Vec::new(),
+        summary_index: None,
+        todos: Vec::new(),
+        journal: Vec::new(),
+        lines: vec![line],
+        notes: Vec::new(),
+        files: Vec::new(),
+        again: false,
+        told: Default::default(),
+    };
+    checkpoints.set_redo(&id, 1, &redo).unwrap();
+    let planted = ["Qzwtakenword", hash.as_str()];
+    let before = holding(&dir, &planted);
+    assert!(
+        before.iter().any(|f| f.contains("/redo/1.json")) && before.len() > 1,
+        "{before:#?}"
+    );
+    let _ = switched(&mut h).await;
+    h.turn("another").await;
+    settle().await;
+    let (asked, _, _) = command(&mut h, "knowledge", &format!("forget {id}")).await;
+    assert!(
+        asked.contains("the copies of files kept for going back"),
+        "{asked}"
+    );
+    let (done, error, data) = command(&mut h, "knowledge", &format!("forget {id} --yes")).await;
+    assert!(!error, "{done}");
+    assert_eq!(data["forgot"]["errors"], json!([]), "{data}");
+    let gone = data["forgot"]["files"].as_array().unwrap();
+    assert!(
+        gone.contains(&json!(format!("checkpoints/{id}/"))),
+        "{data}"
+    );
+    h.send(Op::Shutdown).await;
+    h.handle.task.await.unwrap();
+    drop(store);
+    let after = holding(&dir, &["Qzwtakenword", "Qzwearlierword", hash.as_str()]);
+    assert!(after.is_empty(), "left behind: {after:#?}");
+    assert!(!dir.join("checkpoints").join(&id).exists());
+}
+
 /// `[A12]`: an engine no person drives (`hae run`, `--auto`, an auto slot) forgets nothing; the
 /// reading verbs still answer.
 #[tokio::test]
@@ -321,9 +455,7 @@ fn saved(sessions: &SessionStore, id: &str, project: &Path, updated_at: u64, wor
         created_at: updated_at,
         updated_at,
         messages: vec![
-            hae_protocol::Message::User {
-                content: format!("why {words}"),
-            },
+            hae_protocol::Message::user(format!("why {words}")),
             hae_protocol::Message::Assistant {
                 content: Some(format!("because {words}")),
                 reasoning: None,

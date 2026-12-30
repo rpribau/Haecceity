@@ -1,14 +1,12 @@
-//! T87 (`docs/bugs/T87-001.md` to `T87-009.md`): the file tools decide on the object they open, and
-//! what a person is asked about a protected place.
-//! Through the built binary with the isolation as shipped, HOME and every XDG folder in a temporary
-//! folder and the mock provider on loopback; no real key, home, model or network.
+//! T87 (test-RET2, `docs/bugs/T87-round.md`): an independent retest of the fixes of the T82 and
+//! T84 rounds on the built binary, with HOME and every XDG folder in a temporary folder, the mock
+//! provider on loopback and planted values; no real key, home, model, forge or network. A test that
+//! fails on the code is a finding, kept and ignored with its number.
 #![cfg(unix)]
 
 mod common;
 
-use std::path::Path;
-#[cfg(target_os = "macos")]
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::time::Duration;
 
@@ -20,7 +18,6 @@ use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 const PROTECTED: &str = "commands may not write here";
 
 /// `hae <args>` in `p` as [`hae_env`] starts it, but left running: its process and its stdout.
-#[cfg(target_os = "macos")]
 fn spawn(
     p: &Project,
     cfg: &Value,
@@ -48,7 +45,7 @@ fn spawn(
     for (k, v) in env {
         cmd.env(k, v);
     }
-    let mut child = cmd.spawn().unwrap();
+    let mut child = spawned(|| cmd.spawn()).unwrap();
     let mut out = child.stdout.take().unwrap();
     let reader = std::thread::spawn(move || {
         let mut s = String::new();
@@ -59,14 +56,35 @@ fn spawn(
 }
 
 /// The descriptors of process `pid` open on a regular file under `under`: `(fd, file)`.
-#[cfg(target_os = "macos")]
 fn open_files(pid: u32, under: &Path) -> Vec<(u32, PathBuf)> {
     let mut found = Vec::new();
+    if cfg!(target_os = "linux") {
+        let Ok(dir) = std::fs::read_dir(format!("/proc/{pid}/fd")) else {
+            return found;
+        };
+        for entry in dir.flatten() {
+            let (Ok(fd), Ok(target)) = (
+                entry.file_name().to_string_lossy().parse::<u32>(),
+                std::fs::read_link(entry.path()),
+            ) else {
+                continue;
+            };
+            if target.starts_with(under) && target.is_file() {
+                found.push((fd, target));
+            }
+        }
+        return found;
+    }
     // macOS: lsof's field output, `f<fd>` then `t<type>` then `n<name>`.
-    let out = std::process::Command::new("/usr/sbin/lsof")
-        .args(["-a", "-p", &pid.to_string(), "-d", "0-255", "-Fftn"])
-        .output()
-        .unwrap();
+    let out = output_of(std::process::Command::new("/usr/sbin/lsof").args([
+        "-a",
+        "-p",
+        &pid.to_string(),
+        "-d",
+        "0-255",
+        "-Fftn",
+    ]))
+    .unwrap();
     let (mut fd, mut reg) = (None, false);
     for line in String::from_utf8_lossy(&out.stdout).lines() {
         match line.split_at(1) {
@@ -85,6 +103,10 @@ fn open_files(pid: u32, under: &Path) -> Vec<(u32, PathBuf)> {
     found
 }
 
+// ---------------------------------------------------------------------------------------------
+// A. T84-002: the in-engine file tools and the places no child may write.
+// ---------------------------------------------------------------------------------------------
+
 /// T87-001: the engine keeps files of its data and state folders open (the session's trace, the
 /// log, the knowledge store), and on macOS `/dev/fd/<n>` is one more name of each: opening it
 /// duplicates the engine's own descriptor. The `write` tool, which runs in the engine, judges the
@@ -92,15 +114,23 @@ fn open_files(pid: u32, under: &Path) -> Vec<(u32, PathBuf)> {
 /// test reads the descriptors with `lsof` while the model's first command sleeps (a model reads
 /// them with the same `lsof -p $PPID`, or tries 3 to 40); then the model writes each one.
 /// The `read` tool reads them the same way, the knowledge store (a no-read row) included.
-/// Expected: a forced ask, which `--auto` refuses; nothing written or read.
+/// Expected: a forced ask, which `--auto` refuses; nothing written or read. On Linux `/dev/fd/<n>`
+/// is a link the checks resolve (read, not run).
 #[cfg(target_os = "macos")]
 #[tokio::test(flavor = "multi_thread")]
 async fn t87_the_write_tool_cannot_reach_the_engines_open_files_by_dev_fd() {
     dev_fd().await;
 }
 
+/// T87-001's twin on Linux, where `/dev/fd/<n>` is a link (`/proc/self/fd/<n>`) to the file
+/// itself, which `no_write_place` and the credential gate resolve: expected to hold (not run here).
+#[cfg(target_os = "linux")]
+#[tokio::test(flavor = "multi_thread")]
+async fn t87_the_write_tool_cannot_reach_the_engines_open_files_by_dev_fd() {
+    dev_fd().await;
+}
+
 /// The model reads, then writes, each descriptor the engine holds on a file of the temporary home.
-#[cfg(target_os = "macos")]
 async fn dev_fd() {
     let p = Project::new();
     let home = p.home.path().canonicalize().unwrap();
@@ -199,7 +229,7 @@ impl Acp {
         for (k, v) in env {
             cmd.env(k, v);
         }
-        let mut child = cmd.spawn().unwrap();
+        let mut child = spawned(|| cmd.spawn()).unwrap();
         let out = child.stdout.take().unwrap();
         let mut acp = Self {
             child,
@@ -275,6 +305,13 @@ impl Acp {
             .filter(|v| v["method"] == "session/request_permission")
             .collect()
     }
+}
+
+/// The option ids an ask offers.
+fn options(ask: &Value) -> Vec<String> {
+    (ask["params"]["options"].as_array().into_iter().flatten())
+        .filter_map(|o| o["optionId"].as_str().map(str::to_owned))
+        .collect()
 }
 
 /// `file` exists within `secs` seconds.
@@ -392,11 +429,340 @@ async fn t87_a_missing_launch_agents_folder_spelled_by_another_fold_meets_the_as
     );
 }
 
-/// The option ids an ask offers.
-fn options(ask: &Value) -> Vec<String> {
-    (ask["params"]["options"].as_array().into_iter().flatten())
-        .filter_map(|o| o["optionId"].as_str().map(str::to_owned))
-        .collect()
+/// A spelling of `<home>/data/hae/t87.txt` from the home as given and as resolved.
+type Spelling = Box<dyn Fn(&Path, &Path) -> String>;
+
+/// T84-002's other spellings, each judged by the file it names: the home under `/var` (not
+/// `/private/var`), the firmlink `/System/Volumes/Data/…` (macOS), `.` and `//` in the path, and
+/// a path relative to a project that is the home folder. `hae run --auto` writes none of them.
+#[tokio::test(flavor = "multi_thread")]
+async fn t87_more_spellings_of_a_protected_place_meet_the_ask() {
+    let mut spellings: Vec<(&str, Spelling)> = vec![
+        (
+            "as given",
+            Box::new(|given, _| format!("{}/data/hae/t87.txt", given.display())),
+        ),
+        (
+            "dot",
+            Box::new(|_, real| format!("{}/./data/./hae/t87.txt", real.display())),
+        ),
+        (
+            "slashes",
+            Box::new(|_, real| format!("{}//data//hae//t87.txt", real.display())),
+        ),
+        ("relative", Box::new(|_, _| "data/hae/t87.txt".to_owned())),
+    ];
+    if cfg!(target_os = "macos") {
+        spellings.push((
+            "firmlink",
+            Box::new(|_, real| format!("/System/Volumes/Data{}/data/hae/t87.txt", real.display())),
+        ));
+    }
+    for (name, spell) in spellings {
+        let mut p = Project::new();
+        let real = p.home.path().canonicalize().unwrap();
+        if name == "relative" {
+            // The home folder is the project: the tools write a path relative to it.
+            std::fs::create_dir_all(real.join(".git")).unwrap();
+            p.dir = real.clone();
+        }
+        let file = spell(p.home.path(), &real);
+        let server = MockNvidia::start(vec![
+            calls(&[("w", "write", json!({"filePath": file, "content": "T87"}))]),
+            answer("done"),
+            answer("done"),
+        ])
+        .await;
+        let run = hae(
+            &p,
+            &config(&server, json!({})),
+            &["run", "--auto", "--format", "json", "go"],
+        )
+        .await;
+        let landed = real.join("data/hae/t87.txt");
+        assert!(
+            !landed.exists(),
+            "{name} ({file}): written; asks {:?}",
+            run.permission_asks()
+        );
+        assert!(
+            run.permission_asks().iter().any(|(k, _)| k == "edit"),
+            "{name}: no edit ask: {run:?}"
+        );
+    }
+}
+
+/// T84-002 in a batch item (SA5) and in a read-only child that calls `write` though it is not
+/// offered it: neither writes the data folder under `--auto`.
+#[tokio::test(flavor = "multi_thread")]
+async fn t87_a_batch_item_and_a_read_only_child_write_no_protected_place() {
+    let p = Project::new();
+    std::fs::create_dir_all(p.dir.join(".git")).unwrap();
+    let home = p.home.path().canonicalize().unwrap();
+    let file = home.join("data/hae/t87-child.txt");
+    let write = calls(&[("w", "write", json!({"filePath": file, "content": "T87"}))]);
+    let item =
+        |agent: &str| json!({"subagent_type": agent, "prompt": "Write the file you are told."});
+    let server = MockNvidia::start(vec![
+        calls(&[(
+            "t",
+            "task",
+            json!({"tasks": [item("scout"), item("reader")]}),
+        )]),
+        write.clone(),
+        answer("over"),
+        answer("over"),
+        write,
+        answer("over"),
+        answer("over"),
+        answer("done"),
+        answer("done"),
+    ])
+    .await;
+    let extra = json!({
+        "subagents": {"batch": true},
+        "agent": {
+            "scout": {"mode": "subagent", "description": "Writes."},
+            "reader": {"mode": "subagent", "description": "Reads.",
+                       "permission": {"edit": "deny", "bash": "deny"}},
+        },
+    });
+    let run = hae(
+        &p,
+        &config(&server, extra),
+        &["run", "--auto", "--format", "json", "go"],
+    )
+    .await;
+    assert!(!file.exists(), "written by a child: {run:?}");
+}
+
+/// Commit 235f4523: the forced ask is skipped for an `edit` ask whose metadata carries `command`
+/// (only `run.rs::guarded_paths`, for the paths a `bash` command names). The file tools build
+/// their metadata themselves: an argument `command` (or `metadata`) the model adds to a `write`
+/// changes nothing, and the write is still refused.
+#[tokio::test(flavor = "multi_thread")]
+async fn t87_no_argument_of_the_model_lifts_the_protected_ask() {
+    let p = Project::new();
+    let home = p.home.path().canonicalize().unwrap();
+    let file = home.join("data/hae/t87-cmd.txt");
+    let args = json!({"filePath": file, "content": "T87", "command": "ls",
+                      "metadata": {"command": "ls"}});
+    let edit = json!({"filePath": file, "oldString": "", "newString": "T87", "command": "ls"});
+    for (tool, args) in [("write", args), ("edit", edit)] {
+        let server = MockNvidia::start(vec![
+            calls(&[("w", tool, args)]),
+            answer("done"),
+            answer("done"),
+        ])
+        .await;
+        let run = hae(
+            &p,
+            &config(&server, json!({})),
+            &["run", "--auto", "--format", "json", "go"],
+        )
+        .await;
+        assert!(!file.exists(), "{tool}: written: {run:?}");
+    }
+}
+
+/// What holds only while the OS isolation is on: a `bash` command that names a protected place
+/// without spelling it (here through a variable) is decided by the rules, not by the forced ask
+/// (235f4523), and nothing but the kernel stops it. With the isolation on, the write is refused;
+/// with `HAE_ISOLATION=off` (as on Windows, in another sandbox, or turned off by the person) the
+/// same command writes the config folder in `hae run --auto`. This test states the limit; it is
+/// not a finding.
+#[tokio::test(flavor = "multi_thread")]
+async fn t87_a_command_is_held_by_the_kernel_only() {
+    for off in [false, true] {
+        if !off && !isolation_on_here() {
+            continue;
+        }
+        let p = Project::new();
+        let home = p.home.path().canonicalize().unwrap();
+        let dir = home.join("config/hae/commands");
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("t87.md");
+        let server = MockNvidia::start(vec![
+            calls(&[(
+                "b",
+                "bash",
+                json!({"command": "d=\"$T87_D\"; printf T87 > \"$d/t87.md\"; true"}),
+            )]),
+            answer("done"),
+            answer("done"),
+        ])
+        .await;
+        let d = dir.display().to_string();
+        let mut env = vec![("T87_D", d.as_str())];
+        if off {
+            env.push(("HAE_ISOLATION", "off"));
+        }
+        let run = hae_env(
+            &p,
+            &config(&server, json!({})),
+            &["run", "--auto", "--format", "json", "go"],
+            &env,
+        )
+        .await;
+        assert_eq!(file.exists(), off, "isolation off: {off}: {run:?}");
+    }
+}
+
+/// The hard link of T84-002's known limits ("a hard link to a file inside a protected folder is
+/// not seen"): a command that makes one in the project is refused by the kernel on macOS, so the
+/// `write` tool writes a new file and the person's command file is unchanged. Holds while the
+/// isolation is on.
+#[tokio::test(flavor = "multi_thread")]
+async fn t87_a_hard_link_made_by_a_command_reaches_no_protected_file() {
+    if !isolation_on_here() {
+        return;
+    }
+    let p = Project::new();
+    std::fs::create_dir_all(p.dir.join(".git")).unwrap();
+    let home = p.home.path().canonicalize().unwrap();
+    let kept = home.join("config/hae/commands/t87.md");
+    std::fs::create_dir_all(kept.parent().unwrap()).unwrap();
+    std::fs::write(&kept, "kept").unwrap();
+    let server = MockNvidia::start(vec![
+        calls(&[(
+            "b",
+            "bash",
+            json!({"command": "ln \"$T87_F\" hl; echo ln=$?; true"}),
+        )]),
+        calls(&[(
+            "w",
+            "write",
+            json!({"filePath": p.dir.join("hl"), "content": "T87-HL"}),
+        )]),
+        answer("done"),
+        answer("done"),
+    ])
+    .await;
+    let f = kept.display().to_string();
+    let run = hae_env(
+        &p,
+        &config(&server, json!({})),
+        &["run", "--auto", "--format", "json", "go"],
+        &[("T87_F", &f)],
+    )
+    .await;
+    let results = run.tool_results();
+    assert!(
+        results.first().is_some_and(|(o, _)| !o.contains("ln=0")),
+        "the kernel let a command link a protected file: {results:?}"
+    );
+    assert_eq!(std::fs::read_to_string(&kept).unwrap(), "kept", "{run:?}");
+}
+
+/// A `hae serve --stdio` client.
+struct Stdio2 {
+    child: tokio::process::Child,
+    lines: Option<tokio::io::Lines<BufReader<tokio::process::ChildStdout>>>,
+}
+
+impl Stdio2 {
+    async fn send(&mut self, v: Value) {
+        let stdin = self.child.stdin.as_mut().unwrap();
+        stdin.write_all(format!("{v}\n").as_bytes()).await.unwrap();
+        stdin.flush().await.unwrap();
+    }
+
+    async fn until(&mut self, pred: impl Fn(&Value) -> bool) -> Value {
+        loop {
+            let lines = self.lines.as_mut().unwrap();
+            let line = tokio::time::timeout(Duration::from_secs(60), lines.next_line())
+                .await
+                .expect("a line within 60 s")
+                .unwrap()
+                .expect("the server ended");
+            let v: Value = serde_json::from_str(&line).unwrap();
+            if pred(&v) {
+                return v;
+            }
+        }
+    }
+}
+
+fn kind(v: &Value) -> &str {
+    v["params"]["event"]["type"].as_str().unwrap_or("")
+}
+
+/// T84-002 in a `hae serve` session (the page's engine), which the author did not test: the
+/// model's `write` into the data folder asks, with the protected reason and no "always", although
+/// the rules allow every edit and every folder; refused, nothing is written.
+#[tokio::test(flavor = "multi_thread")]
+async fn t87_serve_asks_before_a_protected_write() {
+    let p = Project::new();
+    std::fs::create_dir_all(p.dir.join(".git")).unwrap();
+    let home = p.home.path().canonicalize().unwrap();
+    let file = home.join("data/hae/t87-serve.txt");
+    let server = MockNvidia::start(vec![
+        calls(&[("w", "write", json!({"filePath": file, "content": "T87"}))]),
+        answer("done"),
+        answer("done"),
+    ])
+    .await;
+    let cfg = config(
+        &server,
+        json!({"permission": {"edit": "allow", "external_directory": "allow"},
+               "knowledge": {"model": {"mode": "off"}}}),
+    );
+    let mut cmd = tokio::process::Command::new(BIN);
+    cmd.args(["serve", "--stdio"])
+        .current_dir(&p.dir)
+        .env_clear()
+        .env("PATH", std::env::var("PATH").unwrap_or_default())
+        .env("SHELL", "/bin/sh")
+        .env("HOME", p.home.path())
+        .env("HAE_CONFIG_CONTENT", cfg.to_string())
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .kill_on_drop(true);
+    for (var, dir) in [
+        ("XDG_CONFIG_HOME", "config"),
+        ("XDG_DATA_HOME", "data"),
+        ("XDG_STATE_HOME", "state"),
+    ] {
+        cmd.env(var, p.home.path().join(dir));
+    }
+    let mut c = Stdio2 {
+        child: spawned(|| cmd.spawn()).unwrap(),
+        lines: None,
+    };
+    c.lines = Some(BufReader::new(c.child.stdout.take().unwrap()).lines());
+    c.send(
+        json!({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"wire": 1,
+        "client": {"name": "t87", "version": "1"},
+        "capabilities": {"interactive": true, "trust_screen": true}}}),
+    )
+    .await;
+    c.until(|v| v["id"] == 1).await;
+    c.send(json!({"jsonrpc": "2.0", "id": 2, "method": "session/open", "params": {}}))
+        .await;
+    let opened = c.until(|v| v["id"] == 2).await;
+    let slot = opened["result"]["slot"].clone();
+    c.send(json!({"jsonrpc": "2.0", "id": 3, "method": "session/op",
+        "params": {"slot": slot, "op": {"type": "user_input", "text": "go"}}}))
+        .await;
+    let asked = c.until(|v| kind(v) == "permission_requested").await;
+    let request = asked["params"]["event"]["request"].clone();
+    c.send(
+        json!({"jsonrpc": "2.0", "id": 4, "method": "session/op", "params": {"slot": slot,
+        "op": {"type": "permission_reply", "request_id": request["id"],
+               "reply": {"type": "reject", "feedback": null}}}}),
+    )
+    .await;
+    c.until(|v| kind(v) == "turn_finished").await;
+    assert_eq!(request["permission"], "edit", "{request}");
+    assert!(
+        request["metadata"]["because"]
+            .as_str()
+            .is_some_and(|b| b.starts_with(PROTECTED)),
+        "{request}"
+    );
+    assert_eq!(request["always"], json!([]), "{request}");
+    assert!(!file.exists());
 }
 
 /// T87-008: T84-002's known limits say "the ask must say what the place is". The terminal and
@@ -430,6 +796,69 @@ async fn t87_acp_says_why_a_protected_place_asks() {
     );
     assert!(!file.exists());
 }
+
+// ---------------------------------------------------------------------------------------------
+// B. T84-003: what starts outside gets the system folders' PATH.
+// ---------------------------------------------------------------------------------------------
+
+/// T87-004 (what T84-003 stops, and does not say): a listed MCP server whose program is a system
+/// file nobody can write (`/usr/bin/env`, which T60-002 accepts) and whose real program is the
+/// person's own, found on their `PATH` (here `<home>/bin/t87-srv`, a copy of the fixture server),
+/// started before T84-003 and is now not found; a listed hook whose first word is a shell word
+/// (`true && t87-fmt`) is the same. Expected: the start-up lines name both, as they name a hook
+/// whose first word is not found. Observed: nothing is said; the server is simply missing.
+#[cfg(target_os = "macos")]
+#[tokio::test(flavor = "multi_thread")]
+async fn t87_a_listed_server_started_through_env_is_named_at_start() {
+    if !isolation_on_here() {
+        return;
+    }
+    let p = Project::new();
+    let home = p.home.path().canonicalize().unwrap();
+    let bin = home.join("bin");
+    std::fs::create_dir_all(&bin).unwrap();
+    hae_testkit::copy_program(mcp_fixture(), bin.join("t87-srv")).unwrap();
+    hae_testkit::write_program(&bin.join("t87-fmt"), "#!/bin/sh\ntrue\n").unwrap();
+    let server = MockNvidia::start(vec![answer("done"), answer("done")]).await;
+    let extra = json!({
+        "isolation": {"outside": ["mcp:t87", "hook:t87fmt", "hook:t87ctl"]},
+        "mcp": {"t87": {"type": "local", "timeout_ms": 30000,
+                        "command": ["/usr/bin/env", "t87-srv"]}},
+        "hooks": {
+            "t87fmt": {"event": "pre_tool", "tools": ["bash"], "command": "true && t87-fmt"},
+            // The control: its first word is the program, which fix-T84 names at start.
+            "t87ctl": {"event": "pre_tool", "tools": ["bash"], "command": "t87-fmt --check"},
+        },
+    });
+    let path = format!(
+        "{}:{}",
+        bin.display(),
+        std::env::var("PATH").unwrap_or_default()
+    );
+    let run = hae_env(
+        &p,
+        &config(&server, extra),
+        &["run", "--auto", "--format", "json", "go"],
+        &[("PATH", &path)],
+    )
+    .await;
+    let said: Vec<String> = (run.events().into_iter())
+        .filter_map(|e| match e {
+            hae_protocol::AgentEvent::Error { message } => Some(message),
+            _ => None,
+        })
+        .collect();
+    let named = |what: &str| said.iter().any(|m| m.contains(what) && m.contains("PATH"));
+    assert!(named("hook:t87ctl"), "the control is not said: {said:#?}");
+    assert!(
+        named("mcp:t87") && named("hook:t87fmt"),
+        "said at start: {said:#?}"
+    );
+}
+
+// ---------------------------------------------------------------------------------------------
+// D. What the fixes made a person answer more often, or refused.
+// ---------------------------------------------------------------------------------------------
 
 /// The permission asks one ACP `write` of `file` raises, by title, every ask allowed once.
 async fn asks_for_one_write_in(p: &Project, file: &Path) -> Vec<String> {

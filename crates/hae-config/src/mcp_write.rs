@@ -55,6 +55,11 @@ pub enum McpFileError {
          that way)"
     )]
     ProjectJsonc,
+    #[error("this chat has no folder: add the server for you alone (--scope user)")]
+    NoProject,
+    /// ST6m: the entry is no longer what the caller decided on (a hand edit, another window).
+    #[error("{0} changed in the server list a moment ago")]
+    Stale(String),
     #[error("cannot write {}: {error}", path.display())]
     Io {
         path: PathBuf,
@@ -72,8 +77,9 @@ pub fn secretish(name: &str) -> bool {
     SECRET_WORDS.iter().any(|w| name.contains(w))
 }
 
+/// ST7a: a reference to a secret file (`crate::secrets`) is the host's own form of one.
 fn is_ref(value: &str) -> bool {
-    value.contains("{env:")
+    value.contains("{env:") || crate::secrets::holds_reference(value)
 }
 
 /// Every value of `entry` (an `mcp.<name>` object) that looks like a secret in clear, named
@@ -144,54 +150,165 @@ pub fn literal_secret_values(entry: &Value) -> Vec<(String, String)> {
             found.push((format!("env {name}"), value.clone()));
         }
     }
-    if let [url] = target.as_slice()
-        && url.contains("://")
-    {
-        let after = &url[url.find("://").unwrap() + 3..];
-        let authority = after.split(['/', '?', '#']).next().unwrap_or("");
-        if authority.contains('@') && !is_ref(authority) {
-            // The user info as written and each of its parts (`user:password`).
-            let (info, _) = authority.rsplit_once('@').unwrap_or_default();
-            let mut values = vec![info.to_owned()];
-            values.extend(
-                info.split_once(':')
-                    .map(|(u, p)| [u.to_owned(), p.to_owned()])
-                    .into_iter()
-                    .flatten(),
-            );
-            values.retain(|v| !v.is_empty());
-            for value in values {
-                found.push(("the URL's user info".to_owned(), value));
-            }
-        }
-        if let Some(query) = url.split_once('?').map(|(_, q)| q) {
-            for part in query.split(['&', '#']) {
-                let (k, v) = part.split_once('=').unwrap_or((part, ""));
-                if secretish(k) && !is_ref(v) {
-                    found.push((format!("URL parameter {k}"), v.to_owned()));
-                }
-            }
-        }
+    if let [url] = target.as_slice() {
+        found.extend(address_secrets(url, remote));
         return found;
     }
-    let mut words = target.iter().skip(1).peekable();
-    while let Some(word) = words.next() {
+    let words: Vec<&str> = target.iter().map(String::as_str).collect();
+    for (at, name, shown) in secret_words(&words) {
+        let word = words[at];
+        if name == ADDRESS {
+            found.extend(addresses(word).flat_map(|a| address_secrets(a, false)));
+            continue;
+        }
+        // The value is what the word has where its shown form has the mark.
+        let prefix = shown
+            .strip_suffix(crate::settings_log::HIDDEN)
+            .unwrap_or("");
+        let value = match word.strip_prefix(prefix) {
+            Some(value) => value,
+            None => word.split_once(':').map_or(word, |(_, v)| v),
+        };
+        found.push((format!("argument {name}"), value.trim().to_owned()));
+    }
+    found
+}
+
+/// What [`secret_words`] calls a word with a key in an address.
+const ADDRESS: &str = "address";
+
+/// The `http(s)` addresses inside `word` (a word can be a shell's whole line, or `--url=…`).
+fn addresses(word: &str) -> impl Iterator<Item = &str> {
+    word.split(|c: char| c.is_whitespace() || "\"'`<>;".contains(c))
+        .filter_map(|part| {
+            let lower = part.to_ascii_lowercase();
+            let at = [lower.find("http://"), lower.find("https://")];
+            at.into_iter().flatten().min().map(|i| &part[i..])
+        })
+}
+
+/// The secrets an address carries: its user info and its secret-named query parameters.
+fn address_secrets(url: &str, remote: bool) -> Vec<(String, String)> {
+    let mut found = Vec::new();
+    // T81-005: as the parser that connects reads it (`https:/u:p@h` has user info), and an
+    // address it cannot read with an `@` in it (a password with `/` or `#`).
+    let user_info = match url::Url::parse(url) {
+        Ok(u) => u.has_host() && (!u.username().is_empty() || u.password().is_some()),
+        Err(_) => remote && url.contains('@'),
+    };
+    let after = url.find("://").map_or(url, |i| &url[i + 3..]);
+    let authority = after.split(['/', '?', '#']).next().unwrap_or("");
+    if (user_info || (url.contains("://") && authority.contains('@'))) && !is_ref(authority) {
+        let mut values: Vec<String> = match url::Url::parse(url) {
+            Ok(u) => [
+                Some(u.username().to_owned()),
+                u.password().map(str::to_owned),
+            ]
+            .into_iter()
+            .flatten()
+            .collect(),
+            Err(_) => Vec::new(),
+        };
+        // As written too: the user info whole and each of its parts (`user:password`).
+        if let Some((info, _)) = authority.rsplit_once('@') {
+            values.push(info.to_owned());
+            if let Some((user, password)) = info.split_once(':') {
+                values.extend([user.to_owned(), password.to_owned()]);
+            }
+        }
+        values.retain(|v| !v.is_empty());
+        for value in values {
+            found.push(("the URL's user info".to_owned(), value));
+        }
+    }
+    if url.contains("://")
+        && let Some(query) = url.split_once('?').map(|(_, q)| q)
+    {
+        for part in query.split(['&', '#']) {
+            let (k, v) = part.split_once('=').unwrap_or((part, ""));
+            if secretish(k) && !is_ref(v) {
+                found.push((format!("URL parameter {k}"), v.to_owned()));
+            }
+        }
+    }
+    found
+}
+
+/// The words of a program that are secrets: by a flag (`--token <value>`, `--api-key=<value>`),
+/// as a variable given to it (`NAME=<value>`, `-e NAME=<value>`, `env NAME=<value>`: the rule of
+/// `environment`) or as a header (`--header "Name: <value>"`, the rule of `headers`). Each as the
+/// word's index, what to call it, and the word with the value hidden (T85-005).
+pub(crate) fn secret_words(words: &[&str]) -> Vec<(usize, String, String)> {
+    const HIDDEN: &str = crate::settings_log::HIDDEN;
+    // `NAME=value` with a secretish name.
+    let pair = |word: &str| -> Option<String> {
+        let (name, value) = word.split_once('=')?;
+        let variable = !name.is_empty()
+            && !name.starts_with(|c: char| c.is_ascii_digit())
+            && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_');
+        (variable && secretish(name) && !value.is_empty() && !is_ref(value))
+            .then(|| name.to_owned())
+    };
+    // `Name: value`; a `host:port` is none.
+    let header = |word: &str| -> Option<String> {
+        let (name, value) = word.split_once(':')?;
+        let value = value.trim();
+        let named = !name.is_empty()
+            && name
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_');
+        (named && !value.is_empty() && !value.chars().all(|c| c.is_ascii_digit()) && !is_ref(value))
+            .then(|| name.to_owned())
+    };
+    let is_header_flag = |f: &str| f == "header" || f == "H";
+    let mut found = Vec::new();
+    for (i, word) in words.iter().enumerate() {
+        // T89-012: an address inside a word is read as a server's `url` is.
+        let keyed: Vec<&str> = (addresses(word))
+            .filter(|a| !address_secrets(a, false).is_empty())
+            .collect();
+        if !keyed.is_empty() {
+            let shown = keyed.iter().fold((*word).to_owned(), |w, a| {
+                w.replace(a, &crate::settings_log::url_shown(a))
+            });
+            found.push((i, ADDRESS.to_owned(), shown));
+            continue;
+        }
         let Some(flag) = word.strip_prefix('-').map(|f| f.trim_start_matches('-')) else {
+            if let Some(name) = pair(word) {
+                found.push((i, name.clone(), format!("{name}={HIDDEN}")));
+            }
             continue;
         };
+        let dashes = &word[..word.len() - flag.len()];
         match flag.split_once('=') {
             Some((name, value)) if secretish(name) && !is_ref(value) => {
-                found.push((format!("argument --{name}"), value.to_owned()))
+                found.push((i, format!("--{name}"), format!("--{name}={HIDDEN}")));
             }
-            None if secretish(flag) => {
-                if let Some(value) = words.peek()
-                    && !value.starts_with('-')
-                    && !is_ref(value)
+            Some((name, value)) => {
+                if let Some(inner) = pair(value) {
+                    let shown = format!("{dashes}{name}={inner}={HIDDEN}");
+                    found.push((i, inner, shown));
+                } else if is_header_flag(name)
+                    && let Some(inner) = header(value)
                 {
-                    found.push((format!("argument --{flag}"), value.to_string()));
+                    let shown = format!("{dashes}{name}={inner}: {HIDDEN}");
+                    found.push((i, format!("--header {inner}"), shown));
                 }
             }
-            _ => {}
+            None => {
+                let Some(value) = words.get(i + 1).filter(|v| !v.starts_with('-')) else {
+                    continue;
+                };
+                if secretish(flag) && !is_ref(value) {
+                    found.push((i + 1, format!("--{flag}"), HIDDEN.to_owned()));
+                } else if is_header_flag(flag)
+                    && let Some(name) = header(value)
+                {
+                    let shown = format!("{name}: {HIDDEN}");
+                    found.push((i + 1, format!("--header {name}"), shown));
+                }
+            }
         }
     }
     found
@@ -243,6 +360,9 @@ pub fn add_project_server(
     name: &str,
     entry: &Value,
 ) -> Result<PathBuf, McpFileError> {
+    if crate::places::is_no_project(project_root) {
+        return Err(McpFileError::NoProject);
+    }
     check_entry(name, entry, false)?;
     let path = project_root.join("hae.json");
     update(&path, Kind::Project, |file, mcp| {
@@ -263,6 +383,108 @@ pub fn remove_user_server(config_dir: &Path, name: &str) -> Result<bool, McpFile
         return Ok(false);
     }
     update(&path, Kind::User, |_, mcp| Ok(mcp.remove(name).is_some()))
+}
+
+/// The servers of `<config_dir>/mcp.json` as they are now (no lock: a write is a rename), with the
+/// same refusals as a write (a link, not a file, loose, not plain JSON); a missing file is empty.
+pub fn read_user_servers(config_dir: &Path) -> Result<Map<String, Value>, McpFileError> {
+    let path = crate::mcp_file(config_dir);
+    match path.symlink_metadata() {
+        Ok(meta) if meta.file_type().is_symlink() => return Err(McpFileError::Symlink(path)),
+        Ok(meta) if !meta.is_file() => return Err(McpFileError::NotAFile(path)),
+        Ok(meta) if crate::write::loose(&meta) => return Err(McpFileError::Loose(path)),
+        Ok(_) => {}
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Map::new()),
+        Err(error) => return Err(McpFileError::Io { path, error }),
+    }
+    let text = std::fs::read_to_string(&path).map_err(|error| McpFileError::Io {
+        path: path.clone(),
+        error,
+    })?;
+    let doc = serde_json::from_str::<Value>(&text).map_err(|e| McpFileError::NotJson {
+        path: path.clone(),
+        message: e.to_string(),
+    })?;
+    match doc.get("mcp") {
+        None => Ok(Map::new()),
+        Some(Value::Object(mcp)) => Ok(mcp.clone()),
+        Some(_) => Err(McpFileError::McpNotAnObject(path)),
+    }
+}
+
+/// The checks an entry of the person's server list passes before it is written (the name, the
+/// loader's shape, the secret rule): the host's settings verbs check before they draw a
+/// confirmation.
+pub fn check_user_entry(
+    name: &str,
+    old: Option<&Value>,
+    entry: &Value,
+) -> Result<(), McpFileError> {
+    // T81-012: the secret rule is for what a change writes. A secret the person stored stays
+    // while the server's kind, address and program are the ones held (ST7a: beside another
+    // variable or header that changes).
+    let Some(old) = old.filter(|old| {
+        ["type", "url", "command"]
+            .iter()
+            .all(|k| old.get(k) == entry.get(k))
+    }) else {
+        return check_entry(name, entry, false);
+    };
+    check_entry(name, entry, true)?;
+    let mut changed = serde_json::json!({ "type": entry.get("type") });
+    for map in ["environment", "headers"] {
+        let pairs = entry.get(map).and_then(Value::as_object);
+        changed[map] = (pairs.into_iter().flatten())
+            .filter(|(k, v)| old.get(map).and_then(|m| m.get(*k)) != Some(*v))
+            .map(|(k, v)| (k.clone(), v.clone()))
+            .collect::<Map<_, _>>()
+            .into();
+    }
+    match literal_secrets(&changed) {
+        secrets if secrets.is_empty() => Ok(()),
+        secrets => Err(McpFileError::Literal(secrets)),
+    }
+}
+
+/// ST6m (SETTINGS-UI §7.1, §9.4): the host's settings verbs put the whole entry `name` of
+/// `<config_dir>/mcp.json` (`Some`), or remove it (`None`), under the folder's lock, only when the
+/// file holds what the caller decided on: `expect` is [`crate::write::h`] of the entry the caller
+/// read (`absent` for none), else [`McpFileError::Stale`] and nothing is written. A new entry
+/// passes [`check_user_entry`] against the entry held (no new secret in clear). Returns the entry
+/// the file held.
+pub fn replace_user_server(
+    config_dir: &Path,
+    name: &str,
+    entry: Option<&Value>,
+    expect: &str,
+) -> Result<Option<Value>, McpFileError> {
+    check_name(name)?;
+    if let Some(entry) = entry {
+        check_entry(name, entry, true)?;
+    }
+    let path = crate::mcp_file(config_dir);
+    if entry.is_none() && path.symlink_metadata().is_err() {
+        return if expect == crate::write::ABSENT {
+            Ok(None)
+        } else {
+            Err(McpFileError::Stale(name.to_owned()))
+        };
+    }
+    let mut old = None;
+    update(&path, Kind::User, |_, mcp| {
+        if crate::write::h(mcp.get(name)) != expect {
+            return Err(McpFileError::Stale(name.to_owned()));
+        }
+        if let Some(e) = entry {
+            check_user_entry(name, mcp.get(name), e)?;
+        }
+        old = match entry {
+            Some(e) => mcp.insert(name.to_owned(), e.clone()),
+            None => mcp.remove(name),
+        };
+        Ok(old.is_some() || entry.is_some())
+    })?;
+    Ok(old)
 }
 
 fn check_name(name: &str) -> Result<(), McpFileError> {
@@ -443,6 +665,50 @@ mod tests {
 
     fn read(path: &Path) -> Value {
         serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap()
+    }
+
+    /// ST6m: a whole entry put or removed only when the file holds what the caller read; never a
+    /// secret in clear; the file stays 0600 and is read back with the same refusals.
+    #[test]
+    fn replace_checks_what_the_caller_read() {
+        use crate::write::{ABSENT, h};
+        let dir = tempfile::tempdir().unwrap();
+        let entry = json!({"type": "remote", "url": "https://w.example/mcp"});
+        assert!(matches!(
+            replace_user_server(dir.path(), "w", Some(&entry), "0000000000000000"),
+            Err(McpFileError::Stale(_))
+        ));
+        assert!(!crate::mcp_file(dir.path()).exists());
+        assert_eq!(
+            replace_user_server(dir.path(), "w", Some(&entry), ABSENT).unwrap(),
+            None
+        );
+        let servers = read_user_servers(dir.path()).unwrap();
+        assert_eq!(servers["w"], entry);
+        assert!(matches!(
+            replace_user_server(dir.path(), "w", Some(&entry), ABSENT),
+            Err(McpFileError::Stale(_))
+        ));
+        let secret = local(&["srv", "--token", "abc"], json!({}));
+        assert!(matches!(
+            replace_user_server(dir.path(), "s", Some(&secret), ABSENT),
+            Err(McpFileError::Literal(_))
+        ));
+        let old = replace_user_server(dir.path(), "w", None, &h(Some(&entry))).unwrap();
+        assert_eq!(old, Some(entry));
+        assert!(read_user_servers(dir.path()).unwrap().is_empty());
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let path = crate::mcp_file(dir.path());
+            let mode = std::fs::metadata(&path).unwrap().permissions().mode();
+            assert_eq!(mode & 0o777, 0o600);
+            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o666)).unwrap();
+            assert!(matches!(
+                read_user_servers(dir.path()),
+                Err(McpFileError::Loose(_))
+            ));
+        }
     }
 
     #[test]

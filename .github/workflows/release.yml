@@ -47,6 +47,10 @@ jobs:
           {
             echo
             echo "Install: \`curl --proto '=https' --tlsv1.2 -fsSL https://raw.githubusercontent.com/$GH_REPO/$TAG/install.sh | ${pin}sh\`"
+            echo
+            echo "On macOS the same line installs the desktop app, which is not signed by Apple: use the line, not a download with a browser."
+            echo
+            echo "On Linux the same line also installs the desktop app as a preview: built and smoke-tested on CI under X11 only, Wayland untested, not yet tried by a person. \`HAE_NO_APP=1\` leaves it out."
           } >> notes.md
       - name: Create the draft release
         run: |
@@ -59,12 +63,16 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
+        # `app`: what builds the desktop app. On Linux it is behind the feature `window` (WebKitGTK) and is a preview:
+        # CI builds and smoke-tests it under X11 only.
         include:
-          - { os: macos-15, target: aarch64-apple-darwin }
-          - { os: macos-15-intel, target: x86_64-apple-darwin }
-          - { os: ubuntu-22.04, target: x86_64-unknown-linux-gnu }
-          - { os: ubuntu-22.04-arm, target: aarch64-unknown-linux-gnu }
+          - { os: macos-15, target: aarch64-apple-darwin, app: "-p hae-app" }
+          - { os: macos-15-intel, target: x86_64-apple-darwin, app: "-p hae-app" }
+          - { os: ubuntu-22.04, target: x86_64-unknown-linux-gnu, app: "-p hae-app --features hae-app/window" }
+          - { os: ubuntu-22.04-arm, target: aarch64-unknown-linux-gnu, app: "-p hae-app --features hae-app/window" }
     runs-on: ${{ matrix.os }}
+    env:
+      CARGO_PROFILE_RELEASE_STRIP: symbols
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -78,8 +86,17 @@ jobs:
           fi
           rustup toolchain install
           rustc --version
+      - name: WebKitGTK, for the desktop app (Linux)
+        if: runner.os == 'Linux' && matrix.app
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends libwebkit2gtk-4.1-dev libdbus-1-dev
       - name: Build
-        run: cargo build --release --locked -p hae
+        # UPDATE.md U3: only a program built here asks for newer versions and updates itself.
+        env:
+          HAE_RELEASE: "1"
+        run: cargo build --release --locked -p hae ${{ matrix.app }}
+      - name: The built desktop app runs
+        if: matrix.app
+        run: target/release/hae-app --version | grep -qx "hae-app ${TAG#v}"
       - name: The built binary runs
         run: |
           version=${TAG#v}
@@ -93,18 +110,33 @@ jobs:
           test "$status" -le 1
           # T104: the binary a person gets holds the isolation on this system and processor.
           grep -q '^ok    isolation   on: ' doctor.txt
+          # UPDATE.md §3: a release without its mark would never tell anybody of a newer version.
+          grep -q '^ok    update      ' doctor.txt
+          if grep -q 'built from source' doctor.txt; then exit 1; fi
       - name: Signature (macOS, reported only)
         if: runner.os == 'macOS'
         # The release is unsigned (owner decision, T51-001): this step says what the binary carries and never fails.
         # The arm64 linker signs ad hoc by itself (an arm64 Mac runs nothing unsigned; the step above ran it); an
         # x86_64 binary comes out unsigned, which an Intel Mac runs.
-        run: codesign -v --verbose target/release/hae || echo "not signed (expected on x86_64-apple-darwin)"
+        # install.sh signs the app it makes, ad hoc, on the person's Mac.
+        run: |
+          for program in hae hae-app; do
+            codesign -v --verbose "target/release/$program" || echo "$program is not signed (expected on x86_64-apple-darwin)"
+          done
       - name: Archive and upload
         run: |
           name="hae-${TAG#v}-${{ matrix.target }}"
           mkdir -p "dist/$name"
           cp target/release/hae LICENSE NOTICE.md THIRD-PARTY-LICENSES.md "dist/$name/"
           cp crates/hae-serve/web/THIRD-PARTY-NOTICES.txt "dist/$name/WEB-UI-THIRD-PARTY-NOTICES.txt"
+          # Beside the licences, not in a folder: an install.sh of 0.3.1 copies every entry as a file.
+          if [ -n "${{ matrix.app }}" ]; then
+            cp target/release/hae-app "dist/$name/"
+            case "$RUNNER_OS" in
+              macOS) cp packaging/macos/Info.plist packaging/macos/Haecceity.icns "dist/$name/" ;;
+              Linux) cp packaging/linux/haecceity.desktop packaging/linux/haecceity.png "dist/$name/" ;;
+            esac
+          fi
           tar -C dist -czf "dist/$name.tar.gz" "$name"
           gh release upload "$TAG" "dist/$name.tar.gz" --clobber
 

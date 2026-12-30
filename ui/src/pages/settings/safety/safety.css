@@ -1,0 +1,73 @@
+/* Settings › Permissions and Isolation (map-SETTINGS §3 N4, N8): the rules' table and "Add a rule". Tokens only. */
+.st-rules {
+  grid-column: 1 / -1;
+  min-width: 0;
+}
+
+.st-rules caption {
+  padding-bottom: var(--space-1);
+  color: var(--ink-3);
+  font-size: var(--t-meta);
+  text-align: left;
+}
+
+.st-rulebtns {
+  text-align: right;
+  white-space: nowrap;
+}
+
+.st-addrule {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: end;
+  gap: var(--space-2) var(--space-3);
+  margin: var(--space-4) 0 0;
+  padding: 0;
+  border: 0;
+}
+
+.st-addrule legend {
+  margin-bottom: var(--space-1);
+  padding: 0;
+  font-weight: 500;
+}
+
+.st-addrule label,
+.st-agentpick {
+  display: grid;
+  gap: var(--space-1);
+  justify-items: start;
+  min-width: 0;
+  color: var(--ink-2);
+}
+
+.st-addrule .st-text {
+  width: 260px;
+  max-width: 100%;
+}
+
+.st-agentpick {
+  margin-top: var(--space-5);
+}
+
+@media (max-width: 860px) {
+  .st-rules tbody tr {
+    display: flex;
+    flex-wrap: wrap;
+    gap: var(--space-1) var(--space-3);
+    align-items: center;
+    padding: var(--space-2) 0;
+    border-bottom: 1px solid var(--line);
+  }
+  .st-rules tbody td {
+    padding: 0;
+    border: 0;
+  }
+  .st-rules tbody td:empty,
+  .st-rules thead {
+    display: none;
+  }
+  .st-rules .st-rulebtns {
+    margin-left: auto;
+  }
+}

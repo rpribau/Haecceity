@@ -39,6 +39,8 @@ fn run(ctx: &CommandCtx, args: &str) -> Result<Reply, String> {
     }
     let text = if kind == "session" {
         session_diff(&ctx.live.edits, stat)
+    } else if ctx.loaded.no_project {
+        return Err(format!("/diff: {}", super::NO_FOLDER));
     } else {
         let mut git_args = match kind {
             "staged" => vec!["--cached"],

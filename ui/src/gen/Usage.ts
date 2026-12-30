@@ -11,4 +11,9 @@ completion_tokens: number,
 /**
  * `completion_tokens_details.reasoning_tokens`; 0 when absent.
  */
-reasoning_tokens: number, total_tokens: number, };
+reasoning_tokens: number, total_tokens: number, 
+/**
+ * SUBAGENTS SA0 (additive under protocol 5): prompt tokens the provider reports as read
+ * from its prompt cache; omitted when 0.
+ */
+cached_tokens?: number, };

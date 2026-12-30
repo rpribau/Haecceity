@@ -569,7 +569,11 @@ async fn remove_touches_only_what_the_catalog_added() {
             .await
             .unwrap_err();
         assert_eq!(reason(&e), "bad_name", "{local}");
-        assert!(e.message.contains("hae mcp remove"), "{}", e.message);
+        assert!(
+            e.message.contains("Settings › Connections"),
+            "{}",
+            e.message
+        );
         assert_eq!(w.mcp_json(), before, "{local}: the file is untouched");
     }
     // A line whose server is gone from mcp.json is dropped when the file is next read.
@@ -617,13 +621,14 @@ async fn a_registry_that_misbehaves_is_named_and_nothing_is_written() {
 #[tokio::test]
 async fn t54_003_only_the_catalogs_own_variables() {
     let w = world(json!({"mcp": {
-        "db": {"type": "local", "command": ["db-mcp", "--token", "{env:DB_TOKEN}"], "env": {"DSN": "{env:PROD_DSN}"}},
+        "db": {"type": "local", "command": ["db-mcp", "--token", "{env:DB_TOKEN}", "{env:MCP_DB_TOKEN}"], "env": {"DSN": "{env:MCP_PG_DSN}"}},
     }}))
     .await;
     let c = connect(&w.slots, browser());
     for var in [
         "DB_TOKEN",
-        "PROD_DSN",
+        "MCP_DB_TOKEN",
+        "MCP_PG_DSN",
         "GITHUB_TOKEN",
         "AWS_SECRET_ACCESS_KEY",
         "HOME",
@@ -828,4 +833,37 @@ async fn catalog_add_records_the_persons_approval() {
         |name: &str| ctx.user_mcp(name, &loaded.config.mcp[name], &w.global().join("mcp.json"));
     assert!(store.approves(&item("plain")));
     assert!(!store.approves(&item("byhand")));
+}
+
+/// ST7a: a secret typed for a server of the registry keeps it the registry's: `catalog/remove` still takes it,
+/// and its secret goes with it.
+#[tokio::test]
+async fn a_typed_secret_does_not_cut_a_server_from_its_registry_line() {
+    let w = world(json!({})).await;
+    let c = connect(&w.slots, browser());
+    get_then_add(
+        &w,
+        &c.id,
+        "io.github.alice/secret-header",
+        "alice",
+        json!({"Authorization": "MCP_FIXTURE_TOKEN"}),
+    )
+    .await
+    .unwrap();
+    let typed = json!({"path": ["mcp", "alice", "headers"], "name": "Authorization", "secret": "planted-st7a-registry"});
+    let got = hae_host::settings::secret_set(&w.slots, &c.id, typed)
+        .await
+        .unwrap();
+    assert_eq!(got["saved"], true, "{got}");
+    let count = || {
+        std::fs::read_dir(w.dir.path().join("data/secrets"))
+            .unwrap()
+            .count()
+    };
+    assert_eq!(count(), 1);
+    let removed = hae_host::catalog::remove(&w.slots, &c.id, json!({"local_name": "alice"}))
+        .await
+        .unwrap();
+    assert_eq!(removed["removed"], true);
+    assert_eq!(count(), 0);
 }

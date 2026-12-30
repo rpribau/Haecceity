@@ -26,9 +26,7 @@ fn latest_is_the_newest_session_of_the_project_with_a_prompt() {
         id: id.into(),
         project: Some(project.into()),
         messages: if prompted {
-            vec![Message::User {
-                content: "hi".into(),
-            }]
+            vec![Message::user("hi")]
         } else {
             Vec::new()
         },
@@ -55,9 +53,7 @@ fn latest_noting_names_a_newer_unreadable_file() {
         .save(&Session {
             id: "ses_old".into(),
             project: Some("/p".into()),
-            messages: vec![Message::User {
-                content: "hi".into(),
-            }],
+            messages: vec![Message::user("hi")],
             updated_at: 1,
             ..Session::default()
         })
@@ -150,6 +146,8 @@ async fn plan_write(global: Option<Value>, project: Value) -> (bool, bool) {
         trust_screen: true,
         config_write: true,
         config_reload: None,
+        snippet_ask: false,
+        uploads: Default::default(),
         web: None,
         knowledge: None,
         team: None,

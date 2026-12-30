@@ -41,6 +41,11 @@ pub mod team;
 #[allow(dead_code)]
 pub mod chat;
 
+/// Subagents (the `subagent_mock` example, SUBAGENTS.md SA7a): a child module, like `setup`.
+#[path = "subagent_mock/steps.rs"]
+#[allow(dead_code)]
+pub mod subagent;
+
 // ---------------------------------------------------------------------------------------------
 // The system: themes, colour depths, roles, glyphs
 // ---------------------------------------------------------------------------------------------

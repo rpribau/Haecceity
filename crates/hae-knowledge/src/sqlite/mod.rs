@@ -4,6 +4,7 @@
 //! `MemStore` (the reference), the §5.3 ranking in [`rank`] and `map_facts` per `crate::map`.
 
 mod chat;
+mod folder;
 mod forget;
 mod rank;
 
@@ -1411,7 +1412,9 @@ fn derive_produced(c: &Connection, session: Option<&str>, now: u64) -> Sql<()> {
         let want = crate::prov::produced(&changes, &commits, &made);
         for (id, key, extra) in &old {
             let sha = key.strip_prefix("commit:").unwrap_or_default();
-            if how_of(extra).is_some_and(|h| h != How::Made && want.get(sha) != Some(&h)) {
+            if how_of(extra)
+                .is_some_and(|h| h != How::Made && want.get(sha).map(|w| w.0) != Some(h))
+            {
                 expire_edge(c, *id, now)?;
             }
         }
@@ -1419,16 +1422,12 @@ fn derive_produced(c: &Connection, session: Option<&str>, now: u64) -> Sql<()> {
             session: Some(session.clone()),
             ..Evidence::default()
         };
-        for (sha, how) in want.into_iter().take(crate::observe::COMMITS_MAX) {
-            let mut edge = det_edge(
-                &ses.key,
-                &format!("commit:{sha}"),
-                Relation::Produced,
-                evidence.clone(),
-                now,
-            );
+        for (sha, (how, paths)) in want.into_iter().take(crate::observe::COMMITS_MAX) {
+            let key = format!("commit:{sha}");
+            let was = (old.iter().find(|(_, k, _)| *k == key)).map(|(_, _, extra)| json(extra));
+            let mut edge = det_edge(&ses.key, &key, Relation::Produced, evidence.clone(), now);
             edge.trust = how.trust();
-            edge.extra = serde_json::json!({ "how": how.as_str() });
+            edge.extra = crate::prov::edge_extra(how, &paths, was.as_ref());
             upsert_edge(c, &edge, now, &mut sink)?;
         }
     }
@@ -1835,6 +1834,18 @@ impl Store for SqliteStore {
         self.read(|c| node_by_id(c, id))
     }
 
+    fn files_under(&self, dir: &str) -> Result<Vec<(String, u64)>> {
+        self.read(|c| folder::files_under(c, dir))
+    }
+
+    fn folder_facts(
+        &self,
+        dir: &str,
+        deadline: std::time::Instant,
+    ) -> Result<Option<crate::folder::FolderFacts>> {
+        self.read(|c| folder::folder_facts(c, dir, deadline))
+    }
+
     fn labelled(&self, label: &str, limit: usize) -> Result<Vec<Node>> {
         let limit = i64::try_from(limit).unwrap_or(i64::MAX);
         self.read(|c| {
@@ -1955,8 +1966,29 @@ impl Store for SqliteStore {
         self.forget(session, now, false)
     }
 
+    fn drop_turns(&self, session: &str, turns: &[u32], from_message: u32) -> Result<u64> {
+        let gone = crate::store::Dropped {
+            session,
+            turns: turns.iter().copied().collect(),
+            from_message,
+        };
+        let mut conn = self.lock();
+        self.db((|| {
+            conn.execute_batch("PRAGMA secure_delete = ON")?;
+            let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+            let out = forget::drop_turns(&tx, &gone)?;
+            tx.commit()?;
+            conn.execute_batch("PRAGMA secure_delete = OFF")?;
+            Ok(out)
+        })())
+    }
+
     fn chats(&self, limit: u32) -> Result<Vec<crate::query::ChatRow>> {
         self.read(|c| chat::chats(c, limit))
+    }
+
+    fn guessed(&self) -> Result<Vec<crate::prov::Guess>> {
+        self.read(chat::guessed)
     }
 
     fn made(&self, name: &str, limit: u32) -> Result<crate::types::Made> {

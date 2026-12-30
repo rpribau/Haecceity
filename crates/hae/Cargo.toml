@@ -35,14 +35,16 @@ anyhow.workspace = true
 clap.workspace = true
 serde.workspace = true
 serde_json.workspace = true
-tokio = { workspace = true, features = ["rt-multi-thread", "macros", "time"] }
+tokio = { workspace = true, features = ["rt-multi-thread", "macros", "signal", "time"] }
 tracing.workspace = true
 tracing-subscriber.workspace = true
 
 [target.'cfg(unix)'.dependencies]
-nix = { version = "0.31", features = ["user", "process"] }
+nix = { version = "0.31", features = ["user", "process", "signal"] }
 
 [dev-dependencies]
+# T139-001: the one way the tests write a program and start it
+hae-testkit = { path = "../hae-testkit" }
 assert_cmd.workspace = true
 futures.workspace = true
 portable-pty.workspace = true
@@ -52,10 +54,17 @@ tokio = { workspace = true, features = ["rt-multi-thread", "macros", "process", 
 tokio-tungstenite = "0.29"
 vt100.workspace = true
 wiremock.workspace = true
+# T92: the file name of a planted sign-in
+sha2.workspace = true
 # TK3: `hae forge login` against the fake forge
 hae-fixture-forge.workspace = true
 # FIND: a store left at the 0.3.0 format (3) for `knowledge build` to update
 rusqlite = { workspace = true, features = ["bundled"] }
+# WF1: `hae web search --json` and a real `hae-search` against the one `/v1/search` schema
+axum.workspace = true
+hae-index.workspace = true
+hae-search = { path = "../hae-search" }
+jsonschema.workspace = true
 
 [lints]
 workspace = true

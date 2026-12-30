@@ -35,10 +35,19 @@ const ALL: [PermissionMode; 5] = [
     PermissionMode::Yolo,
 ];
 
+/// The modes of a chat with no folder (SIDEBAR.md R7): the others are for work in a project.
+pub fn with_no_folder(mode: PermissionMode) -> bool {
+    matches!(mode, PermissionMode::Manual | PermissionMode::Plan)
+}
+
+/// Why another one is refused there.
+pub const NEEDS_A_PROJECT: &str = "This chat has no folder: only Manual and Plan are for it. Accept edits and Auto need a project.";
+
 /// The modes `/mode` may switch to: yolo only when hae started with `--yolo`.
 fn choices(ctx: &CommandCtx) -> Vec<&'static str> {
     ALL.iter()
         .filter(|m| **m != PermissionMode::Yolo || ctx.yolo)
+        .filter(|m| !ctx.loaded.no_project || with_no_folder(**m))
         .map(|m| m.as_str())
         .collect()
 }
@@ -60,6 +69,9 @@ fn run(ctx: &CommandCtx, args: &str) -> Result<Reply, String> {
             choices.join(", ")
         ));
     };
+    if ctx.loaded.no_project && !with_no_folder(mode) {
+        return Err(NEEDS_A_PROJECT.to_owned());
+    }
     if !choices.contains(&mode.as_str()) {
         return Err("permission mode yolo is only reachable with hae --yolo".to_owned());
     }

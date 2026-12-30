@@ -59,9 +59,7 @@ impl ProviderTier {
                 Message::System {
                     content: system.to_owned(),
                 },
-                Message::User {
-                    content: user.to_owned(),
-                },
+                Message::user(user.to_owned()),
             ],
             max_tokens: Some(max_output_tokens),
             ..ChatRequest::default()
@@ -138,7 +136,7 @@ impl ModelTier for ProviderTier {
 
 /// The failure in our words and the status: never the provider's text, which may name the
 /// account (T75-002).
-fn short_reason(error: &ProviderError) -> String {
+pub(crate) fn short_reason(error: &ProviderError) -> String {
     use ProviderError as E;
     match error {
         E::MissingApiKey { .. } => "no API key".into(),

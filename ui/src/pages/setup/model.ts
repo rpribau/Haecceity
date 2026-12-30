@@ -48,13 +48,15 @@ export function stateWords(p: SetupProvider): { text: string; code?: string; aft
   if (p.key === "not_needed") return { text: "No key needed" };
   switch (p.key_source) {
     case "env":
-      return { text: "Key in ", code: varsOf(p), after: " (your environment)" };
+      return { text: "Key provided by this computer (", code: varsOf(p), after: ")" };
     case "config":
-      return { text: "Key in your config" };
+      return { text: "Key written in your settings file" };
     case "file":
       return { text: p.saved_at_ms ? `Key saved ${savedOn(p.saved_at_ms)}` : "Key saved" };
   }
-  return { text: p.key === "set" ? "Key set" : "Needs a key" };
+  if (p.key === "set") return { text: "Key set" };
+  // A provider of your own that names no variable is used without a key.
+  return { text: p.key_vars.length ? "Needs a key" : "No key saved" };
 }
 
 /** The host a check or a saved key's requests go to, as a person reads it (`api.openai.com`; a plain `http` origin

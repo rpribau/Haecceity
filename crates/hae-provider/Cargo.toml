@@ -35,6 +35,8 @@ getrandom = "0.3"
 flate2.workspace = true
 
 [dev-dependencies]
+# T139-001: the one way the tests write a program and start it
+hae-testkit = { path = "../hae-testkit" }
 tokio = { workspace = true, features = ["macros", "rt-multi-thread", "net", "io-util", "time", "test-util"] }
 wiremock.workspace = true
 insta.workspace = true

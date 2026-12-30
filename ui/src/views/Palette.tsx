@@ -1,36 +1,42 @@
 // Go to anything (UI-DESIGN-2 §5, §2 principle 7): one input over chats, things in the map (`/knowledge find`),
 // settings and actions, each result with where it lives on the right. ↑ ↓ move, Enter opens, Esc closes and the
-// focus returns to the opener. A native modal <dialog>: the rest of the page is inert while it is open.
+// focus returns to the opener. With several places (SIDEBAR.md §8.1) the chats are those of every project, each with its
+// project's name, the projects are a group of their own, and the lens beside a heading asks for its chats alone. A native modal <dialog>: the rest of the page is inert while it is open.
 import { useEffect, useRef, useState } from "react";
-import type { CommandInfo, SessionListResult, SessionSummary, Settings } from "../gen";
+import type { CommandInfo, PlaceChat, SessionListResult, SessionSummary, Settings } from "../gen";
 import { parseAnswer } from "../pages/knowledge/data";
 import { findSettings, openSetting } from "../pages/settings/search";
 import { app, commandFor } from "../state/app";
 import { openNode, openPage, SETTINGS_SECTIONS, type SettingsTab } from "../state/dialogs";
 import { findModel, matches, modelName, modelSections, providerName, recentModels } from "../state/models";
+import { HOME, places, type PlaceId, type PlacesState } from "../state/places";
 import { trustWaiting } from "../state/slot";
 import { createStore, slot, useStore } from "../state/store";
 import { controller } from "../start";
 import { setTheme, useTheme } from "../theme";
+import { start, terminals, toggle } from "../terminal/state";
+import { W } from "../terminal/words";
 import { visible } from "../text/visible";
 import type { PaletteProps } from "./places";
-import { sessionLabel } from "./Sidebar";
+import { canOpenFolder, chatIn, chatOf, openFolder, placeName, sessionLabel } from "./Sidebar";
 import { shownLevel } from "./Pickers";
 import { webActions } from "./webActions";
 
-/** Whether the palette is open (⌘K, "Go to anything", bare `/resume`). */
-export const palette = createStore<{ open: boolean }>({ open: false });
-export const openPalette = () => palette.setState({ open: true });
+/** Whether the palette is open (⌘K, "Go to anything", bare `/resume`); `only`: for the chats of one place. */
+export const palette = createStore<{ open: boolean; only: PlaceId | null }>({ open: false, only: null });
+export const openPalette = (only: PlaceId | null = null) => palette.setState({ open: true, only });
 /** ⌘K on a Mac, Ctrl+K elsewhere (both open it everywhere). */
 export const PALETTE_KEY = typeof navigator !== "undefined" && /Mac|iPhone|iPad/.test(navigator.platform) ? "⌘K" : "Ctrl+K";
 
 export interface PaletteResult {
-  group: "Chats" | "Models" | "In the map" | "Settings" | "Do";
+  group: "Chats" | "Projects" | "Models" | "In the map" | "Settings" | "Do";
   /** What the row says (already through `visible` when it is model or project text). */
   label: string;
   /** Where it lives, or its key, on the right. */
   where: string;
   run: () => void;
+  /** Two chats or projects can look the same: which one it is. */
+  id?: string;
 }
 
 const SECTION_WORDS: Record<SettingsTab, string> = {
@@ -38,16 +44,20 @@ const SECTION_WORDS: Record<SettingsTab, string> = {
   models: "Models",
   providers: "Providers and keys",
   permissions: "Permissions",
-  verify: "Verification",
+  isolation: "Isolation",
+  verify: "Checks",
   connections: "Connections (MCP servers)",
   skills: "Skills and plugins",
-  code: "Language servers and hooks",
+  agents: "Agents and commands",
+  code: "Code helpers",
   web: "Web",
   memory: "Memory and context",
-  knowledge: "Knowledge",
+  knowledge: "Knowledge and chats",
+  team: "Team and forges",
   appearance: "Appearance",
+  terminal: "Terminal",
   server: "Server and data",
-  layers: "Config files",
+  layers: "Settings file",
   about: "About",
 };
 
@@ -64,13 +74,14 @@ export function settingsResults(query: string): PaletteResult[] {
     where: "Settings",
     run: () => openPage("settings", s),
   }));
-  // Settings with a config key, by their label or key only: the meaning is for Find a setting, where it is shown.
+  // Settings with a key, by their label or key only: the meaning is for Find a setting, where it is shown. The name in
+  // the file is shown only when it is what matched (Q7: it lives in Details).
   const rows: PaletteResult[] = findSettings(q)
-    .filter((h) => !!h.row.keys?.length && (h.row.keys.some((k) => has(k, q)) || has(h.row.label, q)))
+    .filter((h) => !!h.row.key && (has(h.row.key, q) || has(h.row.label, q)))
     .map((h) => ({
     group: "Settings",
     label: h.row.label,
-    where: h.row.keys?.[0] ?? h.sectionTitle,
+    where: has(h.row.label, q) ? h.sectionTitle : h.row.key!,
     run: () => openSetting(h.section, h.row.id),
   }));
   return [...sections, ...rows];
@@ -106,11 +117,16 @@ export function modelResults(query: string, settings: Settings | undefined): Pal
 
 /** What the page itself can do, then the catalog's commands (never a project's: its text was chosen by the
  * repository, so it is never run from one key). */
-function actions(commands: CommandInfo[], waiting: number, theme: string): PaletteResult[] {
+function actions(commands: CommandInfo[], waiting: number, theme: string, terminal: boolean, at: PlacesState): PaletteResult[] {
   const out: PaletteResult[] = [
-    { group: "Do", label: "New chat", where: "", run: () => void controller?.newChat() },
-    { group: "Do", label: "Open the knowledge map", where: "Knowledge", run: () => openPage("knowledge") },
+    at.many ? { group: "Do", label: "New chat", where: "with no folder", run: () => chatIn(HOME) } : { group: "Do", label: "New chat", where: "", run: () => void controller?.newChat() },
   ];
+  // After the palette is gone, as the terminals below.
+  if (at.many && canOpenFolder(at)) out.push({ group: "Do", label: "Open a folder…", where: "it becomes a project", run: () => requestAnimationFrame(openFolder) });
+  if (!at.noFolder) out.push({ group: "Do", label: "Open the knowledge map", where: "Knowledge", run: () => openPage("knowledge") });
+  // After the palette is gone, which gives the focus back to where it was.
+  if (terminal) out.push({ group: "Do", label: W.terminal, where: "⌃`", run: () => requestAnimationFrame(() => void toggle()) });
+  if (terminal) out.push({ group: "Do", label: W.another, where: "", run: () => requestAnimationFrame(() => void start()) });
   if (waiting > 0) out.push({ group: "Do", label: "Review what waits to run", where: `${waiting} waiting`, run: () => openPage("review") });
   out.push({ group: "Do", label: "Settings", where: "", run: () => openPage("settings") });
   const themes: [string, string][] = [
@@ -128,7 +144,7 @@ function actions(commands: CommandInfo[], waiting: number, theme: string): Palet
     run: () => void window.open("/licenses.txt", "_blank", "noopener,noreferrer"),
   });
   for (const c of commands) {
-    if (c.hidden || c.project) continue;
+    if (c.hidden || c.project || (c.name === "terminal" && c.source === "builtin")) continue; // `/terminal` is above
     out.push({
       group: "Do",
       label: visible(c.summary),
@@ -153,14 +169,43 @@ function fillComposer(text: string): void {
   });
 }
 
-/** Chats: the server searches when there is a query (the list here may be a page of it). */
-function useChats(query: string): SessionSummary[] {
+/** Every word typed is somewhere in what the row says. */
+const hit = (query: string, ...texts: string[]) => query.toLowerCase().split(/\s+/).every((w) => has(texts.join(" "), w));
+
+const age = (ms: number) => {
+  const m = Math.floor(ms / 60_000);
+  return m < 1 ? "now" : m < 60 ? `${m} min` : m < 1440 ? `${Math.floor(m / 60)} h` : m < 10_080 ? `${Math.floor(m / 1440)} d` : `${Math.floor(m / 10_080)} wk`;
+};
+
+/** The chats of every place, or of `only`, newest first as the list has them. */
+export function placeChats(s: PlacesState, query: string, only: PlaceId | null, now = Date.now()): PaletteResult[] {
+  const names = new Map([HOME, ...(s.list?.projects ?? []).map((p) => p.id)].map((id) => [id, placeName(s, id)]));
+  const of = (c: PlaceChat) => c.place ?? HOME;
+  return (s.list?.chats ?? [])
+    .filter((c) => (!only || of(c) === only) && hit(query, sessionLabel(c), only ? "" : (names.get(of(c)) ?? "")))
+    .map((c) => ({ group: "Chats", id: c.id, label: sessionLabel(c), where: only ? age(now - c.updated_ms) : (names.get(of(c)) ?? ""), run: () => chatOf(c.id) }));
+}
+
+export function placeProjects(s: PlacesState, query: string): PaletteResult[] {
+  return (s.list?.projects ?? [])
+    .filter((p) => hit(query, visible(p.name), visible(p.path)))
+    .map((p) => ({
+      group: "Projects",
+      id: p.id,
+      label: placeName(s, p.id),
+      where: visible(p.path),
+      run: () => (p.gone ? canOpenFolder(s) && requestAnimationFrame(() => controller?.findFolder(p.id)) : chatIn(p.id)),
+    }));
+}
+
+/** One place's chats: the server searches when there is a query (the list here may be a page of it). */
+function useChats(query: string, off: boolean): SessionSummary[] {
   const sessions = useStore(app, (s) => s.sessions);
   const [found, setFound] = useState<SessionSummary[] | null>(null);
   useEffect(() => {
     const q = query.trim();
     setFound(null);
-    if (!q || !controller) return;
+    if (off || !q || !controller) return;
     let live = true;
     const t = setTimeout(() => {
       controller
@@ -172,7 +217,7 @@ function useChats(query: string): SessionSummary[] {
       live = false;
       clearTimeout(t);
     };
-  }, [query]);
+  }, [query, off]);
   const q = query.trim().toLowerCase();
   return found ?? sessions.filter((s) => !q || has(sessionLabel(s), q));
 }
@@ -185,12 +230,12 @@ interface MapHit {
 
 /** Things in the map: `/knowledge find` (the store's index), after a pause in typing. Its reply stays out of the
  * transcript. */
-function useMapHits(query: string): MapHit[] {
+function useMapHits(query: string, off: boolean): MapHit[] {
   const [hits, setHits] = useState<MapHit[]>([]);
   useEffect(() => {
     const q = query.trim();
     setHits([]);
-    if (q.length < 2 || !controller) return;
+    if (off || q.length < 2 || !controller) return;
     let live = true;
     const t = setTimeout(() => {
       if (!controller) return;
@@ -213,7 +258,7 @@ function useMapHits(query: string): MapHit[] {
       live = false;
       clearTimeout(t);
     };
-  }, [query]);
+  }, [query, off]);
   return hits;
 }
 
@@ -230,8 +275,13 @@ export function Palette({ commands, onClose }: PaletteProps) {
   useEffect(() => void controller?.refreshModels(), []);
   const waiting = useStore(slot, trustWaiting);
   const { choice } = useTheme();
-  const chats = useChats(query);
-  const hits = useMapHits(query);
+  const terminal = useStore(terminals, (s) => s.info !== null);
+  const where = useStore(places, (s) => s);
+  const { many, noFolder } = where;
+  const only = useStore(palette, (s) => s.only);
+  const name = only ? `Find a chat of ${placeName(where, only)}` : "Go to anything";
+  const chats = useChats(query, many);
+  const hits = useMapHits(query, noFolder || !!only);
 
   useEffect(() => {
     const d = dialog.current;
@@ -244,8 +294,12 @@ export function Palette({ commands, onClose }: PaletteProps) {
   }, []);
 
   const q = query.trim().toLowerCase();
-  const rows: PaletteResult[] = [
-    ...chats.slice(0, q ? 6 : 5).map((s) => ({
+  const inPlaces = many ? placeChats(where, q, only) : [];
+  const count = many ? inPlaces.length : 0;
+  const found: PaletteResult[] = only ? inPlaces.slice(0, 50) : [
+    ...inPlaces.slice(0, q ? 50 : 6),
+    ...(many ? placeProjects(where, q).slice(0, q ? 12 : 4) : []),
+    ...(many ? [] : chats).slice(0, q ? 6 : 5).map((s) => ({
       group: "Chats" as const,
       label: sessionLabel(s),
       where: s.id === current ? "this chat" : "",
@@ -257,11 +311,20 @@ export function Palette({ commands, onClose }: PaletteProps) {
     ...modelResults(query, settings),
     ...hits.map((h) => ({ group: "In the map" as const, label: h.label, where: h.where, run: () => openNode(h.key) })),
     ...settingsResults(query).slice(0, 4),
-    ...actions(commands, waiting, choice)
+    ...actions(commands, waiting, choice, terminal, where)
       .filter((r) => !q || has(r.label, q) || has(r.where, q))
       .slice(0, q ? 8 : 6),
   ];
-  const keyOf = (r: PaletteResult) => `${r.group}\u0000${r.label}\u0000${r.where}`;
+  // A result named exactly what was typed comes first after the chats and the projects ("settings" opens Settings, not the Settings
+  // file section). The start of "Terminal" does too: three letters mean the terminal and not a setting about it
+  // (docs/design/notes/TM0.md, proposal 13).
+  const opens = (r: PaletteResult) => r.group === "Do" && r.label === W.terminal;
+  const named = (r: PaletteResult) => r.group !== "Chats" && r.group !== "Projects" && r.label.toLowerCase() === q;
+  const start3 = q.length > 2 && W.terminal.toLowerCase().startsWith(q) ? found.findIndex(opens) : -1;
+  const exact = start3 < 0 ? found.findIndex(named) : start3;
+  const lead = found.filter((r) => r.group === "Chats" || r.group === "Projects").length;
+  const rows = exact > lead ? [...found.slice(0, lead), found[exact]!, ...found.slice(lead).filter((r) => r !== found[exact])] : found;
+  const keyOf = (r: PaletteResult) => `${r.group}\u0000${r.id ?? ""}\u0000${r.label}\u0000${r.where}`;
   const picked = pick?.query === query ? rows.findIndex((r) => keyOf(r) === pick.key) : -1;
   const at = Math.max(0, picked);
   const first = rows[0];
@@ -306,7 +369,7 @@ export function Palette({ commands, onClose }: PaletteProps) {
     <dialog
       ref={dialog}
       className="palette"
-      aria-label="Go to anything"
+      aria-label={name}
       onClose={onClose}
       onCancel={(e) => {
         e.preventDefault();
@@ -317,12 +380,12 @@ export function Palette({ commands, onClose }: PaletteProps) {
       <input
         className="palette-input"
         role="combobox"
-        aria-label="Go to anything"
+        aria-label={name}
         aria-expanded="true"
         aria-controls="palette-list"
         aria-autocomplete="list"
         aria-activedescendant={rows.length ? `palette-${at}` : undefined}
-        placeholder="Go to a chat, a thing in the map, a setting or a command"
+        placeholder={only ? name : many ? "Go to a chat, a project, a setting or a command" : "Go to a chat, a thing in the map, a setting or a command"}
         autoComplete="off"
         spellCheck={false}
         value={query}
@@ -345,14 +408,14 @@ export function Palette({ commands, onClose }: PaletteProps) {
                 onMouseMove={() => i !== at && setPick({ query, key: keyOf(r) })}
                 onClick={() => choose(r)}
               >
-                <span className="palette-label">{r.label}</span>
+                <span className={`palette-label${r.group === "Projects" ? " palette-name" : ""}`}>{r.label}</span>
                 {r.where && <span className="palette-where">{r.where}</span>}
               </div>
             ))}
           </div>
         ))}
       </div>
-      {rows.length === 0 && <p className="palette-empty">Nothing matches “{query}”.</p>}
+      {rows.length === 0 && <p className="palette-empty">{many ? "Nothing by that name." : `Nothing matches “${query}”.`}</p>}
       <div className="palette-foot" aria-hidden="true">
         <span>
           <kbd>↑</kbd>
@@ -364,6 +427,7 @@ export function Palette({ commands, onClose }: PaletteProps) {
         <span>
           <kbd>Esc</kbd> close
         </span>
+        {many && <span>{`${count.toLocaleString("en-US")} ${count === 1 ? "chat" : "chats"}`}</span>}
       </div>
     </dialog>
   );

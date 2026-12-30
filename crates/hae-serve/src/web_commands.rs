@@ -24,11 +24,30 @@ const COMMANDS: &[CommandDef] = &[
         takes_args: true,
         ..WEB
     },
+    // AT6: hidden, as `steer`: the page offers its own row where the host takes attachments (AT5b)
+    CommandDef {
+        name: "attach",
+        summary: "add to the next message",
+        group: Group::Session,
+        args: "[path or address]",
+        takes_args: true,
+        busy: Busy::Now,
+        hidden: true,
+        ..WEB
+    },
     CommandDef {
         name: "compact",
         summary: "summarise the session now",
         group: Group::Context,
         args: "[focus]",
+        ..WEB
+    },
+    CommandDef {
+        name: "copy",
+        summary: "copy an answer, or its last code block",
+        group: Group::Session,
+        args: "[<n> | code]",
+        busy: Busy::Now,
         ..WEB
     },
     CommandDef {
@@ -72,9 +91,19 @@ const COMMANDS: &[CommandDef] = &[
     },
     CommandDef {
         name: "skills",
-        summary: "skills: their approval, the list, info <name>",
-        args: "[list|info <name>]",
+        summary: "skills: their approval, the list, info <name>, reload",
+        args: "[list|info <name>|reload]",
         group: Group::Extensions,
+        busy: Busy::Now,
+        hidden: true,
+        ..WEB
+    },
+    CommandDef {
+        name: "steer",
+        summary: "stop what is running and follow this now",
+        group: Group::Session,
+        args: "<text>",
+        takes_args: true,
         busy: Busy::Now,
         hidden: true,
         ..WEB

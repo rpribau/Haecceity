@@ -2,6 +2,7 @@
 // host can send, and the open Capabilities page or Evidence drawer. The host is the gate (UI3); these helpers only
 // make sure the page sends what the person chose, once.
 import type { PermissionMode, PermissionReply, PermissionRequest, TrustRefusal } from "../gen";
+import { inApp } from "../wire/app";
 import { RpcError } from "../wire/client";
 import { createStore } from "./store";
 
@@ -68,7 +69,7 @@ export function refusalText(error: unknown): string {
           ? "This window cannot answer: the session belongs to another client."
           : error.message;
       case -32008:
-        return "YOLO is off: hae serve was started without --yolo.";
+        return inApp ? "YOLO is not offered in the app." : "YOLO is off: hae serve was started without --yolo.";
       case -32004:
         return "This session is no longer open here. Reload the page.";
     }
@@ -80,10 +81,10 @@ export function refusalText(error: unknown): string {
 /** The places of design 2 (UI-DESIGN-2 §5). The palette is an overlay, not a place. */
 /** `setup`: the guided set-up of a model (0.3.1 FR4), opened by itself when `initialize` says `setup_needed`. */
 export type Page = "chat" | "knowledge" | "team" | "review" | "settings" | "setup";
-/** The sections of Settings, in the rail's order (UI-DESIGN-2 §5.3.2; the ids of ui-mock-2/settings.js). */
+/** The sections of Settings (SETTINGS-UI.md §9.0; the rail's order and groups are pages/settings/rows/index.ts). */
 export const SETTINGS_SECTIONS = [
-  "overview", "models", "providers", "permissions", "verify", "connections", "skills", "code", "web", "memory",
-  "knowledge", "appearance", "server", "layers", "about",
+  "overview", "models", "providers", "permissions", "isolation", "connections", "skills", "web", "knowledge", "memory",
+  "team", "appearance", "about", "verify", "agents", "code", "terminal", "server", "layers",
 ] as const;
 export type SettingsTab = (typeof SETTINGS_SECTIONS)[number];
 /** The 0.2 names that bare `/trust`, `/mcp`, `/skills`, `/memory`, `/knowledge` name. */

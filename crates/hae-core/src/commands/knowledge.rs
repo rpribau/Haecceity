@@ -31,6 +31,9 @@ const USAGE: &str = "usage: /knowledge [open [--team] <name> | more [--team] <na
 const MORE_USAGE: &str = "usage: /knowledge more [--team] <name> <relation> [--in] [--kind <kind>] [--offset <n>] [--limit <n>]";
 
 fn run(ctx: &CommandCtx, args: &str) -> Result<Reply, String> {
+    if ctx.loaded.no_project {
+        return Err(format!("/knowledge: {}", super::NO_FOLDER));
+    }
     let core = ctx.knowledge.as_deref().ok_or(KNOWLEDGE_OFF)?;
     let args = args.trim();
     let (verb, rest) = args.split_once(char::is_whitespace).unwrap_or((args, ""));
@@ -154,6 +157,10 @@ fn run(ctx: &CommandCtx, args: &str) -> Result<Reply, String> {
                     text = format!("{}\n{}", text.trim_end(), shared_line(shared.len()));
                 }
                 out["shared"] = json!(shared);
+                // PG3: whether the chat's work record is with the team.
+                if let Some(record) = team.record_of(id) {
+                    out["record"] = json!(record);
+                }
             }
             if framed.is_none()
                 && let Some(page) = page_of(store.map(|s| &**s), &answer)
@@ -780,7 +787,7 @@ fn status(core: &KnowledgeCore, session: &str, (provider, model): (String, Strin
         match core.git_skipped() {
             Some(why) => visible(&why),
             None if core.reads_git() => "git history: read".to_owned(),
-            None => "git history: off (knowledge.git: false)".to_owned(),
+            None => "git history: off (web page: Settings › Knowledge and chats › Read the history of changes)".to_owned(),
         },
         format!("projects registered: {projects}"),
         match orphans.as_slice() {
@@ -835,7 +842,10 @@ fn status(core: &KnowledgeCore, session: &str, (provider, model): (String, Strin
 fn chats_line(core: &KnowledgeCore) -> String {
     use hae_knowledge::words;
     if !core.config().chats.enabled {
-        return format!("{}: off (knowledge.chats.enabled: false)", words::CHATS);
+        return format!(
+            "{}: off (web page: Settings › Knowledge and chats › Chats on the map)",
+            words::CHATS
+        );
     }
     let (_, sessions, root, _) = core.chat_context();
     let Some(sessions) = sessions else {

@@ -86,7 +86,7 @@ async fn final_answer_after_a_failed_command_gets_a_reminder_and_the_loop_contin
     assert_eq!(requests.len(), 4, "the loop continued after the reminder");
     assert!(matches!(
         requests[2].messages.last(),
-        Some(Message::User { content }) if content.contains(
+        Some(Message::User { content, .. }) if content.contains(
             "The last command failed: bash build.c:3: error: unknown type name 'bool'. Continue working"
         )
     ));
@@ -108,6 +108,22 @@ async fn failed_command_reminder_fires_once_per_turn_even_after_another_kind() {
     assert_eq!(h.provider.requests().len(), 4);
 }
 
+/// T119-007: a search that found nothing is no failed command.
+#[tokio::test]
+async fn a_search_that_found_nothing_gets_no_reminder() {
+    let script = vec![
+        calls(&[(
+            "c1",
+            "bash",
+            r#"{"command":"grep nothing README.md","exit":1}"#,
+        )]),
+        text("It is not there."),
+    ];
+    let (events, h) = run(script).await;
+    assert_eq!(reminder_kinds(&events), vec![]);
+    assert_eq!(h.provider.requests().len(), 2);
+}
+
 #[tokio::test]
 async fn final_answer_after_a_passing_command_gets_no_reminder() {
     let script = vec![
@@ -127,7 +143,7 @@ async fn degenerate_answer_gets_a_reminder() {
     assert_eq!(reminder_kinds(&events), vec![ReminderKind::Degenerate]);
     assert!(matches!(
         h.provider.requests()[1].messages.last(),
-        Some(Message::User { content }) if content.contains("not readable text")
+        Some(Message::User { content, .. }) if content.contains("not readable text")
     ));
 }
 
@@ -153,7 +169,7 @@ async fn gibberish_reasoning_without_text_gets_the_degenerate_reminder() {
     assert_eq!(reminder_kinds(&events), vec![ReminderKind::Degenerate]);
     assert!(matches!(
         h.provider.requests()[1].messages.last(),
-        Some(Message::User { content }) if content.contains("not readable text")
+        Some(Message::User { content, .. }) if content.contains("not readable text")
     ));
 }
 
@@ -347,7 +363,7 @@ async fn repeated_error_ignores_numbers_and_lines_after_the_first() {
     // The quoted line is the compiler's, not the trailing `<exit code N>`.
     assert!(matches!(
         requests[requests.len() - 1].messages.last(),
-        Some(Message::User { content })
+        Some(Message::User { content, .. })
             if content.contains("failed: bash x.c:7:5: error: format '%d' expects int.")
     ));
 }

@@ -83,11 +83,7 @@ pub fn run(command: KeyCommand, loaded: &LoadedConfig, options: &LoadOptions) ->
 /// it may be a key typed in the wrong place.
 fn provider(loaded: &LoadedConfig, id: &str) -> Option<ProviderConfig> {
     let p = loaded.config.provider_config(id)?;
-    takes_key(&p).then_some(p)
-}
-
-fn takes_key(p: &ProviderConfig) -> bool {
-    !(p.api_key_env.is_empty() && p.env_file.is_none())
+    p.takes_key().then_some(p)
 }
 
 fn unknown() -> ExitCode {
@@ -108,8 +104,8 @@ fn source(
     if p.api_key.as_deref().is_some_and(|k| !k.is_empty()) {
         return ("your config".to_owned(), None);
     }
-    if let Some(name) =
-        (p.api_key_env.iter()).find(|n| options.env.get(*n).is_some_and(|v| !v.is_empty()))
+    if let Some(name) = (p.api_key_env.iter())
+        .find(|n| !p.page_address && options.env.get(*n).is_some_and(|v| !v.is_empty()))
     {
         return (format!("environment {name}"), None);
     }

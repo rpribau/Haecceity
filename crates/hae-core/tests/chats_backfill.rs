@@ -15,9 +15,7 @@ use hae_protocol::Message;
 const CONTINUE: &str = "Continue if you have next steps, or stop and ask for clarification if you are unsure how to proceed.";
 
 fn user(text: &str) -> Message {
-    Message::User {
-        content: text.into(),
-    }
+    Message::user(text)
 }
 
 fn assistant(text: &str) -> Message {

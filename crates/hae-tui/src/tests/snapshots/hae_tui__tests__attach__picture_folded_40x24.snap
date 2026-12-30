@@ -1,0 +1,28 @@
+---
+source: crates/hae-tui/src/tests/attach.rs
+expression: "frame(&mut s, 40, 24, false)"
+---
+                                   14s
+    read
+      8 files
+                          ctrl+o opens
+    picture  2 earlier
+    picture  panel/shots/2.png
+                     640×1040 · 116 KB
+    picture  panel/shots/3.png
+                     640×1040 · 116 KB
+    picture  panel/shots/4.png
+                     640×1040 · 116 KB
+    picture  panel/shots/5.png
+                     640×1040 · 116 KB
+    picture  panel/shots/6.png
+                     640×1040 · 116 KB
+    picture  panel/shots/7.png
+                     640×1040 · 116 KB
+             The model no longer has
+             this picture. Attach it
+             again if it still
+             matters.
+
+▌ enter queues · ctrl+s steers
+  manual · npm run 14s             hae

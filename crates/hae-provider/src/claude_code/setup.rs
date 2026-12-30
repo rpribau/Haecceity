@@ -1468,12 +1468,7 @@ mod tests {
     fn the_test_guard_starts_only_an_absolute_pin() {
         let dir = tempfile::tempdir().unwrap();
         let on_path = dir.path().join("claude");
-        std::fs::write(&on_path, "#!/bin/sh\nexit 1\n").unwrap();
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            std::fs::set_permissions(&on_path, std::fs::Permissions::from_mode(0o755)).unwrap();
-        }
+        hae_testkit::write_program(&on_path, "#!/bin/sh\nexit 1\n").unwrap();
         let home = dir.path().display().to_string();
         let path = format!("{home}:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin");
         let missing = dir.path().join("gone").display().to_string();

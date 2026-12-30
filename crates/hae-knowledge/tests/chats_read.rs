@@ -516,6 +516,65 @@ fn a_chats_open_holds_what_came_out_of_it() {
     assert_eq!(m.group.total, 1);
 }
 
+/// PG3: every range of every file of the "changed" group, each once and in order, the same in both
+/// stores; a file changed by paths only has none, and nothing else has the field.
+#[test]
+fn a_chats_open_gives_every_range_of_a_file() {
+    let mut b = plain();
+    let mut more = |path: Option<&str>, call: &str, turn: u32, lines| {
+        let file = path.map_or(FILE.to_owned(), |p| format!("file:{p}"));
+        if let Some(p) = path {
+            let at = Evidence {
+                path: Some(p.into()),
+                ..Evidence::default()
+            };
+            b.nodes
+                .push(node(&file, NodeKind::File, p, at, Origin::Det));
+        }
+        b.nodes.push(node(
+            call,
+            NodeKind::Call,
+            "edit",
+            ev(Some("s1"), Some(turn), None),
+            Origin::Det,
+        ));
+        b.edges.push(edge(
+            call,
+            &file,
+            Relation::Touches,
+            ev(Some("s1"), Some(turn), lines),
+            json!({ CHANGE_KEY: "edited" }),
+        ));
+    };
+    more(None, "call:s1/4/1", 4, Some((7, 9)));
+    // The same lines in a later turn are one range.
+    more(None, "call:s1/5/1", 5, Some((40, 61)));
+    more(Some("docs/EXPORT.md"), "call:s1/5/2", 5, None);
+    let (_tmp, sql, mem) = stores(b);
+    for store in [&sql as &dyn Store, &mem] {
+        let Answer::Opened(o) = q(store, open("ses:s1")) else {
+            panic!()
+        };
+        assert_eq!(
+            serde_json::to_value(&o.changed).unwrap(),
+            json!([
+                {"path": "src/timeout.rs", "start": 7, "end": 9, "ranges": [[7, 9], [40, 61], [80, 80]]},
+                {"path": "docs/EXPORT.md"},
+            ])
+        );
+        let other = serde_json::to_value(q(store, open(FILE))).unwrap();
+        assert!(other.get("changed").is_none(), "{other}");
+    }
+    let Answer::Opened(o) = q(&sql, open("ses:s1")) else {
+        panic!()
+    };
+    let group = (o.groups.iter()).find(|g| g.kind == Some(NodeKind::File));
+    let keys: Vec<&str> = (group.unwrap().nodes.iter())
+        .map(|n| n.key.as_str())
+        .collect();
+    assert_eq!(keys, [FILE, "file:docs/EXPORT.md"], "the group's order");
+}
+
 /// §6.1: a turn hit in the model's shape and the person's; the frame sentence (§6.2) only with
 /// said text in the answer.
 #[test]

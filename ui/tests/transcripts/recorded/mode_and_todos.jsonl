@@ -4,7 +4,7 @@
 {"jsonrpc":"2.0","method":"session/prompt","params":{"slot":"s1","seq":4,"text":"plan it"}}
 {"jsonrpc":"2.0","method":"session/event","params":{"slot":"s1","seq":5,"event":{"type":"turn_started"}}}
 {"jsonrpc":"2.0","method":"session/event","params":{"slot":"s1","seq":6,"event":{"type":"step_started","step":1}}}
-{"jsonrpc":"2.0","method":"session/event","params":{"slot":"s1","seq":7,"event":{"type":"tool_call_started","call":{"id":null,"name":"todowrite","arguments":"{\"todos\":[{\"content\":\"check\",\"status\":\"pending\",\"priority\":\"high\"}]}"}}}}
+{"jsonrpc":"2.0","method":"session/event","params":{"slot":"s1","seq":7,"event":{"type":"tool_call_started","call":{"id":"c1","name":"todowrite","arguments":"{\"todos\":[{\"content\":\"check\",\"status\":\"pending\",\"priority\":\"high\"}]}"}}}}
 {"jsonrpc":"2.0","method":"session/event","params":{"slot":"s1","seq":8,"event":{"type":"tool_call_finished","call_id":"c1","title":"1 todos","output":"[\n  {\n    \"content\": \"check\",\n    \"status\": \"pending\",\n    \"priority\": \"high\"\n  }\n]","is_error":false,"metadata":{"todos":[{"content":"check","status":"pending","priority":"high"}]}}}}
 {"jsonrpc":"2.0","method":"session/event","params":{"slot":"s1","seq":9,"event":{"type":"todos_updated","todos":[{"content":"check","status":"pending","priority":"high"}]}}}
 {"jsonrpc":"2.0","method":"session/event","params":{"slot":"s1","seq":10,"event":{"type":"usage_updated","usage":{"prompt_tokens":50,"completion_tokens":50,"reasoning_tokens":0,"total_tokens":100},"context_window":262144}}}

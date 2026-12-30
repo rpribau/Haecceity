@@ -4,10 +4,16 @@
 //! same [`Host`]. The order of the checks is the order `main.rs` had, so every stderr line and
 //! exit code stays the same.
 
+pub mod attach;
 pub mod auto_respond;
 pub mod catalog;
 pub mod doctor;
+pub mod folders;
+pub mod places;
+pub mod settings;
 pub mod setup;
+pub mod start_notice;
+pub mod update;
 
 pub use hae_core::home_warning;
 use std::collections::BTreeMap;
@@ -49,7 +55,12 @@ pub fn snapshots_after_each(
         .iter()
         .map(|notice| {
             let seq = notice.seq();
-            let reload = |_: &str| file(seq).map(|m| (m, None));
+            let reload = |_: &str| {
+                file(seq).map(|messages| hae_core::Session {
+                    messages,
+                    ..Default::default()
+                })
+            };
             state.apply(notice, &reload);
             state.snapshot(slot, false)
         })
@@ -109,6 +120,8 @@ pub struct Catalogs {
     /// Core's built-ins (`learn` only while its agent exists).
     pub core_builtins: Vec<CommandDef>,
     pub agents: Vec<String>,
+    /// SA7c: the subagents the person can name (`/task @name`, `@name`), for the page's `@` list.
+    pub subagents: Vec<hae_protocol::SubagentInfo>,
     /// agent → model, for every agent that pins one.
     pub pinned: BTreeMap<String, String>,
 }
@@ -139,6 +152,14 @@ pub struct Host {
     /// per-host bucket for every chat; a `web` change applies at the next start). `None` inside when
     /// it could not be built.
     web: std::sync::OnceLock<Option<Arc<hae_core::web::WebStack>>>,
+    /// ST0 (`[A7]`): what `settings/get` served each connection (ST2 fills it).
+    settings: settings::Memory,
+    /// SIDEBAR.md §5.2: what the last `places/list` read of each chat file.
+    chats: hae_core::ChatHeads,
+    /// SIDEBAR.md §5.4 ([`Host::with_gone`]).
+    gone: bool,
+    /// ST3a (§7.4): why the last reload failed, in fixed words; `None` once it loads again.
+    problem: std::sync::Mutex<Option<String>>,
 }
 
 /// How [`Host::spawn`] starts an engine.
@@ -157,6 +178,10 @@ pub struct SpawnOptions {
     pub person: bool,
     /// `ask_user` is offered in every mode (`EngineDeps::questions`).
     pub questions: bool,
+    /// The front end draws the `snippet` tool's ask whole (`EngineDeps::snippet_ask`).
+    pub snippet_ask: bool,
+    /// What the person uploaded to this chat and has not sent (`EngineDeps::uploads`).
+    pub uploads: hae_core::attach::Uploads,
 }
 
 impl Host {
@@ -249,23 +274,7 @@ impl Host {
         data: PathBuf,
         state: Option<PathBuf>,
     ) -> Result<Self> {
-        let resolved = hae_core::resolve_agents(&loaded.config)?.0;
-        let learn = resolved.contains_key("learn");
-        let core_builtins: Vec<CommandDef> = hae_core::commands::builtin_commands()
-            .into_iter()
-            .filter(|d| learn || d.name != "learn")
-            .collect();
-        let commands = slash_commands(&loaded, &front_end, learn);
-        let models = model_choices(&loaded.config);
-        let pinned = resolved
-            .values()
-            .filter_map(|a| Some((a.name.clone(), a.model.clone()?)))
-            .collect();
-        let agents: Vec<String> = resolved
-            .into_values()
-            .filter(|a| a.mode != AgentMode::Subagent && !a.hidden)
-            .map(|a| a.name)
-            .collect();
+        let catalogs = catalogs_of(&loaded, &front_end)?;
         let store = SessionStore {
             dir: data.join("sessions"),
         };
@@ -274,13 +283,7 @@ impl Host {
             providers,
             set: None,
             reading: std::sync::Once::new(),
-            catalogs: Catalogs {
-                models,
-                commands,
-                core_builtins,
-                agents,
-                pinned,
-            },
+            catalogs,
             claude: None,
             store,
             data,
@@ -289,7 +292,30 @@ impl Host {
             front_end,
             reload: None,
             web: std::sync::OnceLock::new(),
+            settings: settings::Memory::default(),
+            chats: hae_core::ChatHeads::default(),
+            gone: false,
+            problem: std::sync::Mutex::new(None),
         })
+    }
+
+    /// [`Catalogs::commands`] with the prompt snippets as their files are now: one saved or deleted
+    /// in a chat shows in the next list.
+    pub fn commands(&self) -> Vec<CommandInfo> {
+        let mut commands = self.catalogs.commands.clone();
+        commands.retain(|c| !c.snippet);
+        let now = slash_commands(&self.current(), &self.front_end, false);
+        for c in now.into_iter().filter(|c| c.snippet) {
+            if !commands.iter().any(|known| known.name == c.name) {
+                commands.push(c);
+            }
+        }
+        commands
+    }
+
+    /// What `settings/get` served each connection (`[A7]`).
+    pub fn settings(&self) -> &settings::Memory {
+        &self.settings
     }
 
     /// Use `web` as the process's web engine (tests: one over the fixture web) instead of building it.
@@ -322,17 +348,71 @@ impl Host {
         self
     }
 
-    /// The config a new engine starts with: loaded again when [`Host::with_reload`] was given
-    /// (a load that fails now keeps the config of the start, with a log line), else the start's.
+    /// 0.3.2 ST2: the options [`Host::current`] loads with; the settings verbs load an edit with
+    /// them before writing it. `None`: this host never reads its config again.
+    pub fn reload_options(&self) -> Option<&LoadOptions> {
+        self.reload.as_ref()
+    }
+
+    /// The config a new engine starts with: loaded again when [`Host::with_reload`] was given,
+    /// else the start's. ST3a: a load that fails now keeps the config of the start, is kept for
+    /// [`Host::config_problem`], and is said in the new chat's start warnings (no longer silent).
     pub fn current(&self) -> LoadedConfig {
-        match self.reload.as_ref().map(hae_config::load) {
-            Some(Ok(loaded)) => loaded,
-            Some(Err(err)) => {
-                tracing::warn!(error = %err, "config reload failed; new chats keep the config of the start");
-                self.loaded.clone()
+        let result = self.reload.as_ref().map(hae_config::load);
+        let problem = result
+            .as_ref()
+            .and_then(|r| r.as_ref().err())
+            .map(start_notice::problem);
+        *self.problem.lock().unwrap_or_else(|e| e.into_inner()) = problem.clone();
+        match result {
+            Some(Ok(mut loaded)) => {
+                if self.gone {
+                    loaded.project_root.clone_from(&self.loaded.project_root);
+                }
+                loaded
+            }
+            Some(Err(_)) => {
+                // T81-010: the loader's own words can quote a value.
+                tracing::warn!(
+                    error = problem,
+                    "config reload failed; new chats keep the config of the start"
+                );
+                let mut loaded = self.loaded.clone();
+                if let Some(problem) = problem {
+                    loaded
+                        .warnings
+                        .insert(0, start_notice::reload_warning(&problem));
+                }
+                loaded
             }
             None => self.loaded.clone(),
         }
+    }
+
+    /// ST3a: why the settings did not load at the last [`Host::current`], in fixed words (a path,
+    /// a line, a reason; never a value). `None`: it loaded, or the host does not reload.
+    pub fn config_problem(&self) -> Option<String> {
+        self.problem
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
+    }
+
+    /// SIDEBAR.md §5.4, R17: the engine of a project whose folder is not there. The config was loaded
+    /// in Haecceity's own empty folder; the chats are those of `folder`, to be read and no more.
+    pub fn with_gone(mut self, folder: PathBuf) -> Self {
+        self.loaded.project_root = folder;
+        self.gone = true;
+        self
+    }
+
+    pub fn is_gone(&self) -> bool {
+        self.gone
+    }
+
+    /// The home engine (SIDEBAR.md D3): its chats have no folder, and it alone answers `places/*`.
+    pub fn is_home(&self) -> bool {
+        self.loaded.no_project && !self.gone
     }
 
     pub fn loaded(&self) -> &LoadedConfig {
@@ -343,16 +423,26 @@ impl Host {
         &self.catalogs
     }
 
+    /// [`Host::catalogs`] and the config, as the files are now: an agent or a command saved in
+    /// Settings is listed at once (a new chat runs it). Agents that do not resolve keep the
+    /// start's lists.
+    pub fn catalogs_now(&self) -> (LoadedConfig, Catalogs) {
+        let loaded = self.current();
+        let catalogs =
+            catalogs_of(&loaded, &self.front_end).unwrap_or_else(|_| self.catalogs.clone());
+        (loaded, catalogs)
+    }
+
     /// Offer the `claude-subscription` rows of Claude Code as found in `env` ([`Host::models`]).
     pub fn with_claude(mut self, env: &BTreeMap<String, String>) -> Self {
         self.claude = ClaudePicker::new(&self.loaded, env);
         self
     }
 
-    /// The model picker's rows: [`Catalogs::models`] and the `claude-subscription` rows (the
+    /// The model picker's rows: [`model_choices`] of the config as it is now and the `claude-subscription` rows (the
     /// account's live ones once its handshake answered, else the pinned table with the reason).
     pub fn models(&self) -> Vec<ModelChoice> {
-        let mut models = self.catalogs.models.clone();
+        let mut models = model_choices(&self.current().config);
         if let Some(claude) = &self.claude {
             models.extend(claude.choices());
         }
@@ -441,12 +531,21 @@ impl Host {
         })
     }
 
-    /// The transcript of `resume`, shown before the first prompt (T29-002); empty for none.
+    /// The transcript of `resume`, shown before the first prompt (T29-002); empty for none. A
+    /// chat written before 0.3.2 gives references to its pictures, never their bytes (AT2, the
+    /// engine that opens it does the same, says what failed and saves it).
     pub fn history(&self, resume: Option<&str>) -> Result<Vec<Message>> {
         Ok(match resume {
-            Some(id) => self.store.load(id)?.messages,
+            Some(id) => self.resumed(id)?.messages,
             None => Vec::new(),
         })
+    }
+
+    /// The saved chat `id`, with [`Host::history`]'s messages.
+    pub(crate) fn resumed(&self, id: &str) -> Result<hae_core::Session> {
+        let mut session = self.store.load(id)?;
+        self.store.move_pictures(id, &mut session.messages);
+        Ok(session)
     }
 
     /// Starts an engine on a clone of the loaded config, with the built-in tools, MCP started,
@@ -480,6 +579,8 @@ impl Host {
                 commands: self.front_end.clone(),
                 trust_screen: !s.headless,
                 config_write: s.person,
+                snippet_ask: s.snippet_ask,
+                uploads: s.uploads,
                 knowledge: None,
                 team: None,
                 config_reload: self.reload.clone(),
@@ -491,8 +592,56 @@ impl Host {
     }
 }
 
+/// The lists a front end draws, as `loaded` has them.
+fn catalogs_of(loaded: &LoadedConfig, front_end: &[CommandDef]) -> Result<Catalogs> {
+    let resolved = hae_core::resolve_agents(&loaded.config)?.0;
+    let learn = resolved.contains_key("learn");
+    let core_builtins: Vec<CommandDef> = hae_core::commands::builtin_commands()
+        .into_iter()
+        .filter(|d| learn || d.name != "learn")
+        .collect();
+    let commands = slash_commands(loaded, front_end, learn);
+    let models = model_choices(&loaded.config);
+    let pinned = resolved
+        .values()
+        .filter_map(|a| Some((a.name.clone(), a.model.clone()?)))
+        .collect();
+    let agents: Vec<String> = resolved
+        .values()
+        .filter(|a| a.mode != AgentMode::Subagent && !a.hidden)
+        .map(|a| a.name.clone())
+        .collect();
+    let built_in: Vec<String> = hae_core::builtin_agents()
+        .into_iter()
+        .map(|a| a.name)
+        .collect();
+    let subagents = hae_core::person_subagents(&loaded.config)
+        .into_iter()
+        .map(|(name, read_only)| {
+            let a = resolved.get(&name);
+            hae_protocol::SubagentInfo {
+                built_in: built_in.contains(&name),
+                description: a.and_then(|a| a.description.clone()),
+                model: a.and_then(|a| a.model.clone()),
+                name,
+                read_only,
+                file: false, // looked at when the list is asked for (`agents/list`)
+            }
+        })
+        .collect();
+    Ok(Catalogs {
+        models,
+        commands,
+        core_builtins,
+        agents,
+        subagents,
+        pinned,
+    })
+}
+
 /// The model picker's rows: the measured profiles (the Nemotron table first), as the engine sees
-/// them without `models.<id>`; then configured `models` keys that look like chat models.
+/// them without `models.<id>`, but for its `images`; then configured `models` keys that look
+/// like chat models.
 pub fn model_choices(config: &hae_config::Config) -> Vec<ModelChoice> {
     use hae_provider::profile::{builtin_ids, resolve};
     let nvidia = hae_config::DEFAULT_PROVIDER;
@@ -500,6 +649,7 @@ pub fn model_choices(config: &hae_config::Config) -> Vec<ModelChoice> {
                   provider: &str,
                   profile: hae_provider::ModelProfile,
                   note: Option<String>| ModelChoice {
+        images: Some(profile.images),
         id: id.to_owned(),
         provider: provider.to_owned(),
         context_window: profile.context_window.unwrap_or(0),
@@ -513,7 +663,13 @@ pub fn model_choices(config: &hae_config::Config) -> Vec<ModelChoice> {
     let mut models: Vec<_> = builtin_ids()
         .into_iter()
         .map(|id| {
-            let profile = resolve(nvidia, id, None, None);
+            let mut profile = resolve(nvidia, id, None, None);
+            // What the front ends warn by is what the engine will do.
+            let ov = (config.models.iter())
+                .find(|(key, _)| config.parse_model_ref(key) == (nvidia.to_owned(), id.to_owned()));
+            if let Some(images) = ov.and_then(|(_, ov)| ov.images) {
+                profile.images = images;
+            }
             let note = profile.note.clone();
             choice(id, nvidia, profile, note)
         })
@@ -658,6 +814,7 @@ pub fn claude_choices(
             let profile = hae_provider::profile::resolve(provider, &route, None, None);
             let canonical = pinned.iter().find(|(r, _)| *r == route).map(|(_, c)| *c);
             ModelChoice {
+                images: Some(profile.images),
                 id: format!("{provider}/{route}"),
                 provider: provider.to_owned(),
                 context_window: profile.context_window.unwrap_or(0),
@@ -705,13 +862,16 @@ pub fn slash_commands(
         project,
         busy: Busy::Wait,
         hidden: false,
+        snippet: false,
     };
     let mut commands: Vec<_> = loaded
         .config
         .command
         .iter()
-        .map(|(name, command)| {
-            row(
+        .filter(|(name, command)| !command.snippet || cmd::shadowed(&builtins, name).is_none())
+        .map(|(name, command)| CommandInfo {
+            snippet: command.snippet,
+            ..row(
                 name,
                 command
                     .description
@@ -779,6 +939,33 @@ mod tests {
         assert_eq!(custom.context_window, 1000);
     }
 
+    /// AT9: the chip's warning and **Change model** read this field.
+    #[test]
+    fn a_row_says_whether_its_model_sees_pictures() {
+        let mut config = hae_config::Config::default();
+        let ultra = "nvidia/nemotron-3-ultra-550b-a55b";
+        let vl = "nvidia/nemotron-3.5-super-vl-120b-a12b";
+        let images = |config: &hae_config::Config, id: &str| {
+            let rows = model_choices(config);
+            rows.iter().find(|m| m.id == id).unwrap().images
+        };
+        assert_eq!(images(&config, ultra), Some(false));
+        assert_eq!(images(&config, vl), Some(true));
+        for (key, says) in [
+            (ultra, true),
+            (vl, false),
+            ("nvidia/z-ai/glm-5.3-flash", false),
+            ("ollama/qwen3-vl:8b", true),
+        ] {
+            let ov = serde_json::from_value(serde_json::json!({ "images": says })).unwrap();
+            config.models.insert(key.into(), ov);
+        }
+        assert_eq!(images(&config, ultra), Some(true));
+        assert_eq!(images(&config, vl), Some(false));
+        assert_eq!(images(&config, "z-ai/glm-5.3-flash"), Some(false));
+        assert_eq!(images(&config, "ollama/qwen3-vl:8b"), Some(true));
+    }
+
     #[test]
     fn claude_rows_only_when_claude_code_is_installed() {
         let dir = tempfile::tempdir().unwrap();
@@ -793,12 +980,7 @@ mod tests {
             ])
         };
         let claude = dir.path().join("claude");
-        std::fs::write(&claude, "#!/bin/sh\n").unwrap();
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            std::fs::set_permissions(&claude, std::fs::Permissions::from_mode(0o755)).unwrap();
-        }
+        hae_testkit::write_program(&claude, "#!/bin/sh\n").unwrap();
         let rows = claude_choices(&env(dir.path()), None);
         assert_eq!(rows.len(), 11);
         // T105-002: the 5.6 models are listed, with their 1M window.

@@ -109,7 +109,7 @@ FAIL → FAIL (`max_steps` is the expected outcome at 3 steps). 3 steps, 3 tool 
 error. The only harness-side tool error is a model mistake (Lightning cpp-fix step 6:
 `File /private/var/…/nemo-ell-cpp-fix-wf7kf9qj/ring_buffer.hpp not found`, a misspelt temp path). Bolt's higher error
 count (10 → 39) is the model looping (below), not a new harness failure. The offline re-test did find regressions in the
-fixes themselves (T3-003, T3-005, T3-007, T3-008, T3-009; see ../bugs/T3-summary.md), but the
+fixes themselves (T3-003, T3-005, T3-007, T3-008, T3-009; see the T3 summary of bugs), but the
 eval does not exercise them (no background jobs, TUI, symlinks or queued prompts).
 
 ## Baseline failure modes that remain

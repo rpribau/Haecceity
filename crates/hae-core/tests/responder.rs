@@ -63,6 +63,7 @@ fn ask(permission: &str, patterns: &[&str], metadata: Value) -> PermissionReques
         patterns: patterns.iter().map(|p| (*p).to_owned()).collect(),
         always: Vec::new(),
         metadata,
+        child: None,
     }
 }
 
@@ -132,6 +133,16 @@ fn table() -> Vec<Row> {
             "memory_file",
             ask(keys::MEMORY_FILE, &["/data/memory/MEMORY.md"], json!({})),
             Feedback(MEMORY_FEEDBACK),
+        ),
+        // T119-010: a command that reads there is told so, not that the folder is written otherwise.
+        never(
+            "memory_file_by_command",
+            ask(
+                keys::MEMORY_FILE,
+                &["/data"],
+                json!({"command": "cat /data/model-x/keys.json"}),
+            ),
+            Feedback("refused: the command names the memory folder"),
         ),
         // KC0b: the knowledge store folder, like the memory folder; `--auto` never approves it.
         never(
@@ -402,6 +413,7 @@ fn refusals_in_a_row_stop_the_turn() {
         parent_call_id: "t".into(),
         agent: "explore".into(),
         session_id: "s".into(),
+        start: None,
         event: Box::new(ok.clone()),
     };
     let request = ask(keys::BASH, &["make"], json!({}));

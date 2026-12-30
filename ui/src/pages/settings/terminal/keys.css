@@ -1,0 +1,40 @@
+/* Terminal › Keys: the table of actions and keys; at 390 px each action is a block. */
+.st-keys {
+  grid-column: 1 / -1;
+}
+.st-keys table {
+  width: 100%;
+  border-collapse: collapse;
+}
+.st-keys th,
+.st-keys td {
+  text-align: start;
+  vertical-align: top;
+  padding: var(--space-2) var(--space-2) var(--space-2) 0;
+  border-top: 1px solid var(--line);
+  font-weight: 400;
+}
+.st-keys thead th {
+  border-top: 0;
+  color: var(--ink-3);
+}
+.st-keys kbd {
+  margin-inline-end: var(--space-1);
+}
+@media (max-width: 600px) {
+  .st-keys thead {
+    position: absolute;
+    clip-path: inset(50%);
+  }
+  .st-keys tr {
+    display: block;
+    border-top: 1px solid var(--line);
+    padding: var(--space-2) 0;
+  }
+  .st-keys th,
+  .st-keys td {
+    display: block;
+    border: 0;
+    padding: 0;
+  }
+}

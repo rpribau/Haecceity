@@ -7,6 +7,7 @@
 use hae_fixture_forge::{ALICE_TOKEN, BOB_TOKEN, FakeForge, LIMIT};
 use hae_forge::github::GitHub;
 use hae_forge::{Forge, ForgeError, ForgeRole, ItemState, RepoSlug};
+use serde_json::Value;
 use serde_json::json;
 
 fn slug() -> RepoSlug {
@@ -480,4 +481,66 @@ async fn collaborators_with_roles_two_pages_and_the_push_rule() {
         matches!(&error, ForgeError::Failed(t) if t.contains("answered more than")),
         "{error:?}"
     );
+}
+
+#[tokio::test]
+async fn create_item_posts_title_and_body_and_reads_the_number() {
+    let forge = FakeForge::start().await;
+    let gh = adapter(&forge, ALICE_TOKEN, None);
+    let made = (gh.create_item(&slug(), "Retry three times", "Line one\n\n@bob"))
+        .await
+        .unwrap();
+    assert_eq!(
+        (made.number, made.url.as_str()),
+        (6, "https://github.com/acme/billing/issues/6")
+    );
+    let seen = forge.seen().pop().unwrap();
+    assert_eq!(
+        (seen.method.as_str(), seen.uri.as_str(), seen.status),
+        ("POST", "/repos/acme/billing/issues", 201)
+    );
+    assert_eq!(
+        serde_json::from_str::<Value>(&seen.body).unwrap(),
+        json!({"title": "Retry three times", "body": "Line one\n\n@bob"})
+    );
+    // The next read has it.
+    let page = gh.items(&slug(), None, None).await.unwrap();
+    let item = page.items.iter().find(|i| i.number == 6).unwrap();
+    assert_eq!(item.title, "Retry three times");
+    let missing = RepoSlug::parse("github.com/acme/nothing").unwrap();
+    assert!(matches!(
+        gh.create_item(&missing, "T", "").await,
+        Err(ForgeError::NotFound)
+    ));
+    // Another host's repository is never posted to this one.
+    let n = forge.seen().len();
+    let other = RepoSlug::parse("git.other.test/acme/billing").unwrap();
+    assert!(gh.create_item(&other, "T", "").await.is_err());
+    assert_eq!(forge.seen().len(), n);
+}
+
+#[tokio::test]
+async fn a_forbidden_create_says_forbidden() {
+    let forge = FakeForge::start().await;
+    forge.with(|s| s.forbid = Some("Resource not accessible".into()));
+    let gh = adapter(&forge, ALICE_TOKEN, None);
+    assert!(matches!(
+        gh.create_item(&slug(), "T", "").await,
+        Err(ForgeError::Forbidden)
+    ));
+    assert_eq!(forge.seen().len(), 1, "tried once");
+}
+
+/// The cached name is of whoever asked before; a write is sent as whoever is signed in now.
+#[tokio::test]
+async fn whoami_now_does_not_read_the_cached_name() {
+    let forge = FakeForge::start().await;
+    let data = tempfile::tempdir().unwrap();
+    let gh = adapter(&forge, ALICE_TOKEN, Some(data.path()));
+    assert_eq!(gh.whoami().await.unwrap().login, "alice");
+    let gh = adapter(&forge, BOB_TOKEN, Some(data.path()));
+    assert_eq!(gh.whoami().await.unwrap().login, "alice", "the cache");
+    assert_eq!(gh.whoami_now().await.unwrap().login, "bob");
+    forge.down();
+    assert!(gh.whoami_now().await.is_err());
 }

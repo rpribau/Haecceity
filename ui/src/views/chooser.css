@@ -1,0 +1,210 @@
+/* The folder chooser (SIDEBAR.md §8.4), from the approved mock (ui-mock-3/sidebar.css). The sheet around it is
+   pages/chats.css's. Its list keeps one height, so nothing jumps while you walk. */
+.sb-choose .ch-dlg-b p:where(:not(.page-error)) {
+  margin: 0 0 10px;
+  color: var(--ink-2);
+  font-size: var(--t-ui);
+  line-height: var(--lh-ui);
+}
+
+.sb-choose .sb-pick {
+  margin: 8px -8px 0;
+  padding: 0;
+  max-height: 40vh;
+  overflow-y: auto;
+  list-style: none;
+}
+
+.sb-choose .sb-pick button {
+  display: flex;
+  align-items: baseline;
+  gap: 12px;
+  width: 100%;
+  min-height: 36px;
+  padding: 7px 8px;
+  border-radius: var(--r-s);
+  font-size: var(--t-ui);
+  text-align: left;
+}
+
+.sb-choose .sb-pick button:hover {
+  background: var(--hover);
+}
+
+.sb-choose .sb-of {
+  flex: none;
+  max-width: 60%;
+  margin-left: auto;
+  overflow: hidden;
+  color: var(--ink-3);
+  font-size: var(--t-meta);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.sb-dir b,
+.sb-choose .sb-pick b {
+  min-width: 0;
+  overflow: hidden;
+  font-weight: var(--weight-medium);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.sb-crumbs {
+  display: flex;
+  margin: 14px 0 6px;
+}
+
+.sb-crumbs ol {
+  display: flex;
+  flex: 1;
+  flex-wrap: wrap;
+  min-width: 0;
+  margin: 0 0 0 -6px;
+  padding: 0;
+  list-style: none;
+}
+
+.sb-crumbs li {
+  display: flex;
+  align-items: center;
+  min-width: 0;
+  max-width: 100%;
+}
+
+.sb-crumbs li + li::before {
+  content: "›";
+  color: var(--ink-3);
+}
+
+.sb-crumbs li button {
+  min-width: 0;
+  min-height: 28px;
+  padding: 2px 6px;
+  overflow: hidden;
+  border-radius: var(--r-s);
+  color: var(--ink-2);
+  font-size: var(--t-ui);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.sb-crumbs li button:hover {
+  background: var(--hover);
+}
+
+.sb-crumbs li button[aria-current] {
+  color: var(--ink);
+  font-weight: var(--weight-semibold);
+}
+
+.sb-dirs {
+  height: min(42vh, 330px);
+  margin: 6px -8px 0;
+  overflow-y: auto;
+}
+
+.sb-dirs-none {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  margin: 6px 0 0;
+  padding: 0 24px;
+}
+
+.sb-choose .ch-dlg-b .sb-dirs-none p {
+  margin: 0;
+  color: var(--ink-3);
+  text-align: center;
+  overflow-wrap: anywhere;
+}
+
+.sb-dirs-none .icon {
+  vertical-align: -2px;
+}
+
+.sb-dirs-none .btn {
+  margin-top: 10px;
+}
+
+.sb-dirs[hidden] {
+  display: none;
+}
+
+.sb-dirs-h {
+  padding: 8px 8px 4px;
+  color: var(--ink-3);
+  font-size: var(--t-meta);
+}
+
+.sb-dir {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-height: 36px;
+  padding: 7px 8px;
+  border-radius: var(--r-s);
+  font-size: var(--t-ui);
+  cursor: pointer;
+}
+
+.sb-dir:hover {
+  background: var(--hover);
+}
+
+.sb-dir[aria-selected="true"] {
+  background: var(--press);
+}
+
+/* --ink-3 falls under 4.5:1 on the pressed fill */
+.sb-dir[aria-selected="true"] .sb-of {
+  color: var(--ink-2);
+}
+
+.sb-dir .sb-in {
+  flex: none;
+  width: 14px;
+  height: 14px;
+  color: var(--ink-3);
+}
+
+.sb-choose .ch-dlg-b .sb-says {
+  margin: 10px 0 0;
+  overflow-wrap: anywhere;
+}
+
+.sb-choose .ch-dlg-b .sb-keys {
+  min-height: calc(var(--t-meta) * var(--lh-ui)); /* no hint: the button does not move */
+  margin: 4px 0 0;
+  color: var(--ink-3);
+  font-size: var(--t-meta);
+}
+
+.sb-keys span + span::before {
+  content: " · ";
+}
+
+@media (hover: none), (max-width: 560px) {
+  .sb-choose .ch-dlg-b .sb-keys {
+    display: none;
+  }
+
+  .sb-crumbs li button {
+    min-height: 32px;
+  }
+
+  .sb-dirs {
+    height: 50vh;
+  }
+
+  /* two lines kept: the button under it does not move */
+  .sb-choose .ch-dlg-b .sb-says {
+    min-height: calc(2 * var(--t-ui) * var(--lh-ui));
+  }
+
+  .sb-dir {
+    min-height: 44px;
+  }
+}

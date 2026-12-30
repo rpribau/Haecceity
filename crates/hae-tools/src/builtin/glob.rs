@@ -54,6 +54,9 @@ impl Tool for GlobTool {
             }
             // T89-002: judged and walked where the root was when it was opened.
             let real = search::real_root(&root).await?;
+            if super::not_searched(&ctx, &real) {
+                return Err(ToolError::Failed(super::NAME_A_FOLDER.into()));
+            }
             super::check_external(&ctx, &real, true).await?;
             super::ask(
                 &ctx,

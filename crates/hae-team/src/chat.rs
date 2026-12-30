@@ -96,16 +96,22 @@ pub fn piece_path(login: &str, id: &str, built_at: u64) -> String {
     format!("people/{login}/{CHAT_DIR}/{}/{id}.json", at.format("%Y/%m"))
 }
 
-/// `[A14]`, cut 1 of §11.5: level 3 (excerpts) is built, and ships only when the security round
-/// (CH9) finds nothing on it. While this is `false`, `team.chats.share: "excerpts"` shares notes
-/// as level 2 does and sharing a turn answers [`EXCERPTS_OFF`]; a reader takes an excerpt a newer
-/// build signed either way (it is hostile text like every piece). The one switch: CH9 flips it.
-pub const EXCERPTS_IN_THIS_BUILD: bool = false;
-/// What sharing a turn answers while [`EXCERPTS_IN_THIS_BUILD`] is off.
-pub const EXCERPTS_OFF: &str = "sharing an excerpt of a chat is not in this build (level 3 waits \
-     for its security round); share a note instead: /team share note <id>";
+/// `[A14]`, cut 1 of §11.5: level 3 (excerpts) is on since 0.3.2 (T64's retest, T65-001/002
+/// fixed), still off for every person until `team.chats.share: "excerpts"` is in their own
+/// config and each piece has its own gesture. If this is `false`, `"excerpts"` shares notes as
+/// level 2 does and sharing a turn answers [`EXCERPTS_OFF`]; a reader takes an excerpt a newer
+/// build signed either way (it is hostile text like every piece). The one switch.
+pub const EXCERPTS_IN_THIS_BUILD: bool = true;
+/// What sharing a turn answers while [`EXCERPTS_IN_THIS_BUILD`] is off (a build that switches it
+/// off again).
+pub const EXCERPTS_OFF: &str = "sharing an excerpt of a chat is not in this build; share a note \
+     instead: /team share note <id>";
 /// What every share gesture answers with `team.chats.share: "off"` (the default).
-pub const SHARING_OFF: &str = "chat sharing is off: set team.chats.share in your own config";
+pub const SHARING_OFF: &str = "chat sharing is off: the web page turns it on, in Settings › Team \
+     and forges › Sharing from a chat";
+/// What sharing a turn answers while the level is only notes.
+pub const NEEDS_EXCERPTS: &str = "sharing a turn needs Notes and excerpts: the web page chooses it, \
+     in Settings › Team and forges › Sharing from a chat";
 /// A piece's session title, in characters (a record's title cap).
 pub const TITLE_MAX: usize = 100;
 
@@ -174,7 +180,7 @@ pub fn build_piece(draft: &PieceDraft<'_>, id: &str, now: u64) -> Result<PieceVi
         return Err(SHARING_OFF.into());
     }
     let res = (draft.redact_labels.iter())
-        .map(|r| regex::Regex::new(r).map_err(|e| format!("team.redact_labels {r:?}: {e}")))
+        .map(|r| regex::Regex::new(r).map_err(|e| format!("{} {r:?}: {e}", crate::NEVER_WORDS)))
         .collect::<Result<Vec<_>, _>>()?;
     let clean = |text: &str| {
         let mut t = hae_protocol::text::scrub(text, draft.secrets);
@@ -197,9 +203,7 @@ pub fn build_piece(draft: &PieceDraft<'_>, id: &str, now: u64) -> Result<PieceVi
                 return Err(EXCERPTS_OFF.into());
             }
             if draft.level != "excerpts" {
-                return Err(
-                    "sharing a turn needs team.chats.share: \"excerpts\" in your own config".into(),
-                );
+                return Err(NEEDS_EXCERPTS.into());
             }
             // `[A14]` rule 2 (T61-007): the box's lines are in the eligible text, in its order
             // (each after the one before), and each is a stretch of at least `EXCERPT_MIN_LINE`
@@ -305,7 +309,7 @@ pub fn build_piece(draft: &PieceDraft<'_>, id: &str, now: u64) -> Result<PieceVi
             let glob = (globset::GlobBuilder::new(g)
                 .literal_separator(false)
                 .build())
-            .map_err(|e| format!("team.redact {g:?}: {e}"))?;
+            .map_err(|e| format!("{} {g:?}: {e}", crate::NEVER_FILES))?;
             set.add(glob);
         }
         set.build().map_err(|e| e.to_string())?
@@ -320,7 +324,7 @@ pub fn build_piece(draft: &PieceDraft<'_>, id: &str, now: u64) -> Result<PieceVi
         }
         if globs.is_match(&a.path) {
             lines.push(format!(
-                "{} is left out (team.redact)",
+                "{} is left out (one of the files never published)",
                 hae_protocol::text::visible(&a.path)
             ));
         } else {

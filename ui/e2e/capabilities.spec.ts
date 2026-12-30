@@ -114,7 +114,7 @@ test("/trust in the composer opens Review; Esc goes back", async ({ page }) => {
   await expect(capabilitiesPage(page)).toHaveCount(0);
 });
 
-test("MCP: status, cause and stderr as text, sign-in by command, the project switch off and on", async ({ page }) => {
+test("MCP: status, cause and stderr as text, the sign-in in words with no command (ST6m, W15), the project switch off and on", async ({ page }) => {
   await open(page);
   await place(page, "/mcp");
   const servers = page.getByRole("list", { name: "MCP servers" });
@@ -122,7 +122,8 @@ test("MCP: status, cause and stderr as text, sign-in by command, the project swi
   await expect(servers).toContainText("The server exited");
   await expect(servers).toContainText("Error: <b>boom</b>");
   await expect(servers.locator("b", { hasText: "boom" })).toHaveCount(0);
-  await expect(servers).toContainText("hae mcp login linear");
+  await expect(servers.locator("li", { hasText: "linear" })).toContainText("It asks you to sign in.");
+  await expect(servers).not.toContainText("hae mcp");
   const github = servers.locator("li", { hasText: "github" });
   const use = github.getByRole("switch", { name: "Use github in this project" });
   await expect(use).toHaveAttribute("aria-checked", "true");
@@ -147,6 +148,10 @@ test("Skills: readiness in Settings; an installed skill waits in Review with the
   await place(page, "/skills");
   await expect(page.getByRole("list", { name: "Skills", exact: true })).toContainText("deploy <b>it</b>");
   await expect(page.getByRole("list", { name: "Skills", exact: true })).toContainText("needs: bash");
+  // SK5: the reload control; the list shows what the engine loaded since.
+  await page.getByRole("button", { name: "Reload skills" }).click();
+  await expect(page.getByRole("status").filter({ hasText: "skills reloaded" })).toContainText("added: fresh");
+  await expect(page.getByRole("list", { name: "Skills", exact: true })).toContainText("fresh");
   const installed = page.getByRole("list", { name: "Installed skills" });
   await installed.getByRole("button", { name: "Review" }).first().click();
   await expect(capabilitiesPage(page)).toHaveAccessibleName("Review");

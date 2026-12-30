@@ -15,4 +15,8 @@ args: string, takes_args: boolean, group: Group, run: Run, source: CommandSource
 /**
  * Defined by a project layer.
  */
-project: boolean, busy: Busy, hidden: boolean, };
+project: boolean, busy: Busy, hidden: boolean, 
+/**
+ * 0.3.2: a prompt snippet of the person (`snippets/<name>.md`): text only, no program.
+ */
+snippet?: boolean, };

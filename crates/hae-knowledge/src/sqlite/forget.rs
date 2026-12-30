@@ -5,7 +5,10 @@
 //! rows in `sessions_seen` and `model_budget`; a surviving node it first added loses that mark.
 //! The same answer as `MemStore::forget_session`, the reference. The caller runs this in one
 //! transaction with `secure_delete` on, then [`scrub_file`].
+//!
+//! [`drop_turns`] (REWIND.md §6.4): the same delete for some turns of a chat that lives on.
 
+use crate::store::Dropped;
 use crate::types::{Forgotten, NodeKind, Origin, Relation, forgotten_sha};
 use rusqlite::{Connection, OptionalExtension, params};
 use std::collections::HashSet;
@@ -35,20 +38,92 @@ pub(super) fn forget_session(
          OR substr(key, 1, length(?2)) = ?2 OR substr(key, 1, length(?3)) = ?3 \
          OR substr(key, 1, length(?4)) = ?4 OR substr(key, 1, length(?5)) = ?5",
     )?;
-    let mut nodes: HashSet<i64> = own
+    let nodes: HashSet<i64> = own
         .query_map(
             params![session, prefixes[0], prefixes[1], prefixes[2], prefixes[3]],
             |r| r.get(0),
         )?
         .collect::<rusqlite::Result<_>>()?;
     drop(own);
-    let incident = |nodes: &HashSet<i64>| -> rusqlite::Result<HashSet<(i64, i64, i64)>> {
-        let mut out = HashSet::new();
-        let mut by_session =
-            c.prepare_cached("SELECT id, src, dst FROM edges WHERE evidence_session = ?1")?;
-        for row in by_session.query_map([session], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))? {
-            out.insert(row?);
+    let edges = c
+        .prepare_cached("SELECT id, src, dst FROM edges WHERE evidence_session = ?1")?
+        .query_map([session], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?
+        .collect::<rusqlite::Result<_>>()?;
+    let out = delete(c, nodes, edges)?;
+    c.execute(
+        "UPDATE nodes SET added_session = NULL WHERE added_session = ?1",
+        [session],
+    )?;
+    c.execute("DELETE FROM sessions_seen WHERE session = ?1", [session])?;
+    c.execute("DELETE FROM model_budget WHERE session = ?1", [session])?;
+    if tombstone {
+        c.execute(
+            "INSERT OR IGNORE INTO forgotten(session_sha, at) VALUES (?1, ?2)",
+            params![forgotten_sha(session), now as i64],
+        )?;
+    }
+    Ok(out)
+}
+
+/// `Store::drop_turns`: the rows `gone` names, deleted as [`forget_session`]'s, in the caller's
+/// transaction with `secure_delete` on.
+pub(super) fn drop_turns(c: &Connection, gone: &Dropped<'_>) -> rusqlite::Result<u64> {
+    let mut own = HashSet::new();
+    let mut notes = Vec::new();
+    // Its evidence, its keys (`_` in a chat's id is only a wider net) and every subagent's row.
+    let sql = format!(
+        "SELECT {} FROM nodes WHERE evidence_session = ?1 OR key LIKE '%:' || ?1 || '/%' \
+         OR kind = 'session'",
+        super::NODE_COLS
+    );
+    let mut rows = c.prepare_cached(&sql)?;
+    for n in rows.query_map([gone.session], super::node_row)? {
+        let n = n?;
+        if gone.node(&n) {
+            own.insert(n.id);
+        } else if Dropped::is_note(&n) && n.evidence.turn.is_some_and(|t| gone.turns.contains(&t)) {
+            notes.push(n.id);
         }
+    }
+    drop(rows);
+    let mut edges = HashSet::new();
+    let mut cards = Vec::new();
+    let sql = format!(
+        "SELECT {} FROM edges WHERE evidence_session = ?1",
+        super::EDGE_COLS
+    );
+    let mut rows = c.prepare_cached(&sql)?;
+    for e in rows.query_map([gone.session], super::edge_row)? {
+        let e = e?;
+        if gone.edge(&e) {
+            edges.insert((e.id, e.src, e.dst));
+        } else if gone.unlinks(&e) {
+            cards.push(e.id);
+        }
+    }
+    drop(rows);
+    let out = delete(c, own, edges)?;
+    for id in notes {
+        c.prepare_cached("UPDATE nodes SET evidence_turn = NULL WHERE id = ?1")?
+            .execute([id])?;
+    }
+    for id in cards {
+        // The same card named by the note without a turn already: one edge is enough.
+        c.prepare_cached("UPDATE OR REPLACE edges SET evidence_turn = -1 WHERE id = ?1")?
+            .execute([id])?;
+    }
+    Ok(out.nodes + out.edges)
+}
+
+/// Delete `nodes`, the edges `own` (`id, src, dst`) and every edge that ends at one of the
+/// nodes; a model-named node that loses its last evidence goes with them.
+fn delete(
+    c: &Connection,
+    mut nodes: HashSet<i64>,
+    own: HashSet<(i64, i64, i64)>,
+) -> rusqlite::Result<Forgotten> {
+    let incident = |nodes: &HashSet<i64>| -> rusqlite::Result<HashSet<(i64, i64, i64)>> {
+        let mut out = own.clone();
         let mut by_end =
             c.prepare_cached("SELECT id, src, dst FROM edges WHERE src = ?1 OR dst = ?1")?;
         for id in nodes {
@@ -65,10 +140,13 @@ pub(super) fn forget_session(
         .flat_map(|e| [e.1, e.2])
         .filter(|id| !nodes.contains(id))
         .collect();
-    // A model-named node whose every `supports`/`groups` edge goes with the chat goes too.
+    // A model-named node whose every `supports`/`groups` edge goes with the chat goes too; the
+    // lines or the message it named (`span:`, `msg:`) stay while another one names them.
     let mut node_of = c.prepare_cached("SELECT origin, kind, key FROM nodes WHERE id = ?1")?;
-    let mut evidence =
-        c.prepare_cached("SELECT id FROM edges WHERE src = ?1 AND relation IN (?2, ?3)")?;
+    let mut evidence = c.prepare_cached(
+        "SELECT id FROM edges WHERE (src = ?1 AND relation IN (?2, ?3)) \
+             OR (dst = ?1 AND relation = ?2 AND ?4)",
+    )?;
     let mut orphans = Vec::new();
     let mut notes_unlinked = 0;
     for id in &touched {
@@ -87,7 +165,13 @@ pub(super) fn forget_session(
         if origin == super::origin_str(Origin::Model) {
             let kept = evidence
                 .query_map(
-                    params![id, Relation::Supports.as_str(), Relation::Groups.as_str()],
+                    params![
+                        id,
+                        Relation::Supports.as_str(),
+                        Relation::Groups.as_str(),
+                        [NodeKind::Span.as_str(), NodeKind::Message.as_str()]
+                            .contains(&kind.as_str()),
+                    ],
                     |r| r.get::<_, i64>(0),
                 )?
                 .collect::<rusqlite::Result<Vec<_>>>()?
@@ -114,18 +198,6 @@ pub(super) fn forget_session(
     for id in &nodes {
         del_refs.execute([id])?;
         del_node.execute([id])?;
-    }
-    c.execute(
-        "UPDATE nodes SET added_session = NULL WHERE added_session = ?1",
-        [session],
-    )?;
-    c.execute("DELETE FROM sessions_seen WHERE session = ?1", [session])?;
-    c.execute("DELETE FROM model_budget WHERE session = ?1", [session])?;
-    if tombstone {
-        c.execute(
-            "INSERT OR IGNORE INTO forgotten(session_sha, at) VALUES (?1, ?2)",
-            params![forgotten_sha(session), now as i64],
-        )?;
     }
     Ok(Forgotten {
         nodes: nodes.len() as u64,

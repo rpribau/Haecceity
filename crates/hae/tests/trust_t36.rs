@@ -69,10 +69,7 @@ impl Tui {
                 sink.lock().unwrap().extend_from_slice(&buf[..n]);
             }
         });
-        std::thread::sleep(Duration::from_millis(300));
-        // answers to the keyboard-enhancement probe, as `trust_t35.rs`
-        writer.write_all(b"\x1b[?0u\x1b[?62c").unwrap();
-        writer.flush().unwrap();
+        tui_ready(&mut writer, &raw, size);
         Self {
             writer,
             raw,
@@ -222,7 +219,7 @@ async fn t36_a_subagents_edit_of_a_bound_file_is_an_ordinary_ask_that_unapproves
         calls(&[(
             "t1",
             "task",
-            json!({"description": "Fix fmt", "subagent_type": "review", "prompt": "Fix it."}),
+            json!({"description": "Fix fmt", "subagent_type": "review", "prompt": "Fix it in this project."}),
         )]),
         calls(&[("c1", "edit", edit)]),
         answer("fixed"),

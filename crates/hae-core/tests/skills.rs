@@ -248,8 +248,8 @@ async fn deleted_or_broken_skill_fails_visibly() {
 
 #[tokio::test]
 async fn subagent_gets_the_skill_tool() {
-    let config = json!({"agent": {"explore": {"mode": "subagent", "description": "Searches."}}});
-    let task = json!({"subagent_type": "explore", "prompt": "find it"}).to_string();
+    let config = json!({"agent": {"scout": {"mode": "subagent", "description": "Searches."}}});
+    let task = json!({"subagent_type": "scout", "prompt": "find it in this project."}).to_string();
     let mut h = start(
         vec![calls(&[("t1", "task", &task)]), text("found"), text("done")],
         config,
@@ -265,9 +265,9 @@ async fn subagent_gets_the_skill_tool() {
 async fn a_caller_deny_reaches_the_subagent() {
     let config = json!({"agent": {
         "build": {"permission": {"skill": {"db-*": "deny"}}},
-        "explore": {"mode": "subagent", "description": "Searches.", "permission": {"skill": "allow"}},
+        "scout": {"mode": "subagent", "description": "Searches.", "permission": {"skill": "allow"}},
     }});
-    let task = json!({"subagent_type": "explore", "prompt": "find it"}).to_string();
+    let task = json!({"subagent_type": "scout", "prompt": "find it in this project."}).to_string();
     let mut h = start(
         vec![calls(&[("t1", "task", &task)]), text("found"), text("done")],
         config,
@@ -297,6 +297,7 @@ async fn learn_agent_gets_no_skill_tool() {
     h.send(Op::RunCommand {
         name: "learn".into(),
         arguments: String::new(),
+        attachments: Vec::new(),
     })
     .await;
     h.collect(&mut |_| Vec::new()).await;
@@ -314,9 +315,7 @@ fn prune_keeps_skill_results() {
         arguments: "{}".into(),
     };
     let mut messages = vec![
-        Message::User {
-            content: "one".into(),
-        },
+        Message::user("one"),
         Message::Assistant {
             content: None,
             reasoning: None,
@@ -340,12 +339,8 @@ fn prune_keeps_skill_results() {
             is_error: false,
             metadata: serde_json::Value::Null,
         },
-        Message::User {
-            content: "two".into(),
-        },
-        Message::User {
-            content: "three".into(),
-        },
+        Message::user("two"),
+        Message::user("three"),
     ];
     assert!(hae_core::prune(&mut messages) > 0);
     let content = |i: usize| match &messages[i] {

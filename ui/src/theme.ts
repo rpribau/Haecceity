@@ -2,6 +2,7 @@
 // can pick Dark or Light, remembered per browser in localStorage (`hae.theme`), and System returns to following
 // the system. Sets `data-theme` on <html> before React's first render, so no colour transition runs on load.
 import { useSyncExternalStore } from "react";
+import { inApp, keepTheme } from "./wire/app";
 
 export type ThemeChoice = "system" | "dark" | "light";
 export type Theme = "dark" | "light";
@@ -52,6 +53,7 @@ export function initTheme(e: ThemeEnv = browserEnv()): void {
 
 export function setTheme(next: ThemeChoice): void {
   choice = next;
+  if (inApp) keepTheme(next);
   try {
     if (next === "system") env?.storage?.removeItem(THEME_KEY);
     else env?.storage?.setItem(THEME_KEY, next);

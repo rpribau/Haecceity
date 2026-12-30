@@ -6,8 +6,8 @@ use std::time::{Duration, Instant};
 use crossterm::event::{KeyCode, KeyEvent, KeyEventKind, KeyModifiers, MouseEvent, MouseEventKind};
 use hae_config::TuiConfig;
 use hae_protocol::{
-    AgentEvent, McpStatus, Message, Op, PermissionMode, PermissionReply, PermissionRequest, Todo,
-    ToolCall, TrustEntry, TrustKind, TrustStatus, TurnEnd, Usage, Verdict,
+    AgentEvent, McpPrompt, McpStatus, Message, Op, PermissionMode, PermissionReply,
+    PermissionRequest, Todo, ToolCall, TrustEntry, TrustKind, TrustStatus, TurnEnd, Usage, Verdict,
 };
 use ratatui::text::Line;
 use ratatui_textarea::{TextArea, WrapMode};
@@ -94,6 +94,8 @@ pub struct CommandInfo {
     pub takes_args: bool,
     /// Defined by a project layer: marked `project`, and Enter completes instead of running.
     pub project: bool,
+    /// AT6: a prompt snippet of the person: Enter puts its text into the editor.
+    pub snippet: bool,
 }
 
 /// A popup row from the wire's command (UI1a): the host's catalog feeds the TUI too.
@@ -104,6 +106,7 @@ impl From<&hae_protocol::catalog::CommandInfo> for CommandInfo {
             description: c.summary.clone(),
             takes_args: c.takes_args,
             project: c.project,
+            snippet: c.snippet,
         }
     }
 }
@@ -115,12 +118,18 @@ impl CommandInfo {
             description: def.summary.to_owned(),
             takes_args: def.takes_args,
             project: false,
+            snippet: false,
         }
     }
 }
 
 pub(crate) enum Block {
     User(String),
+    /// Under a message sent with `/server:prompt`: whose text it is; ctrl+o opens it.
+    FromServer {
+        server: String,
+        text: String,
+    },
     Assistant(String),
     Reasoning(String),
     Tool(Box<ToolRow>),
@@ -134,8 +143,15 @@ pub(crate) enum Block {
     Diff(String),
     /// The compaction rule (TD2, §4.26): turns 1 to this one are a summary now.
     Compacted(usize),
+    /// AT6: a command of the screen and its answer, a message's attachments, a steer (`attach.rs`).
+    Panel(crate::attach::Panel),
+    /// RW7: what a going-back did, or why it did not (`rewind.rs`).
+    Rewind(Vec<crate::rewind::Part>),
+    /// CB3: a side question (`/btw`) and its answer, no part of the chat.
+    Aside(crate::transcript::Aside),
 }
 
+#[derive(Clone)]
 pub(crate) struct ToolRow {
     pub(crate) call: ToolCall,
     pub(crate) title: Option<String>,
@@ -143,14 +159,47 @@ pub(crate) struct ToolRow {
     pub(crate) is_error: bool,
     /// Unified diff from the `edit` permission metadata or the finished tool's metadata.
     pub(crate) diff: Option<String>,
-    /// A running `task` call's subagent: its agent, last step and last tool call.
-    pub(crate) subagent: Option<Box<(String, u32, Option<ToolCall>)>>,
+    /// A `task` call's subagents as their wrapped events told them, one per child session
+    /// (SUBAGENTS §8.3); kept after the call ends for the facts of a failed or stopped child.
+    pub(crate) subagent: Vec<Child>,
+    /// The record the `task` call kept (`metadata.children`, SUBAGENTS §4.4): live from
+    /// `ToolCallFinished`, after a resume from the session file. Model text inside: drawn as text.
+    pub(crate) children: Vec<serde_json::Value>,
     /// TD2: when it started (the running row's seconds), how long it took, the shell's exit
     /// code, and the person's answer when it asked (`once, by you`).
     pub(crate) started: Option<Instant>,
     pub(crate) secs: Option<f64>,
     pub(crate) exit: Option<i64>,
     pub(crate) allowed: Option<PermissionReply>,
+    /// SUBAGENTS SA6: the harness's `task` call of a `/task` or `@agent` the person typed here
+    /// (`by you` while it runs; the record says `by: "person"` after).
+    pub(crate) person: bool,
+    /// AT6: the picture its result carries (`metadata.image`), by reference.
+    pub(crate) picture: Option<hae_protocol::Picture>,
+}
+
+/// A subagent while it runs (SUBAGENTS §8.3), from the `AgentEvent::Subagent` events of its
+/// `task` call: where it is, what it has done, what it has cost.
+#[derive(Clone)]
+pub(crate) struct Child {
+    pub(crate) session: String,
+    pub(crate) agent: String,
+    /// What the harness said of it when it started: its item of a batch, read-only, its model.
+    pub(crate) start: hae_protocol::ChildStart,
+    /// How its own turn ended, before its call returns (a batch waits for every child).
+    pub(crate) end: Option<hae_protocol::TurnEnd>,
+    pub(crate) step: u32,
+    /// The call it is on.
+    pub(crate) call: Option<ToolCall>,
+    pub(crate) calls: u32,
+    /// Files its `read` calls opened.
+    pub(crate) read: std::collections::BTreeSet<String>,
+    /// Prompt and completion tokens of its requests so far.
+    pub(crate) tokens: u64,
+    /// Its first event: it got its place (a waiting child has sent none).
+    pub(crate) since: Instant,
+    /// Seconds it ran, once its `task` call ended.
+    pub(crate) secs: Option<u64>,
 }
 
 /// Rendered lines for one wrap width; `None` after a change.
@@ -213,6 +262,24 @@ pub(crate) struct Retry {
     pub(crate) until: Instant,
 }
 
+/// AT6: a read or a folder's listing asked for what the person attached: the engine names no call.
+pub(crate) fn is_attach(request: &PermissionRequest) -> bool {
+    let p = request.permission.as_str();
+    (p == hae_protocol::keys::READ || p == hae_protocol::keys::EXTERNAL_DIRECTORY)
+        && request.child.is_none()
+        && request.tool_call_id.as_deref() == Some("")
+}
+
+/// The agent's snippet (AT6): saved or not, never always.
+pub(crate) fn is_snippet(request: &PermissionRequest) -> bool {
+    request.permission == hae_protocol::keys::SNIPPET
+}
+
+/// A server's prompt (0.3.2, V0.3.2-PART-B.md §5.2): sent this time or not, never always.
+pub(crate) fn is_server_prompt(request: &PermissionRequest) -> bool {
+    request.permission == hae_protocol::keys::SERVER_PROMPT
+}
+
 /// Everything on screen: transcript (user, assistant markdown, collapsible reasoning, tool
 /// rows), prompt editor, pending permission dialog, status line (agent, model, thinking,
 /// tokens / context %), retry banner, todo list, MCP status.
@@ -223,7 +290,7 @@ pub struct AppState {
     /// FIFO; each closes on its `PermissionResolved`.
     pub(crate) pending: VecDeque<PermissionRequest>,
     /// Requests already answered locally, hidden until the engine resolves them.
-    replied: HashSet<String>,
+    pub(crate) replied: HashSet<String>,
     /// Every trust item of the session (`AgentEvent::TrustState`): the trust screen's rows, the
     /// notice line and the `trust N` status segment.
     pub(crate) trust: Vec<TrustEntry>,
@@ -244,14 +311,30 @@ pub struct AppState {
     pub(crate) reasoning_budget: Option<u32>,
     pub(crate) usage: Option<(Usage, u64)>,
     pub(crate) retry: Option<Retry>,
+    /// A rate limit lowered the subagents at once to one, for the rest of this chat (W18).
+    pub(crate) one_at_a_time: bool,
     pub(crate) todos: Vec<Todo>,
     pub(crate) mcp: BTreeMap<String, McpStatus>,
+    /// What each server offers as `/server:prompt` (`McpOffers`): rows while it is connected.
+    pub(crate) offers: BTreeMap<String, Vec<McpPrompt>>,
     pub(crate) busy: bool,
     /// Prompts sent to the engine whose turn has not started, in send order. The flag marks a
     /// prompt already in the transcript (sent while idle); the rest wait for their turn.
     pub(crate) queued: VecDeque<(String, bool)>,
+    /// AT6: what goes with the next message, the completion, the steers on their way.
+    pub(crate) attach: crate::attach::Attach,
+    /// CB2: `/copy` goes through `pbcopy`: this is Terminal.app, which ignores OSC 52.
+    pub(crate) pbcopy: bool,
+    /// CB2: an escape sequence for the terminal itself, written before the next frame.
+    pub(crate) to_terminal: Option<String>,
     pub(crate) show_thinking: bool,
     agents: Vec<String>,
+    /// SUBAGENTS SA6 (Q-C): `(name, read-only)` of the subagents `@name` may start, and the
+    /// folder where an `@name` file wins over the agent (`set_subagents`).
+    pub(crate) subagents: Vec<(String, bool)>,
+    pub(crate) subagent_dir: Option<std::path::PathBuf>,
+    /// The person sent `/task` or `@agent` while idle: the turn's first `task` call is theirs.
+    person_task: bool,
     pub(crate) models: Vec<ModelChoice>,
     models_of: Option<Box<dyn Fn() -> Vec<ModelChoice> + Send>>,
     /// Agents that pin a model in their config: name → model id.
@@ -264,8 +347,12 @@ pub struct AppState {
     pub(crate) help: Option<crate::places::Help>,
     /// The open web log place (`/web log`; `places.rs`).
     pub(crate) web_log: Option<crate::places::WebLog>,
+    /// RW7: going back in the chat: its open picker, the two Escs (`rewind.rs`).
+    pub(crate) rewind: crate::rewind::Rewind,
     /// The open map (`/knowledge`, TD5; `map.rs`): the whole screen while open.
     pub(crate) map: Option<crate::map::MapPlace>,
+    /// TT1: the map closed before its own `/team` was answered: that answer opens no place.
+    pub(crate) map_left_team: bool,
     /// The last completed turn's verdict, until the next turn starts.
     pub(crate) verdict: Option<Verdict>,
     /// TK6: the team's last `TeamUpdated` as the notices said it (pending publish, new directives).
@@ -293,12 +380,13 @@ pub struct AppState {
     pub(crate) commands: Vec<CommandInfo>,
     /// The custom commands as given to [`Self::set_commands`].
     custom: Vec<CommandInfo>,
+    commands_of: Option<Box<dyn Fn() -> Vec<CommandInfo> + Send>>,
     /// Core's built-in commands (`set_builtins`); the TUI's own are in `crate::commands`.
     core_commands: Vec<CommandDef>,
     /// The popup's selected row among the matching ones.
     pub(crate) slash_selected: usize,
     /// Esc closed the popup for exactly this editor text.
-    dismissed: Option<String>,
+    pub(crate) dismissed: Option<String>,
     /// Set by `render`: the last frame drew the popup, so Tab and Enter act on it.
     pub(crate) slash_drawn: bool,
     /// Lines scrolled up from the bottom (0 = follow the stream).
@@ -361,12 +449,20 @@ impl AppState {
             reasoning_budget: None,
             usage: None,
             retry: None,
+            one_at_a_time: false,
             todos: Vec::new(),
             mcp: BTreeMap::new(),
+            offers: BTreeMap::new(),
             busy: false,
             queued: VecDeque::new(),
+            attach: Default::default(),
+            pbcopy: false,
+            to_terminal: None,
             show_thinking: config.show_thinking,
             agents: PRIMARY_AGENTS.map(str::to_owned).to_vec(),
+            subagents: Vec::new(),
+            subagent_dir: None,
+            person_task: false,
             models: Vec::new(),
             models_of: None,
             pinned: BTreeMap::new(),
@@ -374,7 +470,9 @@ impl AppState {
             resume: None,
             help: None,
             web_log: None,
+            rewind: Default::default(),
             map: None,
+            map_left_team: false,
             verdict: None,
             team_said: (false, 0),
             capped_said: false,
@@ -388,6 +486,7 @@ impl AppState {
             transcript_size: None,
             commands: Vec::new(),
             custom: Vec::new(),
+            commands_of: None,
             core_commands: Vec::new(),
             slash_selected: 0,
             dismissed: None,
@@ -420,6 +519,9 @@ impl AppState {
     /// Fold one engine event into the state. Deltas are coalesced; rendering happens on tick.
     pub fn apply(&mut self, event: &AgentEvent) {
         self.dirty = true;
+        if crate::attach::saved_snippet(event) {
+            self.reread_commands();
+        }
         match event {
             AgentEvent::SessionStarted {
                 agent,
@@ -447,8 +549,12 @@ impl AppState {
                 if let Some(ask) = self.card_ask.take() {
                     self.notice(&ask.fallback(), false);
                 }
-                // the engine starts one turn per accepted prompt, in send order
-                if let Some((text, shown)) = self.queued.pop_front()
+                self.turn_began();
+                self.rewind_turn_began();
+                // the engine starts one turn per accepted prompt, in send order; a steer the last
+                // turn did not take goes before them
+                if !self.steer_became_next()
+                    && let Some((text, shown)) = self.queued.pop_front()
                     && !shown
                 {
                     self.push(Block::User(text));
@@ -459,8 +565,13 @@ impl AppState {
             AgentEvent::TextDelta { text } => self.delta(text, false),
             AgentEvent::ToolCallStarted { call } => {
                 let started = Some((self.clock)());
+                // the engine names its own call `call_person_…`; only a `/task` typed here counts
+                let person = call.name == "task"
+                    && call.id.starts_with("call_person_")
+                    && std::mem::take(&mut self.person_task);
                 self.push(Block::Tool(Box::new(ToolRow {
                     started,
+                    person,
                     ..ToolRow::new(call.clone())
                 })))
             }
@@ -479,8 +590,12 @@ impl AppState {
                     row.exit = metadata.get("exit").and_then(|e| e.as_i64());
                     row.secs =
                         (row.started).map(|t| now.saturating_duration_since(t).as_secs_f64());
-                    // an interrupted child ends without a wrapped `TurnFinished`
-                    row.subagent = None;
+                    for child in &mut row.subagent {
+                        let secs = now.saturating_duration_since(child.since).as_secs();
+                        child.secs.get_or_insert(secs);
+                    }
+                    row.children = children_of(metadata);
+                    row.picture = crate::attach::picture_of(metadata);
                     // allowed edits never ask, so the diff may only arrive here
                     if let Some(diff) = metadata.get("diff").and_then(|d| d.as_str()) {
                         row.diff = Some(diff.to_owned());
@@ -490,7 +605,9 @@ impl AppState {
             }
             AgentEvent::PermissionRequested { request } => {
                 let diff = request.metadata.get("diff").and_then(|d| d.as_str());
-                if let (Some(id), Some(diff)) = (&request.tool_call_id, diff)
+                // a child's call is no row here, though its id can be one's (T82-006)
+                if request.child.is_none()
+                    && let (Some(id), Some(diff)) = (&request.tool_call_id, diff)
                     && let Some((row, cache)) = self.tool_row(id)
                 {
                     row.diff = Some(diff.to_owned());
@@ -507,7 +624,7 @@ impl AppState {
                 }
                 let now = (self.clock)();
                 let call = (self.pending.iter())
-                    .find(|r| r.id == *request_id)
+                    .find(|r| r.id == *request_id && r.child.is_none())
                     .and_then(|r| r.tool_call_id.clone());
                 if let Some(call) = call
                     && let Some((row, cache)) = self.tool_row(&call)
@@ -516,6 +633,12 @@ impl AppState {
                     // the command starts now: the person's thinking is not its time (T99-011)
                     row.started = Some(now);
                     *cache = None;
+                }
+                let prompt = (self.pending.iter())
+                    .find(|r| r.id == *request_id && is_server_prompt(r))
+                    .cloned();
+                if let Some(request) = prompt {
+                    self.server_prompt_answered(&request, reply);
                 }
                 self.pending.retain(|r| r.id != *request_id);
                 self.replied.remove(request_id);
@@ -546,12 +669,7 @@ impl AppState {
                 false,
             ),
             AgentEvent::CompactionFinished => {
-                // the rule says it once: the "compacting" note it replaces goes (TD2, §4.26)
-                if (self.entries.last()).is_some_and(|e| {
-                    matches!(&e.block, Block::Notice { text, .. } if text.contains("ompacting the session"))
-                }) {
-                    self.entries.pop();
-                }
+                self.drop_compacting();
                 let turns = (self.entries.iter())
                     .filter(|e| matches!(e.block, Block::User(_)))
                     .count();
@@ -559,28 +677,85 @@ impl AppState {
             }
             AgentEvent::McpStatusChanged { server, status } => {
                 self.mcp.insert(server.clone(), status.clone());
+                self.rebuild_commands();
             }
+            // SA7a W18: a state of the chat, not a failure: the status line says it
+            AgentEvent::Error { message }
+                if message == hae_protocol::text::SUBAGENTS_ONE_AT_A_TIME =>
+            {
+                self.one_at_a_time = true;
+            }
+            // RW7: what the engine says of a going-back, in the words of the mock
+            AgentEvent::Error { message } if self.rewind_error(message) => {}
             AgentEvent::Error { message } => {
+                // nothing started: the line is no turn
+                if message.starts_with("unknown command /")
+                    && let Some(e) = self.entries.last_mut()
+                    && let Block::User(line) = &e.block
+                {
+                    e.block = Block::Panel(crate::attach::Panel::Said(line.clone()));
+                    e.cache = None;
+                }
+                if message == crate::attach::STEER_REFUSED {
+                    self.steer_refused();
+                }
                 self.last_error = Some(message.clone());
                 self.notice(message, true);
             }
             AgentEvent::Subagent {
                 parent_call_id,
+                session_id,
                 agent,
+                start,
                 event,
-                ..
             } => {
+                let now = (self.clock)();
                 if let Some((row, cache)) = self.tool_row(parent_call_id)
                     && row.output.is_none()
                 {
-                    let status = row
-                        .subagent
-                        .get_or_insert_with(|| Box::new((agent.clone(), 0, None)));
+                    let at = match (row.subagent.iter()).position(|c| c.session == *session_id) {
+                        Some(at) => at,
+                        None => {
+                            row.subagent.push(Child {
+                                session: session_id.clone(),
+                                agent: agent.clone(),
+                                start: start.clone().unwrap_or_default(),
+                                end: None,
+                                step: 0,
+                                call: None,
+                                calls: 0,
+                                read: Default::default(),
+                                tokens: 0,
+                                since: now,
+                                secs: None,
+                            });
+                            row.subagent.len() - 1
+                        }
+                    };
+                    let child = &mut row.subagent[at];
                     match event.as_ref() {
-                        AgentEvent::StepStarted { step } => status.1 = *step,
-                        AgentEvent::ToolCallStarted { call } => status.2 = Some(call.clone()),
-                        AgentEvent::TurnFinished { .. } => row.subagent = None,
-                        _ => return,
+                        AgentEvent::StepStarted { step } => child.step = *step,
+                        AgentEvent::ToolCallStarted { call } => {
+                            child.calls += 1;
+                            if call.name == hae_protocol::keys::READ
+                                && let Ok(args) =
+                                    serde_json::from_str::<serde_json::Value>(&call.arguments)
+                                && let Some(path) = args.get("filePath").and_then(|p| p.as_str())
+                            {
+                                child.read.insert(path.to_owned());
+                            }
+                            child.call = Some(call.clone());
+                        }
+                        // one per step, the step's own request (`run.rs`, `last_usage`)
+                        AgentEvent::UsageUpdated { usage, .. } => {
+                            child.tokens += usage.prompt_tokens + usage.completion_tokens;
+                        }
+                        AgentEvent::TurnFinished { reason } => {
+                            child.end = Some(reason.clone());
+                            let secs = now.saturating_duration_since(child.since).as_secs();
+                            child.secs = Some(secs);
+                        }
+                        _ => {}
                     }
                     *cache = None;
                 }
@@ -606,10 +781,29 @@ impl AppState {
                 data,
                 ..
             } => {
+                // MP2: `/mcp resources` is asked for the `@server:` list; a typed one is a notice.
+                if name == "mcp" && self.resources_reply(data, *is_error) {
+                    return;
+                }
+                if matches!(name.as_str(), "attach" | "snippet") {
+                    return self.attach_reply(name, text, *is_error, data);
+                }
+                if matches!(name.as_str(), "rewind" | "undo" | "redo" | "retry") {
+                    return self.rewind_reply(name, text, *is_error, data);
+                }
+                if name == "branch" && self.branch_reply(data) {
+                    return;
+                }
+                if name == "btw" {
+                    return self.aside_reply(text, *is_error, data);
+                }
                 // TD5: the map's own replies (CH6: also of `/note`), and the bare `/knowledge`
                 // opening it
                 if let Some(map) = self.map.as_mut().filter(|m| m.waits_for(name)) {
-                    map.reply(text, *is_error, data);
+                    map.reply(name, text, *is_error, data);
+                    return;
+                }
+                if name == "team" && std::mem::take(&mut self.map_left_team) {
                     return;
                 }
                 if name == "knowledge" {
@@ -663,9 +857,24 @@ impl AppState {
                 session_id,
                 title,
                 messages,
+                went_back,
+                ..
             } => {
+                // RW7: the same chat, shorter or whole again: the line after says it, not this
+                let mut said = None;
+                if let Some(went) = went_back {
+                    let Some(kept) = self.rewind_loaded(went) else {
+                        return;
+                    };
+                    said = Some(kept);
+                }
+                let branch = match said {
+                    None => self.rewind_reset(session_id),
+                    Some(_) => None,
+                };
                 self.entries.clear();
                 self.todos.clear();
+                self.one_at_a_time = false;
                 self.usage = None;
                 self.verdict = None;
                 self.linked_card = None;
@@ -681,6 +890,14 @@ impl AppState {
                 self.last_view = None;
                 self.td = crate::transcript::View::default();
                 self.restore(messages);
+                if let Some(kept) = said {
+                    self.entries.extend(kept);
+                    return;
+                }
+                if let Some(parts) = branch {
+                    self.push(Block::Rewind(parts));
+                    return;
+                }
                 let name = title.as_deref().unwrap_or(session_id);
                 let text = if messages.is_empty() {
                     format!("New session {session_id}.")
@@ -690,6 +907,14 @@ impl AppState {
                 self.notice(&text, false);
             }
             AgentEvent::Reminder { .. } | AgentEvent::HookFinished { .. } => {}
+            // 0.3.2: the terminal keeps its own queue.
+            AgentEvent::QueueChanged { .. } => {}
+            AgentEvent::McpOffers {
+                server, prompts, ..
+            } => {
+                self.offers.insert(server.clone(), prompts.clone());
+                self.rebuild_commands();
+            }
             // The knowledge core's counts (KC0b): `/knowledge status` shows them; nothing to draw.
             // TD7: an open map reads its page again once a build or batch is done.
             AgentEvent::KnowledgeUpdated {
@@ -698,8 +923,9 @@ impl AppState {
                 if *capped && !self.capped_said {
                     self.capped_said = true;
                     self.notice(
-                        "knowledge.max_nodes is reached: later nodes of a build are not stored \
-                         (raise knowledge.max_nodes or add knowledge.exclude)",
+                        "the map is full: later nodes of a build are not stored (web page, \
+                         Settings › Knowledge and chats: Most things on the map, or Folders \
+                         left out)",
                         false,
                     );
                 }
@@ -712,6 +938,8 @@ impl AppState {
                 let s = if *hits == 1 { "" } else { "s" };
                 self.notice(&format!("knowledge map: {hits} hit{s} attached"), false);
             }
+            AgentEvent::Attached { attachments } => self.sent(attachments),
+            AgentEvent::Steered { text, .. } => self.steered(text),
             // TK6: the team layer as notice lines (the web UI has its place).
             AgentEvent::TeamUpdated {
                 syncing,
@@ -753,6 +981,7 @@ impl AppState {
             // Every engine mode change (`/mode`, `/plan`, a plan approval, `SetMode`), UI9.
             AgentEvent::ModeChanged { mode } => self.change_mode(*mode),
             AgentEvent::TurnFinished { reason } => {
+                self.rewind_turn_ended();
                 self.busy = false;
                 self.busy_since = None;
                 self.retry = None;
@@ -768,6 +997,15 @@ impl AppState {
                     TurnEnd::Failed { message } => self.notice(&format!("Error: {message}"), true),
                 }
             }
+        }
+    }
+
+    /// The rule says it once: the "compacting" note it replaces goes (TD2, §4.26); a steer cuts it.
+    pub(crate) fn drop_compacting(&mut self) {
+        if (self.entries.last()).is_some_and(|e| {
+            matches!(&e.block, Block::Notice { text, .. } if text.contains("ompacting the session"))
+        }) {
+            self.entries.pop();
         }
     }
 
@@ -843,6 +1081,7 @@ impl AppState {
     /// Called on every tick: a redraw when the running turn's seconds change (every second, or
     /// every 5 s with reduced motion, §3.5); nothing moves otherwise.
     pub fn tick(&mut self) {
+        self.rewind_tick();
         let secs = self.busy_secs();
         if secs != self.shown_secs {
             self.dirty = true;
@@ -863,14 +1102,32 @@ impl AppState {
     }
 
     /// The seconds the status line shows for the running turn, in steps of the motion setting.
+    /// None for a screen reader: nothing changes by itself.
     pub(crate) fn busy_secs(&self) -> Option<u64> {
-        let since = self.busy_since?;
+        let since = self.busy_since.filter(|_| !crate::theme::reader())?;
         let secs = (self.clock)().saturating_duration_since(since).as_secs();
         let step = match crate::theme::look().motion {
             crate::theme::Motion::Full => 1,
             crate::theme::Motion::Reduced => 5,
         };
         Some(secs - secs % step)
+    }
+
+    /// SUBAGENTS SA6 (Q-C): the subagents `@name` may start (`hae_core::person_subagents`), and
+    /// the working directory, where a file of the same name keeps `@name` a file reference.
+    pub fn set_subagents(&mut self, subagents: Vec<(String, bool)>, dir: std::path::PathBuf) {
+        self.subagents = subagents;
+        self.subagent_dir = Some(dir);
+    }
+
+    /// The composer's text starts with `@<subagent>`: `Some((name, read-only, a file of that
+    /// name is here))`. The words of the gap row (SA7a `at-agent`, `at-file`).
+    pub(crate) fn at_subagent(&self, text: &str) -> Option<(&str, bool, bool)> {
+        let rest = text.trim_start().strip_prefix('@')?;
+        let name = rest.split(char::is_whitespace).next()?;
+        let (name, read_only) = self.subagents.iter().find(|(n, _)| n == name)?;
+        let file = (self.subagent_dir.as_ref()).is_some_and(|d| d.join(name).exists());
+        Some((name, *read_only, file))
     }
 
     pub fn set_agents(&mut self, agents: Vec<String>) {
@@ -1020,6 +1277,18 @@ impl AppState {
         self.rebuild_commands();
     }
 
+    /// [`Self::set_commands`] from a source read again once a snippet was saved or deleted (AT6).
+    pub fn set_command_source(&mut self, commands: Box<dyn Fn() -> Vec<CommandInfo> + Send>) {
+        self.commands_of = Some(commands);
+        self.reread_commands();
+    }
+
+    pub(crate) fn reread_commands(&mut self) {
+        if let Some(commands) = &self.commands_of {
+            self.set_commands(commands());
+        }
+    }
+
     /// Core's built-in commands (`hae_core::commands::builtin_commands`, less `/learn`
     /// without its agent): popup rows, `Op::Command` or `Op::RunCommand` by their `run`.
     pub fn set_builtins(&mut self, commands: Vec<CommandDef>) {
@@ -1034,7 +1303,47 @@ impl AppState {
             .or_else(|| cmd::find(&self.core_commands, name).copied())
     }
 
-    /// Popup rows, by group (built-ins, user commands, project commands), then by name.
+    /// The connected server whose prompt the row `name` is.
+    pub(crate) fn prompt_server(&self, name: &str) -> Option<&str> {
+        let (server, prompt) = name.split_once(':')?;
+        let (server, prompts) = self.offers.get_key_value(server)?;
+        let connected = matches!(self.mcp.get(server), Some(McpStatus::Connected { .. }));
+        // The engine offers no name of yours; this list may be newer than its answer.
+        let yours = self.custom.iter().any(|c| c.name == name);
+        (connected && !yours && prompts.iter().any(|p| p.name == prompt)).then_some(server)
+    }
+
+    /// The ask of a server's prompt closed: its message keeps the text that went, or the typed line
+    /// is the person's again, as nothing was sent.
+    fn server_prompt_answered(&mut self, request: &PermissionRequest, reply: &PermissionReply) {
+        let text = |key: &str| request.metadata.get(key).and_then(|v| v.as_str());
+        let typed = text("typed").unwrap_or_default();
+        let words = |s: &str| s.split_whitespace().map(str::to_owned).collect::<Vec<_>>();
+        let line = words(typed);
+        let at = (self.entries.iter())
+            .rposition(|e| matches!(&e.block, Block::User(t) if words(t) == line));
+        if matches!(reply, PermissionReply::Reject { .. }) {
+            if let Some(at) = at {
+                self.entries.remove(at);
+            }
+            if self.input.lines().iter().all(String::is_empty) {
+                self.input = new_input();
+                self.input.insert_str(typed);
+                self.dismissed = Some(typed.to_owned());
+            }
+            self.notice("Nothing was sent.", false);
+        } else {
+            let block = Block::FromServer {
+                server: text("server").unwrap_or_default().to_owned(),
+                text: text("text").unwrap_or_default().to_owned(),
+            };
+            let at = at.map_or(self.entries.len(), |at| at + 1);
+            self.entries.insert(at, Entry { block, cache: None });
+        }
+    }
+
+    /// Popup rows, by group (built-ins, user commands, project commands, the prompts of connected
+    /// servers), then by name.
     fn rebuild_commands(&mut self) {
         let tui = crate::commands::builtin_commands();
         let builtins = tui.iter().chain(&self.core_commands);
@@ -1058,6 +1367,21 @@ impl AppState {
                 }
                 Some(_) => {}
                 None => rows.push((if c.project { 2 } else { 1 }, c.clone())),
+            }
+        }
+        for (server, prompts) in &self.offers {
+            for p in prompts {
+                let name = format!("{server}:{}", p.name);
+                if self.prompt_server(&name).is_some() {
+                    let row = CommandInfo {
+                        name,
+                        description: p.summary.clone(),
+                        takes_args: !p.args.is_empty(),
+                        project: false,
+                        snippet: false,
+                    };
+                    rows.push((3, row));
+                }
             }
         }
         rows.sort_by(|a, b| (a.0, &a.1.name).cmp(&(b.0, &b.1.name)));
@@ -1109,6 +1433,7 @@ impl AppState {
             // A project command's text was chosen by the repository: never run on one key.
             KeyCode::Enter if row.project => self.complete(&row.name, " "),
             KeyCode::Enter if line[1..] == row.name => return Some(self.submit()),
+            KeyCode::Enter if row.snippet => self.snippet_fill(&row.name),
             KeyCode::Enter if row.takes_args => self.complete(&row.name, " "),
             KeyCode::Enter => {
                 self.complete(&row.name, "");
@@ -1133,9 +1458,39 @@ impl AppState {
         for message in history {
             match message {
                 Message::System { .. } => {}
-                Message::User { content } => self.push(Block::User(
-                    hae_protocol::text::without_knowledge(content).to_owned(),
-                )),
+                // SA7a W13: a `/task` turn shows what the person typed, not the engine's sentence
+                Message::User {
+                    content,
+                    attachments,
+                    steer,
+                    typed: line,
+                } => {
+                    // the engine's own message is no turn, and the person did not write it
+                    if !*steer && !hae_protocol::text::starts_a_turn(content) {
+                        continue;
+                    }
+                    let typed = hae_protocol::text::without_knowledge(content);
+                    self.push(match hae_protocol::text::person_task(content) {
+                        // the engine's words stand before a steer's
+                        _ if *steer => {
+                            let text = typed.split_once("</system-reminder>\n\n");
+                            let text = text.map_or(typed, |(_, text)| text).to_owned();
+                            Block::Panel(crate::attach::Panel::Steered(text))
+                        }
+                        _ if line.is_some() => Block::User(line.clone().unwrap_or_default()),
+                        Some((agent, brief)) => Block::User(format!("/task @{agent} {brief}")),
+                        None => Block::User(typed.to_owned()),
+                    });
+                    if let Some(p) = hae_protocol::text::server_prompt(content) {
+                        self.push(Block::FromServer {
+                            server: p.server.to_owned(),
+                            text: p.sent.to_owned(),
+                        });
+                    }
+                    if !attachments.is_empty() {
+                        self.sent(attachments);
+                    }
+                }
                 Message::Assistant {
                     content,
                     reasoning,
@@ -1165,6 +1520,8 @@ impl AppState {
                         row.title = text("title").map(str::to_owned);
                         row.diff = text("diff").map(str::to_owned);
                         row.exit = metadata.get("exit").and_then(|e| e.as_i64());
+                        row.children = children_of(metadata);
+                        row.picture = crate::attach::picture_of(metadata);
                         *cache = None;
                     }
                 }
@@ -1189,6 +1546,9 @@ impl AppState {
         self.last_key = Some((self.clock)());
         self.dirty = true;
         if self.map_shown() {
+            return;
+        }
+        if self.trust_screen.is_none() && self.front_request().is_none() && self.rewind_wheel(up) {
             return;
         }
         if let Some(screen) = &mut self.trust_screen {
@@ -1232,7 +1592,9 @@ impl AppState {
             return;
         }
         // TD6: a place has the keys; a paste does not reach the composer hidden behind it
-        if self.team_place.is_some() && self.front_request().is_none() {
+        if (self.team_place.is_some() || self.rewind.picker.is_some())
+            && self.front_request().is_none()
+        {
             return;
         }
         // decided before the paste fills the composer: a paste never moves the keys
@@ -1242,7 +1604,9 @@ impl AppState {
             Some(fb) => fb.push_str(&text.replace('\n', " ")),
             None => {
                 let before = self.input.lines().to_vec();
-                self.input.insert_str(text);
+                if !self.paste_path(&text) {
+                    self.input.insert_str(text);
+                }
                 self.text_changed(&before);
             }
         }
@@ -1261,6 +1625,8 @@ impl AppState {
         if self.input.lines() != before {
             self.slash_selected = 0;
             self.dismissed = None;
+            self.attach_text_changed();
+            self.rewind_text_changed();
         }
     }
 
@@ -1289,7 +1655,12 @@ impl AppState {
             return None;
         }
         self.dirty = true;
+        let first_esc = self.esc_taken();
         self.settle_focus();
+        // Its own gesture (D14), under an ask too: the engine closes the cut step's asks.
+        if action == Some(Action::Steer) && self.composer_shown() {
+            return self.steer_key();
+        }
         if let Some(request) = self.front_request() {
             let id = request.id.clone();
             let plan = is_plan(request);
@@ -1432,17 +1803,26 @@ impl AppState {
         {
             return op;
         }
+        if self.front_request().is_none()
+            && let Some(op) = self.rewind_key(&key, action)
+        {
+            return op;
+        }
         if let Some(op) = self.card_key(&key) {
             return Some(op);
         }
         if let Some(op) = self.slash_key(&key) {
             return op;
         }
+        if self.front_request().is_none() && (self.at_key(&key) || self.replace_key(&key)) {
+            return None;
+        }
         // TD2 (§4.27): `[` `]` move between turns on an empty composer
         if self.turn_key(&key) {
             return None;
         }
         match action {
+            Some(Action::Submit) if self.enter_rests() => None,
             Some(Action::Submit) => self.submit(),
             Some(Action::Newline) => {
                 self.input.insert_newline();
@@ -1452,7 +1832,11 @@ impl AppState {
                 self.evidence_open = false;
                 None
             }
-            Some(Action::Interrupt) => self.busy.then_some(Op::Interrupt),
+            // a sent message can wait for its page or an ask before its turn starts
+            Some(Action::Interrupt) if self.busy || self.attach.resolving => Some(Op::Interrupt),
+            // RW7: twice, with nothing to stop, opens the list of `/rewind`
+            Some(Action::Interrupt) => self.esc_idle(first_esc),
+            Some(Action::Steer) => None,
             Some(Action::Evidence) => {
                 self.evidence_open = !self.evidence_open;
                 None
@@ -1512,6 +1896,8 @@ impl AppState {
                 self.open_help();
                 None
             }
+            // RW7: right after going back; otherwise the key does what it did
+            None if let Some(op) = self.redo_key(&key) => Some(op),
             None => {
                 self.input.input(key);
                 None
@@ -1581,8 +1967,16 @@ impl AppState {
             return None;
         }
         // Enter acts on the selected choice, which starts on "don't" (§4.5).
+        let own = |r: &&PermissionRequest| is_snippet(r) || is_attach(r) || is_server_prompt(r);
         let act = match key.code {
             KeyCode::Enter => self.selected()?.act,
+            // AT6: these asks have two answers, by the keys their row shows and no other
+            code if self.front_request().as_ref().is_some_and(own) => {
+                let choices = self.choices(self.front_request()?);
+                (choices.into_iter())
+                    .find(|c| c.key.chars().next().map(KeyCode::Char) == Some(code))?
+                    .act
+            }
             KeyCode::Char('o' | '1') => Act::Once,
             KeyCode::Char('a' | '2') => Act::Always,
             KeyCode::Char('r' | '3') => Act::Reject,
@@ -1704,7 +2098,7 @@ impl AppState {
         }
     }
 
-    fn submit(&mut self) -> Option<Op> {
+    pub(crate) fn submit(&mut self) -> Option<Op> {
         let text = self.input.lines().join("\n");
         let trimmed = text.trim().to_owned();
         if trimmed.is_empty() {
@@ -1712,9 +2106,24 @@ impl AppState {
         }
         if trimmed.starts_with('/') {
             // shortcut: slash commands typed mid-turn wait until it ends (stay in the editor),
-            // except `Busy::Now` ones; plain prompts queue.
-            let builtin = cmd::parse_slash(&trimmed).and_then(|(name, _)| self.builtin(name));
-            if self.busy && builtin.is_none_or(|d| d.busy != Busy::Now) {
+            // except `Busy::Now` ones and what the engine answers beside a turn (T119-003; not
+            // those the screen runs itself, as `/mcp` and `/skills`); plain prompts queue.
+            let parsed = cmd::parse_slash(&trimmed);
+            let builtin = parsed.and_then(|(name, _)| self.builtin(name));
+            let beside = parsed.is_some_and(|(name, args)| {
+                crate::commands::find(name).is_none()
+                    && builtin.is_some_and(|d| {
+                        d.run == Run::Engine
+                            && (cmd::reads_only(d.name, args) || cmd::beside(d.name, args))
+                    })
+            });
+            // RW7: while something runs or waits these say why they cannot
+            if let (Some(def), Some((_, args))) = (builtin, parsed)
+                && matches!(def.name, "rewind" | "undo" | "redo" | "retry")
+            {
+                return self.rewind_typed(&trimmed, def.name, args);
+            }
+            if self.busy && !beside && builtin.is_none_or(|d| d.busy != Busy::Now) {
                 return None;
             }
             if let Some((name, args)) = cmd::parse_slash(&trimmed) {
@@ -1735,10 +2144,20 @@ impl AppState {
                     d.class == Class::Prompt && self.custom.iter().any(|c| c.name == name)
                 };
                 match builtin.filter(|d| !replaced(d)) {
+                    // AT6: its answers are drawn, so it is asked from the tick, in turn
+                    Some(def) if def.name == "snippet" => {
+                        if self.snippet_typed(&trimmed, args) {
+                            self.clear_input();
+                        }
+                        return None;
+                    }
                     Some(def) if def.run == Run::Engine => {
                         self.clear_input();
-                        if !self.busy {
-                            self.push(Block::User(trimmed.clone()));
+                        if def.name == "btw" && !args.trim().is_empty() {
+                            self.aside_asked(args);
+                        } else if !self.busy {
+                            // no turn: the engine's numbers do not count it
+                            self.push(Block::Panel(crate::attach::Panel::Said(trimmed.clone())));
                         }
                         return Some(Op::Command {
                             name: def.name.to_owned(),
@@ -1746,11 +2165,21 @@ impl AppState {
                         });
                     }
                     Some(def) if def.run == Run::Turn => {
+                        // `/task` alone lists the subagents
+                        let lists = def.name == "task" && args.trim().is_empty();
+                        if !lists && self.rewind_holds() {
+                            return None;
+                        }
                         self.clear_input();
-                        self.push(Block::User(trimmed.clone()));
+                        self.push(match lists {
+                            true => Block::Panel(crate::attach::Panel::Said(trimmed.clone())),
+                            false => Block::User(trimmed.clone()),
+                        });
+                        self.person_task = def.name == "task" && !lists;
                         return Some(Op::RunCommand {
                             name: def.name.to_owned(),
                             arguments: args.to_owned(),
+                            attachments: self.take_refs(&trimmed),
                         });
                     }
                     _ => {}
@@ -1759,26 +2188,46 @@ impl AppState {
             if let Some(cmd) = trimmed.strip_prefix('/') {
                 let (name, args) = cmd.split_once(char::is_whitespace).unwrap_or((cmd, ""));
                 if !name.is_empty() {
+                    if self.rewind_holds() {
+                        return None;
+                    }
                     self.clear_input();
                     self.push(Block::User(trimmed.clone()));
                     return Some(Op::RunCommand {
                         name: name.to_owned(),
                         arguments: args.trim().to_owned(),
+                        attachments: self.take_refs(&trimmed),
                     });
                 }
             }
         }
+        self.send(trimmed)
+    }
+
+    /// Send `trimmed`, with what is attached, as a message of its own.
+    pub(crate) fn send(&mut self, trimmed: String) -> Option<Op> {
+        if self.rewind_holds() {
+            return None;
+        }
         self.clear_input();
+        let attachments = self.take_refs(&trimmed);
         // Shown now only when nothing runs or waits ahead; otherwise at its `TurnStarted`.
         let shown = !self.busy && self.queued.is_empty();
+        if shown {
+            self.note_fetching(&trimmed, &attachments);
+        }
+        self.person_task = shown && self.at_subagent(&trimmed).is_some_and(|(_, _, file)| !file);
         self.queued.push_back((trimmed.clone(), shown));
         if shown {
             self.push(Block::User(trimmed.clone()));
         }
-        Some(Op::UserInput { text: trimmed })
+        Some(Op::UserInput {
+            text: trimmed,
+            attachments,
+        })
     }
 
-    fn clear_input(&mut self) {
+    pub(crate) fn clear_input(&mut self) {
         self.input = new_input();
         self.scroll = 0;
     }
@@ -1900,7 +2349,7 @@ impl AppState {
         });
     }
 
-    fn push(&mut self, block: Block) {
+    pub(crate) fn push(&mut self, block: Block) {
         self.entries.push(Entry { block, cache: None });
     }
 
@@ -1927,10 +2376,15 @@ impl AppState {
     }
 }
 
+/// The subagents' record of a `task` call's metadata (SUBAGENTS §4.4); empty for any other.
+fn children_of(metadata: &serde_json::Value) -> Vec<serde_json::Value> {
+    (metadata.get("children").and_then(|c| c.as_array()))
+        .map(|c| c.iter().filter(|c| c.is_object()).cloned().collect())
+        .unwrap_or_default()
+}
+
 /// The composer's placeholder while idle (§4.2, §4.4); `?` opens the keys (TD4).
-pub(crate) const COMPOSER_HINT: &str = "Ask · / commands · @ files · ? keys";
-/// While a turn runs, Enter queues (§4.3).
-pub(crate) const COMPOSER_BUSY_HINT: &str = "enter queues a message";
+pub(crate) const COMPOSER_HINT: &str = "Ask · / commands · @ files or subagents · ? keys";
 
 /// What the empty screen says about the project (§4.2); every field is an engine fact, never
 /// the model's.

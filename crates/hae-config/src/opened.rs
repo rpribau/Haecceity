@@ -89,7 +89,7 @@ pub fn open_judged(
 }
 
 /// The label of the [`Judge`]'s row for a settings file that holds a key written in it (T90-003).
-pub const SECRET_FILE: &str = "a config file that holds a key written in it";
+pub const SECRET_FILE: &str = "a settings file that holds a key written in it";
 
 /// [`open_judged`] for the loader's own read of a config layer: a layer file is a row of the
 /// [`SECRET_FILE`] kind because of what the loader read in it, so that row alone does not refuse

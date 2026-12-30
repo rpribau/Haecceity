@@ -85,7 +85,7 @@ async fn run_host(c: &Inner, host: &str, stop: &Stop) {
 /// A page arrived: recorded in the index and its links queued when it is new or changed; the recrawl interval
 /// doubles when it did not change (`304` from the cache gives the same bytes) and halves when it did. A PDF is read
 /// in the child process (one at a time, 10 s, process-wide).
-async fn fetched(c: &Inner, host: &str, due: &Due, resp: hae_net::Response, stop: &Stop) {
+async fn fetched(c: &Inner, host: &str, due: &Due<'_>, resp: hae_net::Response, stop: &Stop) {
     let hash = content_hash(&resp.body);
     let changed = due.content_hash != Some(hash);
     let interval = match due.content_hash {
@@ -152,7 +152,7 @@ async fn fetched(c: &Inner, host: &str, due: &Due, resp: hae_net::Response, stop
 }
 
 /// Returns whether the host may be asked for its next URL.
-fn failed(c: &Inner, host: &str, due: &Due, e: NetError, stop: &Stop) -> bool {
+fn failed(c: &Inner, host: &str, due: &Due<'_>, e: NetError, stop: &Stop) -> bool {
     let now = c.now();
     let r = match &e {
         NetError::RateLimited { .. }

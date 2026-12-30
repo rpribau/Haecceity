@@ -125,7 +125,11 @@ async fn turn(
     reply: PermissionReply,
     asked: &mut Vec<PermissionRequest>,
 ) -> Vec<AgentEvent> {
-    h.send(Op::UserInput { text: "go".into() }).await;
+    h.send(Op::UserInput {
+        text: "go".into(),
+        attachments: Vec::new(),
+    })
+    .await;
     tokio::time::timeout(
         Duration::from_secs(20),
         h.collect(&mut |e| match e {
@@ -280,7 +284,11 @@ async fn skill_text_changed_while_the_dialog_is_open_is_loaded() {
     )
     .await;
     approve_skill(&mut h).await;
-    h.send(Op::UserInput { text: "go".into() }).await;
+    h.send(Op::UserInput {
+        text: "go".into(),
+        attachments: Vec::new(),
+    })
+    .await;
     let events = tokio::time::timeout(
         Duration::from_secs(20),
         h.collect(&mut |e| match e {
@@ -348,6 +356,7 @@ async fn a_changed_skill_is_refused_by_the_tool_and_by_slash() {
     h.send(Op::RunCommand {
         name: "quotes".into(),
         arguments: String::new(),
+        attachments: Vec::new(),
     })
     .await;
     let before = h.provider.requests().len();
@@ -461,9 +470,7 @@ fn session(id: &str, project: &Path, at: u64, texts: &[&str]) -> Session {
         project: Some(project.into()),
         messages: (texts.iter().enumerate())
             .map(|(i, t)| match i % 2 {
-                0 => Message::User {
-                    content: (*t).into(),
-                },
+                0 => Message::user(*t),
                 _ => Message::Assistant {
                     content: Some((*t).into()),
                     reasoning: None,
@@ -796,7 +803,11 @@ async fn a_script_changed_while_the_dialog_is_open_refuses_the_load() {
     )
     .await;
     approve_skill(&mut h).await;
-    h.send(Op::UserInput { text: "go".into() }).await;
+    h.send(Op::UserInput {
+        text: "go".into(),
+        attachments: Vec::new(),
+    })
+    .await;
     let events = tokio::time::timeout(
         Duration::from_secs(20),
         h.collect(&mut |e| match e {

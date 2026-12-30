@@ -20,6 +20,16 @@ use crate::theme;
 use crate::{AppState, CommandInfo, ModelChoice, install_panic_hook};
 use hae_protocol::commands::{Busy, Class, CommandDef, Run};
 
+/// AT6: attach, steer, pictures, snippets.
+mod attach;
+/// CB2: `/copy`.
+mod copy;
+mod mcp_prompt;
+/// TT2: `tui.screen_reader`.
+mod reader;
+/// RW7: going back in the chat.
+mod rewind;
+
 fn state() -> AppState {
     AppState::new(TuiConfig::default())
 }
@@ -99,6 +109,7 @@ fn request(
         patterns: vec!["src/main.rs".into()],
         always: vec!["*".into()],
         metadata,
+        child: None,
     }
 }
 
@@ -239,6 +250,7 @@ fn subagent_status_line() {
         parent_call_id: "t1".into(),
         session_id: "ses_child".into(),
         agent: "review".into(),
+        start: None,
         event: Box::new(event),
     };
     let task = |id: &str| AgentEvent::ToolCallStarted {
@@ -262,14 +274,24 @@ fn subagent_status_line() {
         s.apply(&wrapped(event));
     }
     let screen = text(&mut s);
-    // TD2 (§7): the agent's name in the label column, its last step under the row
+    // TD2 (§7): the agent's name in the label column, its last step under the row, the call in
+    // the work rows' words (SA7a W1)
     assert!(screen.contains("  … review "), "{screen}");
-    assert!(screen.contains(r#"step 4 · grep "fn parse""#), "{screen}");
+    assert!(screen.contains(r#"step 4 · search "fn parse""#), "{screen}");
     // the child's tool calls get no rows of their own
-    assert!(!screen.contains("search "), "{screen}");
+    assert!(!screen.contains("  search "), "{screen}");
+    // the step line stays until the `task` call itself ends
     s.apply(&wrapped(AgentEvent::TurnFinished {
         reason: TurnEnd::Completed,
     }));
+    assert!(text(&mut s).contains("step 4"));
+    s.apply(&AgentEvent::ToolCallFinished {
+        call_id: "t1".into(),
+        title: "review: Review the diff".into(),
+        output: "done".into(),
+        is_error: false,
+        metadata: json!(null),
+    });
     assert!(!text(&mut s).contains("step 4"));
 
     // interrupted: no wrapped `TurnFinished`, the task row's own result clears it
@@ -278,6 +300,7 @@ fn subagent_status_line() {
         parent_call_id: "t2".into(),
         session_id: "ses_child2".into(),
         agent: "review".into(),
+        start: None,
         event: Box::new(AgentEvent::StepStarted { step: 1 }),
     });
     assert!(text(&mut s).contains("step 1"));
@@ -288,7 +311,10 @@ fn subagent_status_line() {
         is_error: true,
         metadata: json!(null),
     });
-    assert!(!text(&mut s).contains("step 1"));
+    let screen = text(&mut s);
+    assert!(!screen.contains("step 1"), "{screen}");
+    // SA7a W6: Esc stopped it
+    assert!(screen.contains("stopped by you"), "{screen}");
 }
 
 #[test]
@@ -387,6 +413,7 @@ fn snapshots() {
             completion_tokens: 345,
             reasoning_tokens: 100,
             total_tokens: 12_345,
+            cached_tokens: 0,
         },
         context_window: 262_144,
     });
@@ -431,7 +458,8 @@ fn input() {
     assert_eq!(
         s.handle_key(enter),
         Some(Op::UserInput {
-            text: "line one\ntwo\nthree".into()
+            text: "line one\ntwo\nthree".into(),
+            attachments: Vec::new()
         })
     );
     assert!(s.input.is_empty());
@@ -553,7 +581,8 @@ fn input() {
         s.handle_key(enter),
         Some(Op::RunCommand {
             name: "test".into(),
-            arguments: "src/lib.rs  --fast".into()
+            arguments: "src/lib.rs  --fast".into(),
+            attachments: Vec::new()
         })
     );
     typed(&mut s, "/compact");
@@ -799,7 +828,10 @@ fn empty_screen_names_the_project_and_sits_on_the_composer() {
         r[23].trim_end(),
         "  manual · nemotron-3-ultra-550b-a55b · high                               hae"
     );
-    assert_eq!(r[22].trim_end(), "▌ Ask · / commands · @ files · ? keys");
+    assert_eq!(
+        r[22].trim_end(),
+        "▌ Ask · / commands · @ files or subagents · ? keys"
+    );
     assert_eq!(r[21].trim_end(), "", "the gap row");
     // prose at the measure: 76 columns inside the margins at 80
     assert_eq!(r[20].trim_end(), "  them.");
@@ -871,7 +903,8 @@ fn empty_screen_goes_once_the_conversation_has_content() {
     assert_eq!(
         s.handle_key(key(KeyCode::Enter)),
         Some(Op::UserInput {
-            text: "hello".into()
+            text: "hello".into(),
+            attachments: Vec::new()
         })
     );
     let out = text(&mut s);
@@ -1013,14 +1046,14 @@ fn the_lit_cell_marks_the_composer_while_it_has_the_keys() {
     assert_eq!(s.title(), "hae");
     s.set_project(tamarind());
     assert_eq!(s.title(), "tamarind · hae");
-    // while a turn runs: what Enter does, and Esc on the right
+    // while a turn runs: what Enter, the steer key and Esc do
     let mut s = state();
     session(&mut s);
     s.apply(&AgentEvent::TurnStarted);
     let r = rows(&screen(&mut s, 80, 24));
     assert_eq!(
         r[22].trim_end(),
-        "▌ enter queues a message                                             esc stops"
+        "▌ enter queues · ctrl+s steers · esc stops"
     );
 }
 
@@ -1093,9 +1126,7 @@ fn a_resumed_session_shows_its_transcript_before_the_prompt() {
     let mut s = state();
     session(&mut s);
     s.restore(&[
-        Message::User {
-            content: "hello one".into(),
-        },
+        Message::user("hello one"),
         Message::Assistant {
             content: Some("first answer".into()),
             reasoning: None,
@@ -1132,7 +1163,8 @@ fn a_resumed_session_shows_its_transcript_before_the_prompt() {
     assert_eq!(
         s.handle_key(key(KeyCode::Enter)),
         Some(Op::UserInput {
-            text: "next".into()
+            text: "next".into(),
+            attachments: Vec::new()
         })
     );
 }
@@ -1144,9 +1176,7 @@ fn a_resumed_session_shows_diffs_titles_and_errors() {
     let mut s = state();
     session(&mut s);
     s.restore(&[
-        Message::User {
-            content: "go".into(),
-        },
+        Message::user("go"),
         Message::Assistant {
             content: None,
             reasoning: None,
@@ -1196,6 +1226,7 @@ fn trust_request(
         patterns: vec![pattern.into()],
         always: vec![pattern.into()],
         metadata,
+        child: None,
     }
 }
 
@@ -2112,6 +2143,7 @@ fn command(name: &str, description: &str, takes_args: bool, project: bool) -> Co
         description: description.into(),
         takes_args,
         project,
+        snippet: false,
     }
 }
 
@@ -2188,8 +2220,8 @@ fn slash_popup_lists_groups_in_order_and_selects_a_built_in_first() {
     assert_eq!(
         names,
         [
-            "agent", "compact", "exit", "learn", "model", "quit", "thinking", "explain", "aaa",
-            "log"
+            "agent", "attach", "compact", "copy", "exit", "learn", "model", "quit", "thinking",
+            "explain", "aaa", "log"
         ]
     );
     // TD4: the selected row holds the lit cell; a short window keeps it in view
@@ -2199,7 +2231,7 @@ fn slash_popup_lists_groups_in_order_and_selects_a_built_in_first() {
     assert!(screen.contains("summarise the session now"), "{screen}");
     // eight rows on screen: the project rows are below the selection
     assert!(!screen.contains("log"), "{screen}");
-    for _ in 0..9 {
+    for _ in 0..11 {
         s.handle_key(key(KeyCode::Down));
     }
     let screen = short(&mut s);
@@ -2231,6 +2263,7 @@ fn slash_popup_enter_runs_a_no_argument_built_in_at_once() {
     typed(&mut s, "/");
     text(&mut s);
     s.handle_key(key(KeyCode::Down));
+    s.handle_key(key(KeyCode::Down));
     assert_eq!(s.handle_key(key(KeyCode::Enter)), Some(Op::Compact));
     assert_eq!(editor(&s), "");
     // a prefix completes and runs: `/comp` Enter
@@ -2244,7 +2277,8 @@ fn slash_popup_enter_runs_a_no_argument_built_in_at_once() {
         s.handle_key(key(KeyCode::Enter)),
         Some(Op::RunCommand {
             name: "learn".into(),
-            arguments: String::new()
+            arguments: String::new(),
+            attachments: Vec::new()
         })
     );
 }
@@ -2263,7 +2297,8 @@ fn slash_popup_enter_on_a_command_with_arguments_completes() {
         s.handle_key(key(KeyCode::Enter)),
         Some(Op::RunCommand {
             name: "explain".into(),
-            arguments: "main.rs".into()
+            arguments: "main.rs".into(),
+            attachments: Vec::new()
         })
     );
 }
@@ -2280,7 +2315,8 @@ fn slash_popup_project_command_needs_a_second_enter() {
         s.handle_key(key(KeyCode::Enter)),
         Some(Op::RunCommand {
             name: "log".into(),
-            arguments: String::new()
+            arguments: String::new(),
+            attachments: Vec::new()
         })
     );
     // `/` Enter never runs the project command that sorts first by name
@@ -2300,7 +2336,8 @@ fn slash_popup_is_not_drawn_without_a_match() {
         s.handle_key(key(KeyCode::Enter)),
         Some(Op::RunCommand {
             name: "usr/bin/x".into(),
-            arguments: String::new()
+            arguments: String::new(),
+            attachments: Vec::new()
         })
     );
 }
@@ -2393,7 +2430,9 @@ fn slash_popup_shows_a_built_in_name_once_and_learn_only_when_given() {
     let names: Vec<String> = s.slash_rows().iter().map(|c| c.name.clone()).collect();
     assert_eq!(
         names,
-        ["agent", "compact", "exit", "model", "quit", "thinking"]
+        [
+            "agent", "attach", "compact", "copy", "exit", "model", "quit", "thinking"
+        ]
     );
     let screen = text(&mut s);
     assert!(!screen.contains("a user compact"), "{screen}");
@@ -3483,6 +3522,7 @@ fn plan_request(id: &str, plan: &str) -> PermissionRequest {
         patterns: vec!["*".into()],
         always: Vec::new(),
         metadata: json!({ "plan": plan }),
+        child: None,
     }
 }
 
@@ -3667,6 +3707,7 @@ fn question_request(id: &str, question: &str, options: &[&str]) -> PermissionReq
         patterns: vec!["*".into()],
         always: Vec::new(),
         metadata: json!({ "question": question, "options": options }),
+        child: None,
     }
 }
 
@@ -3852,6 +3893,7 @@ fn question_dialog_never_approves_a_pending_edit() {
                 patterns: vec!["a.rs".into()],
                 always: vec!["a.rs".into()],
                 metadata: json!({}),
+                child: None,
             },
         });
         focus(&mut s);
@@ -4170,6 +4212,7 @@ fn registry_commands_reach_the_engine_by_their_canonical_name() {
             Op::RunCommand {
                 name: "learn".into(),
                 arguments: "now".into(),
+                attachments: Vec::new(),
             },
         ),
         ("/Compact", Op::Compact),
@@ -4722,9 +4765,7 @@ fn trust_screen_opens_only_from_the_users_typed_command() {
 fn trust_notice_line_and_footer_segment() {
     let mut s = state();
     session(&mut s);
-    s.restore(&[Message::User {
-        content: "earlier question".into(),
-    }]);
+    s.restore(&[Message::user("earlier question")]);
     s.apply(&AgentEvent::TrustState {
         items: vec![
             hook_entry("fmt", "x", TrustStatus::Pending, "h"),
@@ -4837,7 +4878,8 @@ fn stop_queue_and_status_run_during_a_turn() {
     assert_eq!(
         s.handle_key(enter),
         Some(Op::UserInput {
-            text: "next one".into()
+            text: "next one".into(),
+            attachments: Vec::new()
         })
     );
     typed(&mut s, "/queue");
@@ -4954,9 +4996,8 @@ fn session_loaded_replaces_the_transcript() {
     s.apply(&AgentEvent::SessionLoaded {
         session_id: "ses_b".into(),
         title: Some("parser work".into()),
-        messages: vec![Message::User {
-            content: "earlier question".into(),
-        }],
+        messages: vec![Message::user("earlier question")],
+        went_back: None,
     });
     let screen = text(&mut s);
     assert!(!screen.contains("old answer"), "{screen}");
@@ -4966,6 +5007,7 @@ fn session_loaded_replaces_the_transcript() {
         session_id: "ses_c".into(),
         title: None,
         messages: Vec::new(),
+        went_back: None,
     });
     let screen = text(&mut s);
     assert!(!screen.contains("earlier question"), "{screen}");
@@ -5038,6 +5080,17 @@ fn skills_command_joins_the_screen_and_the_engine() {
         Some(Op::Command {
             name: "skills".into(),
             args: "info quotes".into()
+        })
+    );
+    assert!(s.trust_screen.is_none());
+    // SK5: `/skills reload` is the engine's alone; the trust screen stays closed.
+    typed(&mut s, "/skills reload");
+    let op = s.handle_key(key(KeyCode::Enter));
+    assert_eq!(
+        op,
+        Some(Op::Command {
+            name: "skills".into(),
+            args: "reload".into()
         })
     );
     assert!(s.trust_screen.is_none());
@@ -5174,6 +5227,7 @@ fn popup_row_from_the_wire_command() {
             description: "find".into(),
             takes_args: true,
             project: true,
+            snippet: false,
         }
     );
 }
@@ -5456,6 +5510,7 @@ fn readme_frames(name: &str, build: impl Fn() -> AppState) {
             depth: Depth::True,
             ascii: false,
             motion: Motion::Full,
+            reader: false,
         };
         // a fresh state per theme, and no line drawn before: lines are cached with their styles
         let mut s = build();

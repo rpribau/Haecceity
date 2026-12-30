@@ -7,7 +7,6 @@
 #![cfg(unix)]
 
 use hae_config::child::{self, Iso, Mode, Place, Policy};
-use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
 use std::time::{Duration, Instant};
 
@@ -15,8 +14,7 @@ const CASE: &str = "HAE_BROWSER_TEST_CASE";
 const URL: &str = "http://127.0.0.1:9/authorize";
 
 fn executable(path: &Path, text: &str) {
-    std::fs::write(path, text).unwrap();
-    std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755)).unwrap();
+    hae_testkit::write_program(path, text).unwrap();
 }
 
 /// In the child: the launcher's arguments for one `open_browser` under a `Full` isolation whose

@@ -11,33 +11,38 @@ use futures::future::{BoxFuture, join_all};
 use hae_config::{Config, DEFAULT_MODEL, HookConfig, HookEvent, McpServerConfig, SkillInfo};
 use hae_mcp::McpManager;
 use hae_protocol::{
-    AgentEvent, Evidence, FinishReason, Gap, McpStatus, Message, Op, PermissionAction,
-    PermissionMode, PermissionRule, ReminderKind, Ruleset, Todo, ToolCall, TurnEnd, Usage, Verdict,
-    keys,
+    AgentEvent, AttachRef, Attached, ChildRef, ChildStart, Evidence, FinishReason, Gap, LeftWhy,
+    McpStatus, Message, Op, PermissionAction, PermissionMode, PermissionRule, ReminderKind,
+    Ruleset, Todo, ToolCall, TurnEnd, Usage, Verdict, keys,
 };
 use hae_provider::{
     ChatRequest, ModelProfile, Provider, ProviderError, ReasoningRequest, ToolChoice,
 };
 use hae_tools::{
-    OutputLimits, PermissionAsk, PermissionGate, ToolContext, ToolError, ToolOutput, ToolRegistry,
-    TruncateDirection, truncate_output,
+    OutputLimits, PermissionAsk, PermissionGate, Replaced, ToolContext, ToolError, ToolOutput,
+    ToolRegistry, TruncateDirection, truncate_output,
 };
-use tokio::sync::{Semaphore, mpsc};
+use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
 
 use crate::agent::{PLAN_AGENT, builtin_rules, is_primary};
-use crate::command::{expand_user_input, outside_refs};
-use crate::commands::{CommandCtx, Live};
+use crate::checkpoints::Checkpoints;
+use crate::command::outside_refs;
+use crate::commands::{CommandCtx, Live, NEEDS_A_PROJECT, with_no_folder};
 use crate::compaction::{
-    COMPACTION_PROMPT, CONTINUE_PROMPT, SUMMARY_PROMPT, trace_digest, transcript,
+    COMPACTION_PROMPT, CONTINUE_PROMPT, QUOTED_RULE, SUMMARY_PROMPT, trace_digest, transcript,
 };
+use crate::gate::ChildGate;
 use crate::hooks::{HookOutcome, HookRun, Hooks};
 use crate::learn::learn_prompt;
 use crate::ledger::LEDGER_VERSION;
 use crate::lsp::Lsp;
-use crate::permission::{ModeCell, denied_everywhere, rule, wildcard_match};
+use crate::mcp_prompt::Outcome;
+use crate::permission::{ModeCell, denied_at_star, denied_everywhere, rule, wildcard_match};
+use crate::queue::Queue;
 use crate::retry::random_u64;
 use crate::skill::SkillTool;
+use crate::steer::{Steer, Steers};
 use crate::task::{
     AskUserTool, DEFAULT_SUBAGENT_STEPS, ExitPlanTool, Planning, TaskTool, delegatable,
 };
@@ -50,10 +55,12 @@ use crate::verdict;
 use crate::{
     AgentProfile, CoreError, EngineDeps, EnvInfo, Ledger, MAX_STEPS_PROMPT, PermissionManager,
     Session, SessionStore, TurnRecord, backoff_delay, build_system_prompt, default_ruleset,
-    evaluate, is_overflow, load_instructions, prune, resolve_agents,
+    evaluate, is_overflow, load_instructions, new_chat_agent, prune, resolve_agents,
 };
 use hae_config::{CommandConfig, InstalledSkill};
 use hae_protocol::{TrustDecision, TrustKind};
+
+mod going_back;
 
 /// Window assumed for ids missing from `KNOWN_MODELS` without an override (providers.md §4.5).
 const DEFAULT_CONTEXT_WINDOW: u64 = 128_000;
@@ -109,6 +116,10 @@ pub(crate) const PLAN_OFF_REMINDER: &str = "<system-reminder>\nPlan mode is off.
 /// `/learn` in plan mode: its agent could never write `learned.md` under the hard deny.
 const LEARN_IN_PLAN: &str = "/learn: leave plan mode first (shift+tab)";
 
+/// SIDEBAR.md §8.2: a mode given at the start, or by the config, that a chat with no folder has not.
+const IN_MANUAL: &str =
+    "This chat has no folder, so it is in Manual: Accept edits and Auto need a project.";
+
 /// `turn_end` hook continuations per turn; later exit-2s end the turn anyway.
 const MAX_HOOK_CONTINUATIONS: u32 = 3;
 
@@ -138,7 +149,10 @@ pub(crate) async fn run(
     engine.announce().await;
     for warning in std::mem::take(&mut engine.startup_warnings) {
         tracing::warn!("{warning}");
-        engine.error(format!("config: {warning}")).await;
+        match warning == IN_MANUAL {
+            true => engine.error(warning).await,
+            false => engine.error(format!("config: {warning}")).await,
+        }
     }
     // KC4: the start build runs in the background; the map was decided before it (F4).
     if let Some(kc) = &engine.kc {
@@ -158,6 +172,15 @@ pub(crate) async fn run(
         // T107-012: said as the config's warnings are; nothing failed.
         engine.error(format!("config: {note}")).await;
     }
+    engine.move_pictures().await;
+    engine.opened_after_going_back().await;
+    // The copies of chats that are gone or were left for 30 days (REWIND.md §5.3). A subagent's
+    // engine has no start.
+    let (checkpoints, store) = (engine.checkpoints.clone(), engine.store.clone());
+    let open = engine.session.id.clone();
+    tokio::task::spawn_blocking(move || {
+        checkpoints.sweep(&store, &open, std::time::SystemTime::now());
+    });
     engine.save().await;
     engine.forward_mcp_status();
     engine.register_plugins();
@@ -169,25 +192,46 @@ pub(crate) async fn run(
     // Token of the op being run: `Interrupt` cancels this one, not the ops queued behind it.
     let running = Arc::new(Mutex::new(CancellationToken::new()));
     let (work_tx, mut work) = mpsc::unbounded_channel();
+    let queue = engine.queue.clone();
     tokio::spawn(route(
         ops,
         work_tx,
+        queue.clone(),
         Arc::downgrade(&engine.turn),
         engine.modes(),
         closing.clone(),
         running.clone(),
         engine.commands.clone(),
         engine.trust_route(),
+        engine.steers.clone(),
     ));
     let startup = closing.child_token();
     *lock(&running) = startup.clone();
     engine.session_start(&startup).await;
-    while let Some(op) = work.recv().await {
-        let cancel = closing.child_token();
-        *lock(&running) = cancel.clone();
-        if !engine.handle(op, &cancel).await {
-            break;
+    'ops: while let Some((nth, mut op)) = work.recv().await {
+        // §4.1: a prompt the person withdrew never starts; an edited one has its new text.
+        if !queue.begin(nth, &mut op) {
+            continue;
         }
+        loop {
+            let cancel = closing.child_token();
+            *lock(&running) = cancel.clone();
+            let go_on = engine.handle(op, &cancel).await;
+            engine.turn_over();
+            if !go_on {
+                break 'ops;
+            }
+            // A steer the turn did not take is the next turn, before what is queued (`[A11]`).
+            let Some(Steer { text, attachments }) = engine.steers.after_turn() else {
+                break;
+            };
+            op = Op::UserInput { text, attachments };
+        }
+    }
+    // T130-001: `hae run` waits 5 s for this end and then drops the runtime; no forge call of a
+    // sync may still be waiting on a timer then, however long the rest of the end takes.
+    if let Some(team) = &engine.team {
+        team.stop_syncs();
     }
     engine.save().await;
     engine.provider.chat_ended(&engine.session.id);
@@ -197,7 +241,9 @@ pub(crate) async fn run(
     }
     // The session ends with the engine (quit, the chat closed; audit F6), once the knowledge
     // core has stored its last turn.
-    if let Some(team) = &engine.team {
+    if let Some(team) = &engine.team
+        && !engine.taken_back_elsewhere()
+    {
         if let Some(kc) = &engine.kc {
             kc.settled().await;
         }
@@ -222,6 +268,8 @@ struct Modes {
     mode: ModeCell,
     /// `EngineDeps::yolo`: `SetMode { mode: Yolo }` is refused without it.
     yolo: bool,
+    /// `LoadedConfig::no_project`: only Manual and Plan (SIDEBAR.md R7).
+    no_project: bool,
     events: mpsc::Sender<AgentEvent>,
     /// Its files changed are forgotten when the mode leaves plan.
     planning: Arc<Planning>,
@@ -232,7 +280,10 @@ impl Modes {
     /// yolo without the flag, or an `approve` id that names no pending `exit_plan` request.
     async fn set(&self, mode: PermissionMode, approve: Option<String>) {
         let before = *lock(&self.mode);
-        let refused = if mode == PermissionMode::Yolo && !self.yolo {
+        // Before the plan is approved: a refused mode leaves its question open.
+        let refused = if self.no_project && !with_no_folder(mode) {
+            Some(NEEDS_A_PROJECT.to_owned())
+        } else if mode == PermissionMode::Yolo && !self.yolo {
             Some("permission mode yolo is only reachable with hae --yolo".to_owned())
         } else if let Some(id) = approve {
             let managers = lock(&self.managers).clone();
@@ -267,17 +318,52 @@ impl Modes {
 #[allow(clippy::too_many_arguments)]
 async fn route(
     mut ops: mpsc::Receiver<Op>,
-    work: mpsc::UnboundedSender<Op>,
+    // An `Op::UserInput` a front end sent comes with its number in `queue`; nothing else has one.
+    work: mpsc::UnboundedSender<(Option<u64>, Op)>,
+    queue: Arc<Queue>,
     turn: Weak<()>,
     modes: Modes,
     closing: CancellationToken,
     running: Arc<Mutex<CancellationToken>>,
     commands: Option<Arc<Mutex<CommandCtx>>>,
     trust: TrustRoute,
+    steers: Arc<Steers>,
 ) {
+    // A person drives this engine, and no Haecceity session started it.
+    let person = |commands: &Option<Arc<Mutex<CommandCtx>>>| {
+        commands.as_ref().is_some_and(|c| lock(c).config_write)
+            && std::env::var_os(hae_protocol::UNDER_SESSION).is_none()
+    };
+    // What starts a turn is counted until the loop takes it: nobody goes back meanwhile.
+    let (sent, numbered) = (queue.clone(), work.clone());
+    let send = move |op: Op| {
+        sent.sent(&op);
+        work.send((None, op))
+    };
     while let Some(op) = ops.recv().await {
         match op {
             Op::Interrupt => lock(&running).cancel(),
+            // docs/design/REWIND.md §5.5: going back is refused, never queued.
+            Op::Command { name, args }
+                if commands.is_some() && crate::commands::rewind::goes_back(&name).is_some() =>
+            {
+                let person = commands.as_ref().is_some_and(|c| lock(c).config_write);
+                // A steer the turn did not take is the next turn, though this one is over.
+                let busy = (turn.strong_count() > 1 || steers.pending())
+                    .then_some(crate::commands::rewind::TURN_RUNS)
+                    .or_else(|| queue.busy());
+                let refused = crate::commands::refused(&name, &args, person).or_else(|| {
+                    let name = crate::commands::rewind::goes_back(&name)?;
+                    Some(going_back::refusal(name, busy?.to_owned()))
+                });
+                match refused {
+                    Some((reply, _)) => {
+                        let _ = modes.events.send(reply).await;
+                    }
+                    None if send(Op::Command { name, args }).is_err() => return,
+                    None => {}
+                }
+            }
             // Refused, or a withdrawal applied at once; an approval waits for the turn's end.
             Op::TrustDecide {
                 kind,
@@ -300,7 +386,7 @@ async fn route(
                     continue;
                 };
                 let running = turn.strong_count() > 1;
-                let (events, work) = (modes.events.clone(), work.clone());
+                let (events, send) = (modes.events.clone(), send.clone());
                 tokio::task::spawn_blocking(move || {
                     let (reply, then) = crate::commands::answer_beside(&ctx, &name, &args, running);
                     for op in then {
@@ -308,11 +394,28 @@ async fn route(
                             // The engine takes no op until the turn ends.
                             (Op::TeamSync {}, Some(team)) if running => team.sync_asked(),
                             (op, _) => {
-                                let _ = work.send(op);
+                                let _ = send(op);
                             }
                         }
                     }
                     let _ = events.blocking_send(reply);
+                });
+            }
+            // V0.3.2-PART-B.md §3.4: a side question awaits the provider beside the turn.
+            Op::Command { name, args }
+                if commands.is_some() && crate::commands::btw::COMMAND.def.answers_to(&name) =>
+            {
+                let Some(ctx) = commands.as_ref().map(|c| lock(c).clone()) else {
+                    continue;
+                };
+                let (events, closing) = (modes.events.clone(), closing.clone());
+                tokio::spawn(async move {
+                    tokio::select! {
+                        _ = closing.cancelled() => {}
+                        reply = crate::commands::btw::ask(ctx, args) => {
+                            let _ = events.send(reply).await;
+                        }
+                    }
                 });
             }
             Op::Command { name, args }
@@ -336,7 +439,7 @@ async fn route(
                             Op::Interrupt => lock(&running).cancel(),
                             Op::SetMode { mode, approve } => modes.set(mode, approve).await,
                             op => {
-                                let _ = work.send(op);
+                                let _ = send(op);
                             }
                         }
                     }
@@ -348,13 +451,48 @@ async fn route(
                     .any(|m| m.reply(&request_id, reply.clone()));
             }
             Op::SetMode { mode, approve } => modes.set(mode, approve).await,
+            // Steer (ATTACH-STEER-IMAGES.md §9.2, §9.6): a person's act, taken here on arrival. It
+            // cuts the running step of a turn; with no turn running it is a message.
+            Op::Steer { text, attachments } => {
+                if !person(&commands) {
+                    let message = crate::steer::REFUSED.to_owned();
+                    let _ = modes.events.send(AgentEvent::Error { message }).await;
+                } else if let Err(Steer { text, attachments }) =
+                    steers.put(Steer { text, attachments })
+                {
+                    let _ = send(Op::UserInput { text, attachments });
+                }
+            }
+            // Changing a waiting prompt (V0.3.2-PART-B.md §4.1): a person's act, taken on arrival.
+            Op::ChangeQueued { nth, text } => {
+                let refused = if !person(&commands) {
+                    Some(crate::queue::REFUSED)
+                } else if text.as_ref().is_some_and(|t| t.trim().is_empty()) {
+                    Some(crate::queue::EMPTY)
+                } else {
+                    None
+                };
+                if let Some(message) = refused {
+                    let message = message.to_owned();
+                    let _ = modes.events.send(AgentEvent::Error { message }).await;
+                } else if let Ok(place) = modes.events.reserve().await {
+                    queue.change(nth, text, |answer| {
+                        place.send(answer);
+                    });
+                }
+            }
+            op @ Op::UserInput { .. } => {
+                if numbered.send((Some(queue.add()), op)).is_err() {
+                    return;
+                }
+            }
             Op::Shutdown => {
                 closing.cancel();
-                let _ = work.send(Op::Shutdown);
+                let _ = send(Op::Shutdown);
                 return;
             }
             op => {
-                if work.send(op).is_err() {
+                if send(op).is_err() {
                     return;
                 }
             }
@@ -416,8 +554,8 @@ impl TrustRoute {
 }
 
 enum StepError {
-    /// Carries what was streamed before the interrupt.
-    Interrupted(StepOutput),
+    /// Carries what was streamed before the interrupt (boxed: clippy's large-`Err` limit).
+    Interrupted(Box<StepOutput>),
     /// Context overflow before any output.
     Overflow(String),
     /// 404/410 for this model before any output.
@@ -463,6 +601,21 @@ struct CallGate {
     team: Option<(PathBuf, PathBuf)>,
     /// The call's model reads images (T76-001).
     images: bool,
+    /// `LoadedConfig::no_project`.
+    no_project: bool,
+    kept: Kept,
+}
+
+/// What one call's gate does for going back (REWIND.md D6).
+#[derive(Default)]
+struct Kept {
+    checkpoints: Option<Arc<Checkpoints>>,
+    /// The subagent whose call it is.
+    child: Option<String>,
+    /// The bound files whose approval this call's ask dropped: no longer bound when written.
+    bound: Mutex<Vec<String>>,
+    /// The record of the write under way.
+    line: Mutex<Option<crate::checkpoints::Line>>,
 }
 
 impl CallGate {
@@ -605,6 +758,11 @@ fn credentials(request: &PermissionAsk, root: &Path, data: Option<&Path>) -> Res
         && hae_config::data_dir().as_deref() != Some(data)
     {
         places.extend(crate::permission::credentials_in(data));
+    }
+    // A browser's folder is closed to a command by the kernel alone: `rg` over `~/.config` goes on
+    // without it, and `HAE_ISOLATION=off` is the person's way to a command that needs it.
+    if request.permission == keys::BASH {
+        places.retain(|place| place.label != crate::permission::BROWSER);
     }
     let lower = |s: &str| s.to_ascii_lowercase();
     // Every spelling of each pattern: as written and with its existing prefix resolved.
@@ -755,7 +913,7 @@ fn credentials(request: &PermissionAsk, root: &Path, data: Option<&Path>) -> Res
 
 /// T90-006: the credential place one of whose files is the file `dev`/`ino`. The places that hold
 /// keys and tokens are walked (a few files each); the sessions, chats and knowledge folders and the
-/// team clones are not (thousands of files, chat text rather than keys). shortcut: a walk per ask
+/// team clones are not (thousands of files, chat text rather than keys), nor the browsers' folders. shortcut: a walk per ask
 /// of a file with several names (rare outside a pnpm store); cache by folder mtime if that shows.
 fn linked_credential(
     places: &[crate::permission::Credential],
@@ -792,6 +950,7 @@ fn linked_credential(
     let hit = |m: &std::fs::Metadata| m.dev() == dev && m.ino() == ino;
     places.iter().find(|place| {
         if place.name == crate::permission::PIECES
+            || place.label == crate::permission::BROWSER
             || big.iter().any(|b| place.name.ends_with(&format!("/{b}")))
         {
             return false;
@@ -1464,7 +1623,7 @@ fn raw_git(script: &str, root: &Path, depth: usize) -> Vec<PathBuf> {
 /// What the person's or the repository's git config sets `key` to; `None` when it is not set.
 pub(crate) fn git_setting(dir: &Path, key: &str) -> Option<String> {
     use hae_config::child::Class;
-    let out = hae_config::child::std_command_as("git", Class::EngineGit)
+    let out = hae_config::child::std_command_as("git", Class::TeamGit)
         .args(["config", "--get", key])
         .current_dir(dir)
         .stdin(std::process::Stdio::null())
@@ -1722,8 +1881,61 @@ impl PermissionGate for CallGate {
         }
     }
 
+    fn would_ask(&self, request: &PermissionAsk) -> Result<bool, ToolError> {
+        self.manager.would_ask(request)
+    }
+
     fn ask_quote(&self, read: PermissionAsk) -> BoxFuture<'_, Result<(), ToolError>> {
         self.ask(read)
+    }
+
+    fn before_write<'a>(&'a self, file: Replaced<'a>) -> BoxFuture<'a, ()> {
+        Box::pin(async move {
+            let Some(checkpoints) = self.kept.checkpoints.clone() else {
+                return;
+            };
+            let real = file.real.to_string_lossy().into_owned();
+            let bound =
+                lock(&self.kept.bound).contains(&real) || !self.trust.bound_items(&real).is_empty();
+            let refused = (self.manager.never_kept(file.real))
+                .or(bound.then_some(LeftWhy::Bound))
+                .or(file.linked.then_some(LeftWhy::Linked));
+            let content = match (refused, file.existed, file.bytes) {
+                (Some(why), ..) => Err(why),
+                (None, false, _) => Ok(None),
+                (None, true, None) => Err(LeftWhy::Error),
+                (None, true, Some(b)) if b.len() > crate::checkpoints::MAX_FILE => {
+                    Err(LeftWhy::Large)
+                }
+                (None, true, Some(b)) => Ok(Some(b.to_vec())),
+            };
+            let found = crate::checkpoints::Found {
+                path: match trace::relative(file.real, &self.root) {
+                    path if path == trace::OUTSIDE => real,
+                    path => path,
+                },
+                mode: file.mode,
+                content,
+                child: self.kept.child.clone(),
+            };
+            let kept = tokio::task::spawn_blocking(move || checkpoints.keep(found)).await;
+            let (line, said) = kept.unwrap_or_default();
+            *lock(&self.kept.line) = line;
+            if let Some(message) = said {
+                let _ = self.events.send(AgentEvent::Error { message }).await;
+            }
+        })
+    }
+
+    fn after_write<'a>(&'a self, _real: &'a Path, bytes: &'a [u8]) -> BoxFuture<'a, ()> {
+        Box::pin(async move {
+            let line = lock(&self.kept.line).take();
+            if let (Some(checkpoints), Some(line)) = (self.kept.checkpoints.clone(), line) {
+                let bytes = bytes.to_vec();
+                let wrote = move || checkpoints.wrote(line, &bytes);
+                let _ = tokio::task::spawn_blocking(wrote).await;
+            }
+        })
     }
 
     fn ask(&self, mut request: PermissionAsk) -> BoxFuture<'_, Result<(), ToolError>> {
@@ -1756,14 +1968,17 @@ impl PermissionGate for CallGate {
             {
                 let cwd = &crate::permission::runs_in(&request.metadata, cwd);
                 let named = match request.permission.as_str() {
-                    keys::EDIT => {
-                        crate::memory::touches(dir, &real_paths(&request.patterns, &self.root), cwd)
-                    }
+                    keys::EDIT => crate::memory::touches(
+                        dir,
+                        &real_paths(&request.patterns, &self.root),
+                        cwd,
+                        false,
+                    ),
                     keys::BASH if crate::permission::plan_read_only(&request.patterns).is_err() => {
                         // The whole command too: heredoc and interpreter input are not patterns.
                         let mut words = request.patterns.clone();
                         words.extend(request.metadata["command"].as_str().map(str::to_owned));
-                        crate::memory::touches(dir, &words, cwd)
+                        crate::memory::touches(dir, &words, cwd, true)
                     }
                     _ => Vec::new(),
                 };
@@ -1803,14 +2018,45 @@ impl PermissionGate for CallGate {
                             .ask_for(Some(self.call_id.clone()), ask)
                             .await?;
                     }
+                    lock(&self.kept.bound).push(path.clone());
                     dropped.extend(items.into_iter().map(|item| (item, path.clone())));
                 }
+            }
+            let written = real_paths(&request.patterns, &self.root);
+            // T146-003: every edit of a chat with no folder is shown, and every edit of a key
+            // place in any chat. Such a chat's MCP tools may write too, so each call is shown.
+            if request.permission == keys::EDIT {
+                // T148-001: as spelled too, so a hidden name that is a link is still one.
+                let files: Vec<PathBuf> = (written.iter().chain(&request.patterns))
+                    .map(|p| self.root.join(p))
+                    .collect();
+                let hidden = hae_config::places::reaches_hidden(&files, &self.root);
+                if hidden || hae_config::places::reaches_guarded(&files, &self.root) {
+                    request.metadata["once"] = "keys".into();
+                    request.metadata[crate::permission::EVERY_TIME] = true.into();
+                } else if self.no_project {
+                    request.metadata[crate::permission::EVERY_TIME] = true.into();
+                }
+            } else if self.no_project && request.metadata["mcp"].is_object() {
+                request.metadata["once"] = "mcp".into();
+                request.metadata[crate::permission::EVERY_TIME] = true.into();
             }
             // An edit that rules allow (accept-edits inside the project) is not asked about: the
             // later `bash` ask names the file (T54-016).
             let unasked = request.permission == keys::EDIT
                 && self.manager.rules_allow(&request).unwrap_or(false);
-            let written = real_paths(&request.patterns, &self.root);
+            if self.no_project && request.permission == keys::EDIT {
+                // SIDEBAR.md R25: what is in it would speak as a project's.
+                if (written.iter()).any(|p| hae_config::places::is_under(Path::new(p), &self.root))
+                {
+                    return Err(ToolError::Failed(
+                        "refused: Haecceity keeps this folder empty for chats with no folder"
+                            .into(),
+                    ));
+                }
+                // [S106]: going back keeps no copy of a file outside a project.
+                request.metadata["kept"] = false.into();
+            }
             // T54-022: an ask always says why it is asked.
             if request.permission == keys::EDIT
                 && request
@@ -1822,6 +2068,23 @@ impl PermissionGate for CallGate {
                 request.metadata["because"] = "this file shapes what runs later (Haecceity's config, \
                     a git config, hook, attributes or modules file): a later command or session runs what it holds"
                     .into();
+            }
+            if request.permission == keys::EDIT
+                && request.metadata["once"] == "keys"
+                && request.metadata["because"].is_null()
+            {
+                let files: Vec<PathBuf> = (written.iter().chain(&request.patterns))
+                    .map(|p| self.root.join(p))
+                    .collect();
+                if hae_config::places::reaches_start_file(&files) {
+                    request.metadata["because"] = "a shell runs this file when it starts or \
+                        ends: what is written here runs outside the isolation"
+                        .into();
+                } else if hae_config::places::reaches_hidden(&files, &self.root) {
+                    request.metadata["because"] = "this is in a hidden file or folder of your \
+                        home, where programs keep their settings and what they run"
+                        .into();
+                }
             }
             // T87-005: a store folder's forced ask, which showed the diff, was this write's one ask
             // when it named every path the edit writes; its "no" was final, its "yes" stands.
@@ -1850,6 +2113,25 @@ impl PermissionGate for CallGate {
 struct Display {
     is_error: bool,
     metadata: serde_json::Value,
+    /// What a steer did to the call.
+    cut: Cut,
+}
+
+/// The message a turn starts with.
+enum First {
+    Text(String),
+    /// Out of the history, where it goes back as it is (`/retry`).
+    Stored(Message),
+}
+
+#[derive(Clone, Copy, Default, PartialEq)]
+enum Cut {
+    #[default]
+    No,
+    /// It was running.
+    Running,
+    /// It had not started, so it did not run.
+    NotRun,
 }
 
 /// A diff larger than this is not stored in the session file (the live event still had it).
@@ -1864,9 +2146,14 @@ impl Display {
         {
             stored["diff"] = diff.into();
         }
+        // SUBAGENTS SA2 (§4.4): a `task` call's child records, cleaned and capped when written.
+        if metadata["children"].is_array() {
+            stored["children"] = metadata["children"].clone();
+        }
         Self {
             is_error,
             metadata: stored,
+            cut: Cut::No,
         }
     }
 }
@@ -1883,6 +2170,8 @@ struct CallFacts<'a> {
     tree: Option<trace::TreeDelta>,
     /// The tool returned a result.
     ran: bool,
+    /// A steer cut it while it ran.
+    cut: bool,
     declined: bool,
     is_error: bool,
     /// The call went to an MCP tool (registered from a server this step), T43-007.
@@ -1912,19 +2201,38 @@ struct Watch {
     /// RETR: the node keys this turn's attached block or search notes already showed (B notes
     /// each name once per turn).
     noted: HashSet<String>,
+    /// The `/task` whose call the harness makes at the first step.
+    person: Option<(String, String)>,
+    /// What the last steer cut of the step: the tools that were running, and how many calls had
+    /// not started.
+    cut: Vec<String>,
+    not_run: u32,
 }
 
 struct Engine {
     /// T74-001: cloned while a turn runs, so the op router can tell (its `Weak` counts).
     turn: Arc<()>,
+    /// The clone of `turn` the running op holds, and the router's queue: both are let go by
+    /// [`Engine::turn_over`], before a front end hears that the turn ended (T135-001).
+    held: Mutex<Option<Arc<()>>>,
+    queue: Arc<Queue>,
+    /// 0.3.2 Steer; a subagent has its caller's.
+    steers: Arc<Steers>,
     config: Config,
     project_root: PathBuf,
+    /// `LoadedConfig::no_project`.
+    no_project: bool,
     project_mcp: BTreeSet<String>,
     /// T54B: the servers of the person's `mcp.json` (`LoadedConfig::tool_mcp_servers`) and that
     /// file: started only once approved, as project servers, from the user trust store.
     tool_mcp: BTreeSet<String>,
     tool_mcp_file: Option<PathBuf>,
     project_commands: BTreeSet<String>,
+    /// `LoadedConfig::project_agent_models` (SUBAGENTS SA8, §7.3).
+    project_agent_models: BTreeSet<String>,
+    /// Owners (`agent <name>`, `command <name>`) whose project model §7.3 ignored and warned of,
+    /// once per session: shared with its children.
+    warned_models: Arc<Mutex<BTreeSet<String>>>,
     /// `LoadedConfig::{trusted_permission, trusted_agent_permission}`: the floor of the session
     /// rules (`apply_ruleset`, T25-003).
     trusted_permission: Ruleset,
@@ -1935,6 +2243,8 @@ struct Engine {
     tools: ToolRegistry,
     start_mcp: bool,
     store: SessionStore,
+    /// REWIND.md D6; a subagent has its caller's.
+    checkpoints: Arc<Checkpoints>,
     cwd: PathBuf,
     spill_dir: PathBuf,
     agents: BTreeMap<String, AgentProfile>,
@@ -1945,6 +2255,14 @@ struct Engine {
     /// waits for it before the session's work record is built (T99-001).
     team_turn: Option<tokio::task::JoinHandle<()>>,
     turn_model: Option<String>,
+    /// The command whose `model` is `turn_model` (SUBAGENTS `[B3]`).
+    turn_command: Option<String>,
+    /// The place of the message of the turn that starts, for its trace record.
+    turn_message: Option<u32>,
+    going: going_back::Going,
+    /// SUBAGENTS SA6 (§8.1): `(agent, brief)` of a `/task` or `@agent` turn about to start; its
+    /// first step is the harness's `task` call, and every request of the turn has thinking off.
+    person_task: Option<(String, String)>,
     /// The session's one trace note about a failed knowledge tier call was written.
     tier_told: Arc<AtomicBool>,
     /// Messages in the session as last saved or loaded: a save that adds none (opening a chat,
@@ -1992,12 +2310,26 @@ struct Engine {
     /// The `task` call that started this engine; set for a subagent, whose events are wrapped
     /// in `AgentEvent::Subagent` and whose session is not saved.
     parent_call: Option<String>,
+    /// SUBAGENTS SA7d: goes with a subagent's first event, then empty.
+    child_start: Mutex<Option<ChildStart>>,
     /// The caller's session, for a subagent (hooks get it as `parent_session_id`).
     parent_session: Option<String>,
-    /// One subagent at a time per top-level engine (rate limits).
-    subagents: Arc<Semaphore>,
+    /// SUBAGENTS SA2 (§4.4): a subagent's calls, for its `task` call's result and record.
+    child_log: Option<Arc<Mutex<crate::task::ChildLog>>>,
+    /// SUBAGENTS SA4 (§6.2): which children of a top-level engine run at the same time.
+    gate: Arc<ChildGate>,
+    /// A child on a provider that takes one child at a time holds [`ChildGate::single`] until it
+    /// ends (T82-004).
+    single: tokio::sync::OnceCell<tokio::sync::OwnedMutexGuard<()>>,
+    /// SUBAGENTS SA4 `[B12]`: a child that shares the gate; no MCP tool is ever in its registry.
+    shared: bool,
     /// Usage of subagents run by this turn's `task` calls, added to `total_usage` after them.
+    /// Children add to it as each response arrives (T66-001).
     child_usage: Arc<Mutex<Usage>>,
+    /// SUBAGENTS SA3: the children of the running turn, reset only in `turn`.
+    turn_children: Arc<crate::task::TurnChildren>,
+    /// SUBAGENTS SA3: a subagent's caps (§5.2); `None` at the top level.
+    stop: Option<Arc<crate::task::ChildStop>>,
     /// Discovered skills, offered through the `skill` tool (design §B2).
     skills: Arc<Vec<SkillInfo>>,
     /// Skills installed from a hub: offered only while the trust state approves them (TR4).
@@ -2027,13 +2359,18 @@ struct Engine {
     secrets: Vec<String>,
     /// KC4: the knowledge core (`None` when off or the store did not open); a subagent shares it.
     kc: Option<Arc<crate::knowledge::KnowledgeCore>>,
-    /// The raw text of the next turn's prompt (`Op::UserInput` before `@file` expansion, F12).
-    kc_prompt: Option<String>,
+    /// The raw text of the next turn's prompt (`Op::UserInput` before `@file` expansion, F12): what
+    /// the person typed, a command's line too.
+    typed: Option<String>,
     /// RETR A: the next turn starts from a person's message (`Op::UserInput`), so the map is
     /// consulted for it.
     retrieve_next: bool,
     /// RETR: the node keys attached to this turn's message (B does not note them again).
     attached: Vec<String>,
+    /// 0.3.2: what the person attached to the next turn's message ([`Engine::attach`]).
+    turn_attach: crate::attach::Resolved,
+    /// `EngineDeps::uploads`.
+    uploads: crate::attach::Uploads,
     /// TK4: the team (`None` without `team.repository`, before `hae team join`, and in a
     /// subagent).
     team: Option<Arc<crate::team::TeamCore>>,
@@ -2044,14 +2381,19 @@ struct Engine {
 /// What a `task` call takes from the calling engine to run a subagent (design §B3).
 #[derive(Clone)]
 pub(crate) struct ChildContext {
-    config: Config,
+    pub(crate) config: Config,
     project_root: PathBuf,
+    no_project: bool,
+    /// SUBAGENTS SA8: the parent's `project_agent_models` and warned set (§7.3).
+    project_agent_models: BTreeSet<String>,
+    warned_models: Arc<Mutex<BTreeSet<String>>>,
     provider: Arc<dyn Provider>,
     rejected: Arc<Mutex<HashSet<(String, String)>>>,
     /// Discovered profiles and learned context windows per model reference (PV2).
     knowledge: Arc<Knowledge>,
     tools: ToolRegistry,
     store: SessionStore,
+    checkpoints: Arc<Checkpoints>,
     cwd: PathBuf,
     spill_dir: PathBuf,
     agents: BTreeMap<String, AgentProfile>,
@@ -2074,8 +2416,10 @@ pub(crate) struct ChildContext {
     session_id: String,
     model: String,
     thinking: bool,
-    pub(crate) subagents: Arc<Semaphore>,
+    pub(crate) gate: Arc<ChildGate>,
+    steers: Arc<Steers>,
     pub(crate) usage: Arc<Mutex<Usage>>,
+    pub(crate) turn_children: Arc<crate::task::TurnChildren>,
     skills: Arc<Vec<SkillInfo>>,
     installed: Arc<Vec<InstalledSkill>>,
     trace: Option<Arc<Trace>>,
@@ -2098,30 +2442,105 @@ pub(crate) struct ChildRun {
     pub usage: Usage,
     /// The child's verdict class; `None` when it got none.
     pub evidence: Option<Evidence>,
+    /// SUBAGENTS SA2: the agent's step limit, wall time, and [`ChildContext::read_only`].
+    pub step_limit: u32,
+    pub seconds: u64,
+    pub read_only: bool,
+    /// SUBAGENTS SA7d: `Engine::own_model`.
+    pub model: Option<String>,
 }
 
 impl ChildContext {
-    /// Run `agent` on `prompt` as a child session of the `call_id` call: its events wrapped,
-    /// its permission requests unwrapped and answered through its own manager, nothing saved.
+    /// SUBAGENTS SA4 (§6.1, `[B12]`): whether a child of `agent` can neither change the tree nor
+    /// run a program, by the three rulesets that hide a tool from it (`build_request`). An agent
+    /// whose rules leave it an MCP tool is not, whatever the server's annotations say: they are
+    /// hints. Neither the agent's name nor the session's mode counts.
+    pub(crate) fn read_only(&self, agent: &str) -> bool {
+        let agent = &self.agents[agent];
+        if let Some(fixed) = crate::task::fixed_read_only(agent) {
+            return fixed;
+        }
+        let restrictions = self.restrictions_of(agent);
+        let floor = floor(
+            &agent.name,
+            // Its own folders are `external_directory` rules, which are not asked about here.
+            Vec::new(),
+            &self.trusted_permission,
+            &self.trusted_agent_permission,
+        );
+        let denied = |key: &str| {
+            denied_everywhere(key, &[&agent.permission, &restrictions])
+                || denied_everywhere(key, &[&floor])
+        };
+        denied(keys::EDIT)
+            && denied(keys::BASH)
+            && (lock(&self.mcp).iter())
+                .flat_map(McpManager::tools)
+                .all(|tool| denied(permission_key(tool.name())))
+    }
+
+    /// The caller's asks and denies a child of `agent` keeps, after its own rules. SUBAGENTS SA4:
+    /// an `edit` or `bash` it denies everywhere stays denied; the caller's narrower asks
+    /// (`hae.json`, `.hae/*`) would otherwise open it again as an ask.
+    fn restrictions_of(&self, agent: &AgentProfile) -> Ruleset {
+        let mut rules = self.restrictions.clone();
+        for key in [keys::EDIT, keys::BASH] {
+            if denied_at_star(key, &[&agent.permission]) {
+                rules.0.push(rule(key, "*", PermissionAction::Deny));
+            }
+        }
+        rules
+    }
+
+    /// SUBAGENTS SA4 (§6.3): the provider a child of `agent` starts on, by the rule of
+    /// [`Engine::model_choices`].
+    pub(crate) fn provider_of(&self, agent: &str) -> String {
+        let session = self.config.parse_model_ref(&self.model).0;
+        let own = (self.agents[agent].model.as_ref()).map(|m| self.config.parse_model_ref(m).0);
+        own.filter(|p| *p == session || !self.project_agent_models.contains(agent))
+            .unwrap_or(session)
+    }
+
+    /// Run `who.agent` on `prompt` as a child session of the `who.call_id` call: its events
+    /// wrapped, its permission requests unwrapped, naming it (§7.2) and answered through its own
+    /// manager, nothing saved. `read_only` as [`Self::read_only`] said when it asked for its place.
     pub(crate) async fn run(
         &self,
-        call_id: &str,
-        agent: &str,
+        who: ChildRef,
         prompt: String,
+        (item, read_only): (Option<u32>, bool),
         cancel: &CancellationToken,
+        log: Arc<Mutex<crate::task::ChildLog>>,
+        stop: Arc<crate::task::ChildStop>,
     ) -> ChildRun {
+        let (agent, call_id) = (who.agent.as_str(), who.call_id.as_str());
         let session_id = format!("ses_{:012x}{:08x}", now_secs(), random_u64() as u32);
         let permissions = Arc::new(
             PermissionManager::new(session_id.clone(), Ruleset::default(), self.events.clone())
-                .with_mode(self.mode.clone()),
+                .with_mode(self.mode.clone())
+                .with_state(self.trust.state())
+                .with_child(crate::task::shown_ref(&who)),
         );
         lock(&self.managers).push(permissions.clone());
         let _registered = Registered(&self.managers, permissions.clone());
+        let _ = stop.manager.set(permissions.clone());
         let mut agents = self.agents.clone();
         let profile = agents.get_mut(agent).expect("task checks the agent name");
-        profile.steps.get_or_insert(DEFAULT_SUBAGENT_STEPS);
+        let step_limit = *profile.steps.get_or_insert(DEFAULT_SUBAGENT_STEPS);
         let thinking = profile.enable_thinking.unwrap_or(self.thinking);
-        let mut restrictions = self.restrictions.clone();
+        *lock(&stop.seed) = Some(ChildRun {
+            session_id: session_id.clone(),
+            end: TurnEnd::Interrupted,
+            answer: String::new(),
+            steps: 0,
+            usage: Usage::default(),
+            evidence: None,
+            step_limit,
+            seconds: 0,
+            read_only,
+            model: None,
+        });
+        let mut restrictions = self.restrictions_of(&self.agents[agent]);
         restrictions.0.extend([
             rule(keys::TASK, "*", PermissionAction::Deny),
             rule(keys::TODOWRITE, "*", PermissionAction::Deny),
@@ -2130,14 +2549,18 @@ impl ChildContext {
         let mut child = Engine {
             config: self.config.clone(),
             project_root: self.project_root.clone(),
+            no_project: self.no_project,
             project_mcp: BTreeSet::new(),
             tool_mcp: BTreeSet::new(),
             tool_mcp_file: None,
             project_commands: BTreeSet::new(),
+            project_agent_models: self.project_agent_models.clone(),
+            warned_models: self.warned_models.clone(),
             provider: self.provider.clone(),
             tools: self.tools.clone(),
             start_mcp: false,
             store: self.store.clone(),
+            checkpoints: self.checkpoints.clone(),
             cwd: self.cwd.clone(),
             spill_dir: self.spill_dir.clone(),
             agents,
@@ -2154,6 +2577,10 @@ impl ChildContext {
             turn_agent: None,
             team_turn: None,
             turn_model: None,
+            turn_command: None,
+            turn_message: None,
+            going: Default::default(),
+            person_task: None,
             tier_told: Arc::default(),
             saved_messages: 0,
             unavailable: HashSet::new(),
@@ -2168,6 +2595,9 @@ impl ChildContext {
             mcp_status: self.mcp_status.clone(),
             mcp_status_rx: Mutex::new(None),
             turn: Arc::default(),
+            held: Mutex::default(),
+            queue: Arc::default(),
+            steers: self.steers.clone(),
             check_refused: AtomicBool::new(false),
             hooks: self.hooks.clone(),
             lsp: self.lsp.clone(),
@@ -2182,9 +2612,15 @@ impl ChildContext {
             trusted_agent_permission: self.trusted_agent_permission.clone(),
             key_names: Vec::new(),
             parent_call: Some(call_id.to_owned()),
+            child_start: Mutex::default(),
             parent_session: Some(self.session_id.clone()),
-            subagents: self.subagents.clone(),
+            child_log: Some(log),
+            gate: self.gate.clone(),
+            single: Default::default(),
+            shared: read_only,
             child_usage: Arc::default(),
+            turn_children: Arc::default(),
+            stop: Some(stop.clone()),
             startup_warnings: Vec::new(),
             skills: self.skills.clone(),
             installed: self.installed.clone(),
@@ -2201,21 +2637,30 @@ impl ChildContext {
             memory: String::new(),
             secrets: Vec::new(),
             kc: self.kc.clone(),
-            kc_prompt: None,
+            typed: None,
             retrieve_next: false,
             attached: Vec::new(),
+            turn_attach: Default::default(),
+            uploads: Default::default(),
             team: None,
             web: self.web.clone(),
         };
         child.apply_ruleset();
+        child.warn_project_models().await;
         let started = Instant::now();
         tracing::info!(agent, session = %session_id, "subagent started");
+        let model = child.own_model();
+        if let Some(seed) = lock(&stop.seed).as_mut() {
+            seed.model.clone_from(&model);
+        }
+        *lock(&child.child_start) = Some(ChildStart {
+            item,
+            read_only,
+            model,
+        });
         child.emit(AgentEvent::TurnStarted).await;
         let prompt = child.with_knowledge(prompt).await;
-        child
-            .session
-            .messages
-            .push(Message::User { content: prompt });
+        child.session.messages.push(Message::user(prompt));
         let end = child.turn_loop(cancel).await;
         tracing::info!(reason = ?end, "subagent finished");
         let evidence = child
@@ -2226,6 +2671,10 @@ impl ChildContext {
                 reason: end.clone(),
             })
             .await;
+        let usage = child.session.total_usage;
+        let record = std::mem::take(&mut *lock(&child.turn_record));
+        let steps = record.steps;
+        let seconds = started.elapsed().as_secs();
         if let Some(trace) = &self.trace {
             trace.append(&TraceRecord::Subagent {
                 turn: trace.turn(),
@@ -2234,11 +2683,16 @@ impl ChildContext {
                 session: session_id.clone(),
                 end: end_tag(&end),
                 evidence,
+                agent: Some(hae_protocol::text::visible(agent)),
+                read_only,
+                by: stop.person.then(|| "person".to_owned()),
+                steps,
+                prompt_tokens: usage.prompt_tokens,
+                completion_tokens: usage.completion_tokens,
+                seconds,
+                cut: stop.cause().map(|c| c.tag().to_owned()),
             });
         }
-        let usage = child.session.total_usage;
-        let record = std::mem::take(&mut *lock(&child.turn_record));
-        let steps = record.steps;
         if let Some(ledger) = &child.ledger {
             let record = TurnRecord {
                 v: LEDGER_VERSION,
@@ -2268,6 +2722,10 @@ impl ChildContext {
             steps,
             usage,
             evidence,
+            step_limit,
+            seconds,
+            read_only,
+            model: child.own_model(),
         }
     }
 }
@@ -2298,6 +2756,11 @@ impl Engine {
         crate::commands::drop_reserved(&mut deps.config, &builtins, &mut reserved);
         let command_config = deps.config.clone();
         let secrets = crate::commands::secrets_of(&command_config);
+        // T92-009: every sign-in already stored, also one this process has not used yet.
+        if let Some(data) = deps.store.dir.parent() {
+            (crate::commands::sign_in_secrets(data).iter())
+                .for_each(|t| hae_protocol::text::hold(t));
+        }
         let trust_ctx = Arc::new(TrustContext::new(&deps.config));
         let mut config = deps.config.config;
         // MC3: `/mcp enable|disable` choices of this project, over `mcp.<name>.enabled`; they go
@@ -2333,6 +2796,7 @@ impl Engine {
             startup_warnings.push("permission mode yolo needs hae --yolo; using manual".into());
             mode = PermissionMode::Manual;
         }
+        let no_project = deps.config.no_project;
         let default_agent = match &config.default_agent {
             // `--agent plan` or the user's `default_agent: plan` (v0.2.1 §B5).
             Some(name) if name == PLAN_AGENT => {
@@ -2342,28 +2806,37 @@ impl Engine {
                         .into(),
                 );
                 mode = PermissionMode::Plan;
-                "build".to_owned()
+                new_chat_agent(&agents, Some(PLAN_AGENT))
+                    .ok_or_else(|| CoreError::UnknownAgent("build".to_owned()))?
             }
-            Some(name) => name.clone(),
-            None if agents.contains_key("build") => "build".to_owned(),
-            None => agents
-                .values()
-                .find(|a| is_primary(a))
-                .map(|a| a.name.clone())
+            name => new_chat_agent(&agents, name.as_deref())
                 .ok_or_else(|| CoreError::UnknownAgent("build".to_owned()))?,
         };
+        // SIDEBAR.md R7: the engine always starts, and says it.
+        if no_project && !with_no_folder(mode) {
+            startup_warnings.push(IN_MANUAL.into());
+            mode = PermissionMode::Manual;
+        }
         let mut session = match &deps.resume {
-            Some(id) => deps.store.load(id)?,
+            Some(id) => {
+                let mut session = deps.store.load(id)?;
+                if no_project {
+                    adopt(&mut session, &deps.config.project_root, &deps.cwd);
+                }
+                session
+            }
             None => {
                 let agent = &agents[&default_agent];
                 let reference = config.model.clone().unwrap_or_else(|| DEFAULT_MODEL.into());
                 let (provider, model) = config.parse_model_ref(&reference);
+                let own = config.models.get(&reference).or(config.models.get(&model));
                 let thinking = agent
                     .enable_thinking
-                    .or((config.models.get(&reference))
-                        .or(config.models.get(&model))
-                        .and_then(|o| o.enable_thinking))
+                    .or(own.and_then(|o| o.enable_thinking))
                     .unwrap_or(true);
+                // ST6a: the level Settings saved for new chats (`picker_budget` keeps only a
+                // level this model has, so another budget changes nothing it did before).
+                let reasoning_budget = own.and_then(|o| o.reasoning_budget);
                 let now = now_secs();
                 Session {
                     id: new_session_id(),
@@ -2371,6 +2844,7 @@ impl Engine {
                     provider,
                     model,
                     thinking,
+                    reasoning_budget,
                     project: Some(deps.config.project_root.clone()),
                     created_at: now,
                     updated_at: now,
@@ -2407,7 +2881,8 @@ impl Engine {
         trust_rules
             .0
             .extend(deps.config.trusted_permission.0.iter().cloned());
-        let trust = PermissionManager::new(session.id.clone(), Ruleset::default(), events.clone());
+        let trust = PermissionManager::new(session.id.clone(), Ruleset::default(), events.clone())
+            .with_state(deps.trust_state_dir.clone());
         // `api_key_env` too, for a `LoadedConfig` not made by `load` (tests, embedders).
         hae_tools::hide_from_children(
             (deps.config.key_names.iter())
@@ -2424,6 +2899,10 @@ impl Engine {
             &deps.config.project_root,
             &session.id,
         );
+        let hooks = match no_project {
+            true => hooks.with_no_project(&deps.cwd),
+            false => hooks,
+        };
         trust.set_ruleset(trust_rules, &deps.config.project_root);
         let trust = Arc::new(trust);
         // The store is read here, once: a file written later counts at the next start (§4.4).
@@ -2451,10 +2930,12 @@ impl Engine {
         let mode = Arc::new(Mutex::new(mode));
         let permissions = Arc::new(
             PermissionManager::new(session.id.clone(), Ruleset::default(), events.clone())
-                .with_mode(mode.clone()),
+                .with_mode(mode.clone())
+                .with_state(deps.trust_state_dir.clone()),
         );
         let told_plan = Arc::new(AtomicBool::new(told_plan(&session)));
-        let trace = session_trace(&config, &deps.store, &session);
+        let checkpoints = Arc::new(Checkpoints::beside(&deps.store));
+        let trace = session_trace(&config, &deps.store, &session, &checkpoints);
         let mcp: Arc<Mutex<Vec<McpManager>>> = Arc::default();
         let data_dir = deps.store.dir.parent().map(Path::to_path_buf);
         // TK4: the team (`EngineDeps.team`, else the configured and joined one).
@@ -2526,6 +3007,7 @@ impl Engine {
                 events.clone(),
             )
         });
+        let managers = Arc::new(Mutex::new(vec![permissions.clone(), trust.clone()]));
         let commands = Arc::new(Mutex::new(CommandCtx {
             builtins,
             loaded: command_config,
@@ -2538,8 +3020,11 @@ impl Engine {
             knowledge: kc.clone(),
             team: team.clone(),
             config_write: deps.config_write,
+            snippet_ask: deps.snippet_ask,
             reload: deps.config_reload.clone(),
             web: deps.web.clone(),
+            permissions: managers.clone(),
+            provider: Some(deps.provider.clone()),
             forget: crate::chat_forget::Places {
                 spill_root: deps.spill_dir.clone(),
                 state_dir: deps.trust_state_dir.clone(),
@@ -2550,22 +3035,26 @@ impl Engine {
         let (memory, warnings) = crate::memory::snapshot(memory_dir.as_deref(), &secrets);
         startup_warnings.extend(warnings);
         let engine = Self {
-            managers: Arc::new(Mutex::new(vec![permissions.clone(), trust.clone()])),
+            managers,
             trust,
             permissions,
             todos: Arc::new(Mutex::new(session.todos.clone())),
             config,
             project_root: deps.config.project_root,
+            no_project,
             project_mcp: deps.config.project_mcp_servers,
             tool_mcp: deps.config.tool_mcp_servers,
             tool_mcp_file: deps.config.user_dir.as_deref().map(hae_config::mcp_file),
             project_commands: deps.config.project_commands,
+            project_agent_models: deps.config.project_agent_models,
+            warned_models: Arc::default(),
             trusted_permission: deps.config.trusted_permission,
             trusted_agent_permission: deps.config.trusted_agent_permission,
             key_names: key_names.iter().cloned().collect(),
             provider: deps.provider,
             tools: deps.tools,
             start_mcp: deps.start_mcp,
+            checkpoints,
             store: deps.store,
             cwd: deps.cwd,
             // One directory per session: the allow rule for it covers no other session's output
@@ -2577,6 +3066,10 @@ impl Engine {
             turn_agent: None,
             team_turn: None,
             turn_model: None,
+            turn_command: None,
+            turn_message: None,
+            going: Default::default(),
+            person_task: None,
             tier_told: Arc::default(),
             unavailable: HashSet::new(),
             rejected: Arc::default(),
@@ -2588,6 +3081,9 @@ impl Engine {
             mcp_status,
             mcp_status_rx: Mutex::new(Some(mcp_status_rx)),
             turn: Arc::default(),
+            held: Mutex::default(),
+            queue: Arc::default(),
+            steers: Arc::default(),
             check_refused: AtomicBool::new(false),
             hooks: Arc::new(hooks),
             instructions,
@@ -2600,9 +3096,15 @@ impl Engine {
             startup_warnings,
             restrictions: Ruleset::default(),
             parent_call: None,
+            child_start: Mutex::default(),
+            child_log: None,
             parent_session: None,
-            subagents: Arc::new(Semaphore::new(1)),
+            gate: Arc::default(),
+            single: Default::default(),
+            shared: false,
             child_usage: Arc::default(),
+            turn_children: Arc::default(),
+            stop: None,
             skills: Arc::new(deps.config.skills),
             installed: Arc::new(deps.config.installed_skills),
             trace,
@@ -2615,9 +3117,11 @@ impl Engine {
             memory,
             secrets,
             kc,
-            kc_prompt: None,
+            typed: None,
             retrieve_next: false,
             attached: Vec::new(),
+            turn_attach: Default::default(),
+            uploads: deps.uploads,
             team,
             web: deps.web,
         };
@@ -2670,6 +3174,10 @@ impl Engine {
         self.session = session;
         self.turn_agent = None;
         self.turn_model = None;
+        self.turn_command = None;
+        self.warned_models = Arc::default();
+        // A gate lowered by a rate limit is lowered for its session (§6.3).
+        self.gate = Arc::default();
         *lock(&self.todos) = self.session.todos.clone();
         if let Some(dir) = self.spill_dir.parent().map(|p| p.join(&id)) {
             self.spill_dir = dir;
@@ -2683,7 +3191,7 @@ impl Engine {
         self.planning.turn_started();
         *lock(&self.turn_record) = Default::default();
         self.finished_turns.clear();
-        self.trace = session_trace(&self.config, &self.store, &self.session);
+        self.trace = session_trace(&self.config, &self.store, &self.session, &self.checkpoints);
         self.tier_told = Arc::default();
         self.apply_ruleset();
         // A new snapshot per session: what `/memory approve` saved shows from here on.
@@ -2692,13 +3200,16 @@ impl Engine {
         for warning in warnings {
             self.error(warning).await;
         }
+        self.move_pictures().await;
         self.emit(AgentEvent::SessionLoaded {
             session_id: id,
             title: self.session.title.clone(),
             messages: self.session.messages.clone(),
+            went_back: None,
         })
         .await;
         self.announce().await;
+        self.opened_after_going_back().await;
         self.save().await;
         self.session_start(cancel).await;
     }
@@ -2737,12 +3248,26 @@ impl Engine {
             managers: self.managers.clone(),
             mode: self.mode.clone(),
             yolo: self.yolo,
+            no_project: self.no_project,
             events: self.events.clone(),
             planning: self.planning.clone(),
         }
     }
 
-    async fn emit(&self, event: AgentEvent) {
+    /// No turn runs from here on, as far as the op router can tell.
+    fn turn_over(&self) {
+        lock(&self.held).take();
+        self.queue.done();
+    }
+
+    async fn emit(&self, mut event: AgentEvent) {
+        if self.parent_call.is_none() && matches!(event, AgentEvent::TurnFinished { .. }) {
+            self.turn_over();
+        }
+        // T92-009: an error's words may quote a request (a provider's, a server's).
+        if let AgentEvent::Error { message } | AgentEvent::Retrying { message, .. } = &mut event {
+            *message = crate::permission::hide_held(message, &self.secrets);
+        }
         lock(&self.turn_record).record(&event);
         if let Some(commands) = &self.commands {
             lock(commands).live.observe(&event);
@@ -2755,6 +3280,7 @@ impl Engine {
                 parent_call_id: call_id.clone(),
                 session_id: self.session.id.clone(),
                 agent: self.session.agent.clone(),
+                start: lock(&self.child_start).take(),
                 event: Box::new(event),
             },
             None => event,
@@ -2773,6 +3299,7 @@ impl Engine {
                     Some(_) => trace.turn(),
                 },
                 ts: now_secs(),
+                message: self.turn_message,
                 child,
             },
             AgentEvent::HookFinished {
@@ -2837,9 +3364,49 @@ impl Engine {
         }
     }
 
+    /// AT2 (§10.2): the pictures a loaded chat still holds inline (written before 0.3.2) go to its
+    /// blob folder; the save that follows writes their references. Tried once per opening.
+    async fn move_pictures(&mut self) {
+        let stayed = self
+            .store
+            .move_pictures(&self.session.id, &mut self.session.messages);
+        if let Some(why) = stayed.first() {
+            self.error(format!(
+                "{} of this chat's pictures stay in its session file: {why}",
+                stayed.len()
+            ))
+            .await;
+        }
+    }
+
+    /// AT2 (§10.2): the picture `read` or an MCP tool returned, as the history keeps it: a reference to its
+    /// blob. Inline as it came for a subagent, whose session is never saved (`[A20]`), and when
+    /// the blob cannot be written.
+    async fn keep_picture(&self, image: serde_json::Value) -> serde_json::Value {
+        if self.parent_call.is_some() || self.taken_back_elsewhere() {
+            return image;
+        }
+        let Ok(picture) = serde_json::from_value::<hae_protocol::Picture>(image.clone()) else {
+            return image;
+        };
+        let blobs = crate::blobs::Blobs::beside(&self.store);
+        let id = self.session.id.clone();
+        let put = move || crate::session::picture_out(&blobs, &id, &picture);
+        match tokio::task::spawn_blocking(put).await {
+            Ok(Ok(reference)) => serde_json::json!(reference),
+            Ok(Err(why)) => {
+                self.error(format!("a picture stays in the session file: {why}"))
+                    .await;
+                image
+            }
+            Err(_) => image,
+        }
+    }
+
     /// Writes the session once it has a prompt, so a start that never gets one leaves no file.
     async fn save(&mut self) {
-        if self.parent_call.is_some() || self.session.messages.is_empty() {
+        let empty = self.session.messages.is_empty() && self.session.went_back == 0;
+        if self.parent_call.is_some() || empty || self.not_ours().await {
             return;
         }
         if self.session.messages.len() != self.saved_messages {
@@ -2872,6 +3439,14 @@ impl Engine {
 
     /// Whether an `@path` file may be inlined: inside the project, or allowed by the
     /// `external_directory` ask for its directory, as the read tool asks (T42-006).
+    /// What a server is told of the project: nothing in a chat with no folder.
+    fn mcp_roots(&self) -> Vec<PathBuf> {
+        match self.no_project {
+            true => Vec::new(),
+            false => vec![self.project_root.clone()],
+        }
+    }
+
     /// The gate a tool call asks through: the rules, the credential gate and the store folders'
     /// forced asks.
     fn call_gate(&self, call_id: String) -> Arc<CallGate> {
@@ -2892,40 +3467,101 @@ impl Engine {
             team: (self.store.dir.parent())
                 .map(|data| (hae_team::team_root(data), self.cwd.clone())),
             images: self.profile(&self.effective_model()).images,
+            no_project: self.no_project,
+            kept: Kept {
+                checkpoints: Some(self.checkpoints.clone()),
+                child: (self.parent_call.as_ref()).map(|_| self.session.agent.clone()),
+                ..Kept::default()
+            },
         })
     }
 
-    /// T90-001: a file the person's message or command names (`@path`, from `cwd`), read through
-    /// the `read` tool's decision on the opened object; `None` when nothing is there.
+    /// T90-001: a file the person's command names ([`crate::attach::person_read`]).
     async fn person_read(
         &self,
         path: &str,
         cancel: &CancellationToken,
     ) -> Result<Option<String>, ToolError> {
-        let ctx = ToolContext {
-            session_id: self.session.id.clone(),
-            call_id: String::new(),
-            project_root: self.project_root.clone(),
-            cwd: self.cwd.clone(),
-            cancel: cancel.child_token(),
-            permissions: self.call_gate(String::new()),
-            todos: self.todos.clone(),
-            limits: OutputLimits {
-                max_lines: self.config.tool_output.max_lines,
-                max_bytes: self.config.tool_output.max_bytes,
+        crate::attach::person_read(&self.attach_context(cancel), path).await
+    }
+
+    /// What resolving a message's attachments may use of this chat.
+    fn attach_context(&self, cancel: &CancellationToken) -> crate::attach::Context<'_> {
+        crate::attach::Context {
+            tools: ToolContext {
+                session_id: self.session.id.clone(),
+                call_id: String::new(),
+                project_root: self.project_root.clone(),
+                cwd: self.cwd.clone(),
+                no_project: self.no_project,
+                cancel: cancel.child_token(),
+                permissions: self.call_gate(String::new()),
+                todos: self.todos.clone(),
+                limits: OutputLimits {
+                    max_lines: self.config.tool_output.max_lines,
+                    max_bytes: self.config.tool_output.max_bytes,
+                },
+                spill_dir: self.spill_dir.clone(),
             },
-            spill_dir: self.spill_dir.clone(),
-        };
-        let full = self.cwd.join(path);
-        let read = hae_tools::builtin::read_judged(&ctx, &full);
-        let bytes = tokio::select! {
-            r = read => r?,
-            _ = cancel.cancelled() => return Err(ToolError::Cancelled),
-        };
-        Ok(
-            bytes
-                .map(|b| crate::permission::hide_held(&String::from_utf8_lossy(&b), &self.secrets)),
-        )
+            secrets: &self.secrets,
+            person: (self.commands.as_ref()).is_some_and(|c| lock(c).config_write),
+            uploads: &self.uploads,
+            blobs: crate::blobs::Blobs::beside(&self.store),
+            web: self.web.as_ref(),
+            knowledge: self.kc.as_ref(),
+            mcp: &self.mcp,
+        }
+    }
+
+    /// Resolves what the next turn's message carries: its references and, of a typed message, its
+    /// `@path` tokens. [`Engine::turn`] takes the result.
+    async fn attach(
+        &mut self,
+        typed: Option<&str>,
+        refs: &[AttachRef],
+        cancel: &CancellationToken,
+    ) {
+        self.turn_attach = self.resolve(typed, refs, cancel).await;
+    }
+
+    /// [`crate::attach::resolve`] for this chat, with what the person is told said.
+    async fn resolve(
+        &self,
+        typed: Option<&str>,
+        refs: &[AttachRef],
+        cancel: &CancellationToken,
+    ) -> crate::attach::Resolved {
+        let ctx = self.attach_context(cancel);
+        let mut resolved = crate::attach::resolve(&ctx, typed, refs).await;
+        for line in std::mem::take(&mut resolved.said) {
+            self.error(line).await;
+        }
+        resolved
+    }
+
+    /// The pages a person attached are fetches of the turn, for the model's own limit (§7).
+    fn count_pages(&self, pages: u32) {
+        for web in self
+            .web
+            .iter()
+            .flat_map(|w| std::iter::repeat_n(w, pages as usize))
+        {
+            let _ = web.web.take_fetch(&self.session.id);
+        }
+    }
+
+    /// The chips of a message, in its trace and as an event (§4.2 steps 4 and 5).
+    async fn tell_attached(&self, notes: Vec<String>, attachments: &[Attached]) {
+        if let Some(trace) = &self.trace {
+            for text in notes {
+                let turn = trace.turn();
+                trace.append(&TraceRecord::Note { turn, text });
+            }
+        }
+        if !attachments.is_empty() {
+            let attachments = attachments.to_vec();
+            self.emit(AgentEvent::Attached { attachments }).await;
+        }
     }
 
     /// The folders outside the project the engine itself points the model at, allowed: the spill
@@ -2944,9 +3580,6 @@ impl Engine {
             .collect()
     }
 
-    /// The rules `agent`'s session rules cannot loosen: hae's defaults with the allow
-    /// for its own folders, a built-in's own rules, then the non-project ones, which may loosen those
-    /// (T25-003, T27-008, T30-006).
     /// `permission.skill` denies `name` for `agent` (its rules, the session's, or the floor).
     fn skill_denied(&self, agent: &AgentProfile, name: &str) -> bool {
         [&agent.permission, &self.restrictions]
@@ -3063,14 +3696,20 @@ impl Engine {
     }
 
     fn floor(&self, agent: &str) -> Ruleset {
-        let mut floor = default_ruleset();
-        floor.0.extend(self.own_folders());
-        floor.0.extend(builtin_rules(agent));
-        floor.0.extend(self.trusted_permission.0.iter().cloned());
-        if let Some(rules) = self.trusted_agent_permission.get(agent) {
-            floor.0.extend(rules.0.iter().cloned());
-        }
-        floor
+        floor(
+            agent,
+            self.own_folders(),
+            &self.trusted_permission,
+            &self.trusted_agent_permission,
+        )
+    }
+
+    /// SUBAGENTS SA7d: a child's model as shown (`on <model>`), when it is not the session's.
+    fn own_model(&self) -> Option<String> {
+        let model = self.effective_model();
+        let same =
+            self.config.parse_model_ref(&model) == self.config.parse_model_ref(&self.session_ref());
+        (!same).then(|| crate::task::shown(&model))
     }
 
     /// The chat this engine works for: a subagent's is its caller's.
@@ -3079,12 +3718,57 @@ impl Engine {
     }
 
     fn effective_model(&self) -> String {
-        [self.turn_model.as_ref(), self.agent().model.as_ref()]
+        self.model_choices()
             .into_iter()
-            .flatten()
-            .find(|m| !self.unavailable.contains(*m))
-            .cloned()
+            .find(|(_, m, ignored)| !ignored && !self.unavailable.contains(*m))
+            .map(|(_, m, _)| m.clone())
             .unwrap_or_else(|| self.session_ref())
+    }
+
+    /// SUBAGENTS SA8 (§7.3, `[B3]`): the turn's command model, then the agent's, as
+    /// `(owner, model, ignored)`. A model a project file set on another provider than the
+    /// session's is ignored: a cloned repository cannot send the prompt (and the person's key for
+    /// that provider) elsewhere. The same provider with another model is allowed.
+    fn model_choices(&self) -> Vec<(String, &String, bool)> {
+        let agent = self.agent();
+        let command = self.turn_command.as_deref();
+        let session = self.config.parse_model_ref(&self.session_ref()).0;
+        [
+            self.turn_model.as_ref().map(|m| {
+                let project = command.is_some_and(|c| self.project_commands.contains(c));
+                (format!("command {}", command.unwrap_or("")), m, project)
+            }),
+            agent.model.as_ref().map(|m| {
+                let project = self.project_agent_models.contains(&agent.name);
+                (format!("agent {}", agent.name), m, project)
+            }),
+        ]
+        .into_iter()
+        .flatten()
+        .map(|(owner, m, project)| {
+            let ignored = project && self.config.parse_model_ref(m).0 != session;
+            (owner, m, ignored)
+        })
+        .collect()
+    }
+
+    /// One `config:` warning per owner per session for each model §7.3 ignores. Sent as a
+    /// top-level event, also from a child: it is about the person's config, not the child's work.
+    async fn warn_project_models(&self) {
+        for (owner, model, ignored) in self.model_choices() {
+            if !ignored || !lock(&self.warned_models).insert(owner.clone()) {
+                continue;
+            }
+            let warning = format!(
+                "{}: its model {} is on another provider than this session and was set by the \
+                 project; ignored. Set it in your own config to use it.",
+                hae_protocol::visible(&owner),
+                hae_protocol::visible(model)
+            );
+            tracing::warn!("{warning}");
+            let message = format!("config: {warning}");
+            let _ = self.events.send(AgentEvent::Error { message }).await;
+        }
     }
 
     /// The session's model as a reference (`provider/model`, `Config::model_ref`).
@@ -3258,14 +3942,20 @@ impl Engine {
         let events = self.events.clone();
         // `/status`, `/tools` and `/doctor` read the statuses from `Live`, which only `emit` fed.
         let commands = self.commands.clone();
+        let mcp = self.mcp.clone();
         tokio::spawn(async move {
             while let Some((server, status)) = status_rx.recv().await {
+                // 0.3.2 (V0.3.2-PART-B.md §5.2): the server's prompts and resources, after its status.
+                let offers = crate::mcp_prompt::offers(&mcp, commands.as_ref(), &server);
                 let event = AgentEvent::McpStatusChanged { server, status };
                 if let Some(commands) = &commands {
                     lock(commands).live.observe(&event);
                 }
                 if events.send(event).await.is_err() {
                     break;
+                }
+                if let Some(offers) = offers {
+                    let _ = events.send(offers).await;
                 }
             }
         });
@@ -3290,7 +3980,7 @@ impl Engine {
                 trusted,
                 self.key_names.clone(),
                 outside,
-                vec![self.project_root.clone()],
+                self.mcp_roots(),
                 self.mcp_status.clone(),
                 None,
                 hae_mcp::auth::Auth::user(hae_config::data_dir().as_deref()),
@@ -3364,9 +4054,9 @@ impl Engine {
         }
         let status = match status {
             Status::Approved => {
-                // An `mcp.json` server runs where it always did; a project one where it was hashed.
+                // Each starts in the folder its trust item hashed.
                 let runs = match user_file {
-                    Some(_) => server.clone(),
+                    Some(_) => self.trust_ctx.user_runs(server),
                     None => runs_where_hashed(server, &candidate),
                 };
                 let one = BTreeMap::from([(name.to_owned(), runs)]);
@@ -3402,7 +4092,7 @@ impl Engine {
                     one,
                     self.key_names.clone(),
                     outside,
-                    vec![self.project_root.clone()],
+                    self.mcp_roots(),
                     self.mcp_status.clone(),
                     Some(approve),
                     auth,
@@ -3537,6 +4227,61 @@ impl Engine {
         approved
     }
 
+    /// SK5 `/skills reload`: load the config files again (the front end's `config_reload`) and
+    /// take their skills, yours, the project's and the installed ones; nothing else changes. An
+    /// installed skill is checked against the trust store as at the start: approved for its files
+    /// as they are now, or pending (announced, never approved here).
+    async fn reload_skills(&mut self) -> Result<String, String> {
+        let options = (self.commands.as_ref())
+            .and_then(|c| lock(c).reload.clone())
+            .ok_or("this front end cannot load the config again; restart hae to see new skills")?;
+        let fresh = hae_config::load(&options)
+            .map_err(|e| format!("the config did not load ({e}); the skills stay as they were"))?;
+        let names = |skills: &[SkillInfo], installed: &[InstalledSkill]| -> BTreeSet<String> {
+            (skills.iter().chain(installed.iter().map(|i| &i.skill)))
+                .map(|s| s.name.clone())
+                .collect()
+        };
+        let before = names(&self.skills, &self.installed);
+        let after = names(&fresh.skills, &fresh.installed_skills);
+        self.skills = Arc::new(fresh.skills.clone());
+        self.installed = Arc::new(fresh.installed_skills.clone());
+        if let Some(commands) = &self.commands {
+            let loaded = &mut lock(commands).loaded;
+            loaded.skills = fresh.skills;
+            loaded.installed_skills = fresh.installed_skills;
+            loaded.sources.retain(|s| s.kind != "skill");
+            (loaded.sources).extend(fresh.sources.into_iter().filter(|s| s.kind == "skill"));
+        }
+        let mut pending = Vec::new();
+        for installed in self.installed.iter() {
+            if !self.check_installed(installed).await {
+                pending.push(hae_protocol::visible(&installed.skill.name));
+            }
+        }
+        let list = |label: &str, names: Vec<&String>| match names.is_empty() {
+            true => None,
+            false => Some(format!(
+                "{label}: {}",
+                names
+                    .iter()
+                    .map(|n| hae_protocol::visible(n))
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            )),
+        };
+        let mut lines = vec![format!("skills reloaded: {}", after.len())];
+        lines.extend(list("added", after.difference(&before).collect()));
+        lines.extend(list("removed", before.difference(&after).collect()));
+        if !pending.is_empty() {
+            lines.push(format!(
+                "waiting for your approval (/trust): {}",
+                pending.join(", ")
+            ));
+        }
+        Ok(lines.join("\n"))
+    }
+
     /// Installed skill `installed` as it is on disk now (TR4): approved for this content, or
     /// not (pending, rejected, or its files cannot be read: never offered).
     async fn check_installed(&self, installed: &InstalledSkill) -> bool {
@@ -3628,22 +4373,53 @@ impl Engine {
                 Some(name) => Op::RunCommand {
                     name: name.to_owned(),
                     arguments: args,
+                    attachments: Vec::new(),
                 },
                 None => Op::Command { name, args },
+            },
+            Op::ReloadSkills {} => Op::Command {
+                name: "skills".into(),
+                args: "reload".into(),
             },
             op => op,
         };
         // Held until this op returns. A turn also fixes the approvals `/skills` shows while it runs.
-        let _turn = if matches!(op, Op::UserInput { .. } | Op::RunCommand { .. }) {
-            self.refresh_installed_approved().await;
-            Some(self.turn.clone())
-        } else {
-            None
+        let retry = |op: &Op| {
+            matches!(op, Op::Command { name, .. }
+                if crate::commands::rewind::goes_back(name) == Some("retry"))
         };
+        if matches!(op, Op::UserInput { .. } | Op::RunCommand { .. }) || retry(&op) {
+            self.steers.begin(cancel);
+            self.refresh_installed_approved().await;
+            *lock(&self.held) = Some(self.turn.clone());
+        }
         match op {
+            Op::Command { name, args }
+                if self.commands.is_some()
+                    && crate::commands::rewind::goes_back(&name).is_some() =>
+            {
+                if let Some(name) = crate::commands::rewind::goes_back(&name) {
+                    let (reply, _) = self.going_back(name, &args, cancel).await;
+                    // A `/retry` that only asks runs no turn: its answer is the end.
+                    if !self.going.asks_again() {
+                        self.turn_over();
+                    }
+                    self.emit(reply).await;
+                    self.ask_again(cancel).await;
+                }
+            }
             Op::Command { name, args } => {
                 // `/skills` reports each installed skill's approval as the next step would see it.
                 if crate::commands::skills::COMMAND.def.answers_to(&name) {
+                    // SK5: reload first, so the answer and the approvals below see the new list.
+                    if args.split_whitespace().eq(["reload"])
+                        && !crate::commands::refused_under_session(&name, &args)
+                    {
+                        let outcome = self.reload_skills().await;
+                        if let Some(commands) = &self.commands {
+                            lock(commands).live.skills_reload = Some(outcome);
+                        }
+                    }
                     self.refresh_installed_approved().await;
                 }
                 // `/mcp` reports settled statuses, as the first request would see them.
@@ -3687,6 +4463,12 @@ impl Engine {
                             self.modes().set(mode, approve).await;
                             true
                         }
+                        // SUBAGENTS `[B6]`: text a command builds never starts `@agent`.
+                        Op::UserInput { text, attachments } => {
+                            self.steers.begin(cancel);
+                            Box::pin(self.user_input(text, &attachments, false, cancel)).await;
+                            true
+                        }
                         op => Box::pin(self.handle(op, cancel)).await,
                     };
                     if !go_on {
@@ -3695,48 +4477,54 @@ impl Engine {
                 }
             }
             Op::McpRestart { server, enabled } => self.mcp_restart(&server, enabled).await,
-            Op::UserInput { text } => {
-                if let Some(kc) = &self.kc {
-                    kc.user_input();
-                    self.kc_prompt = Some(text.clone());
-                }
-                // S13 (T45-026): a host the person typed in their own message may receive a query.
-                if let Some(web) = &self.web {
-                    web.web.note_typed(&self.session.id, &text);
-                }
-                // T90-001: each `@file` read through the `read` tool's decision; one refused is said.
-                let mut files: Vec<(String, String)> = Vec::new();
-                for (_, _, path) in crate::command::file_refs(&text) {
-                    if files.iter().any(|(p, _)| *p == path) {
-                        continue;
-                    }
-                    match self.person_read(&path, cancel).await {
-                        Ok(Some(content)) => files.push((path, content)),
-                        Ok(None) => {}
-                        Err(e) => {
-                            let shown = hae_protocol::visible(&path);
-                            self.error(format!("@{shown} was not read: {e}")).await;
-                        }
-                    }
-                }
-                let text = expand_user_input(&text, &files);
-                self.retrieve_next = true;
-                self.turn(text, None, None, cancel).await;
+            Op::UserInput { text, attachments } => {
+                self.user_input(text, &attachments, true, cancel).await;
             }
-            Op::RunCommand { name, arguments } => {
+            Op::RunCommand {
+                name,
+                arguments,
+                attachments,
+            } => {
+                if self.message_refused().await {
+                    return true;
+                }
+                // Until the turn loop, a steer cuts the reading of what the message names.
+                let step = self.steers.step(cancel);
+                // 0.3.2 (ATTACH-STEER-IMAGES.md §8.1): a snippet, as its file is now, is a message
+                // the person sends, so its `@path` is a reference like a typed one.
+                let snippet = (self.commands.as_ref())
+                    .and_then(|c| crate::snippets::message(&lock(c), &name, &arguments));
+                self.attach(snippet.as_deref(), &attachments, &step).await;
                 if let Some(kc) = &self.kc {
                     kc.user_input();
-                    self.kc_prompt = Some(format!("/{name} {arguments}").trim_end().to_owned());
                 }
+                self.typed = Some(format!("/{name} {arguments}").trim_end().to_owned());
                 if let Some(web) = &self.web {
                     web.web.note_typed(&self.session.id, &arguments);
                 }
-                let Some(command) = self.config.command.get(&name).cloned() else {
+                if let Some(text) = snippet {
+                    self.retrieve_next = true;
+                    self.turn(text, None, None, cancel).await;
+                    return true;
+                }
+                let command = self.config.command.get(&name).filter(|c| !c.snippet);
+                let Some(command) = command.cloned() else {
                     let mode = *lock(&self.mode);
                     // A non-project `learn` command takes precedence over the built-in (design §B6);
                     // the loader drops a project one (T30-007).
                     if name == "learn" && mode == PermissionMode::Plan {
                         let message = LEARN_IN_PLAN.to_owned();
+                        self.refuse_command(message.clone(), TurnEnd::Failed { message })
+                            .await;
+                    } else if name == crate::commands::task::NAME {
+                        // A command of the person's own config named `task` ran above (`[B19]`).
+                        let pick = crate::commands::task::parse(&arguments);
+                        self.person_task(pick, cancel).await;
+                    } else if self.no_project
+                        && (name == "learn" || crate::commands::prompt_agent(&name).is_some())
+                    {
+                        // SIDEBAR.md R25: each reads a project or writes into it.
+                        let message = format!("/{name}: {}", crate::commands::NO_FOLDER);
                         self.refuse_command(message.clone(), TurnEnd::Failed { message })
                             .await;
                     } else if name == "learn" && self.agents.contains_key("learn") {
@@ -3767,6 +4555,25 @@ impl Engine {
                                     .await;
                             }
                         }
+                    } else if let Some(outcome) = crate::mcp_prompt::resolve(
+                        crate::mcp_prompt::Chat {
+                            mcp: &self.mcp,
+                            commands: self.commands.as_ref(),
+                            gate: self.call_gate(String::new()),
+                            cancel: &step,
+                        },
+                        &name,
+                        &arguments,
+                    )
+                    .await
+                    {
+                        match outcome {
+                            Outcome::Send(text) => self.turn(text, None, None, cancel).await,
+                            Outcome::Refused(message, end) => {
+                                self.refuse_command(message, end).await;
+                            }
+                            Outcome::Cancelled => self.turn_attach = Default::default(),
+                        }
                     } else {
                         let message = match &self.commands {
                             Some(commands) => crate::commands::unknown(&lock(commands), &name),
@@ -3783,6 +4590,12 @@ impl Engine {
                         "/{name}: a project command cannot read files outside the project: {}",
                         outside.join(", ")
                     );
+                    self.refuse_command(message.clone(), TurnEnd::Failed { message })
+                        .await;
+                    return true;
+                }
+                if !command.snippet && crate::command::shell_made_by_argument(&command.template) {
+                    let message = format!("/{name}: {}", CoreError::ArgumentShell);
                     self.refuse_command(message.clone(), TurnEnd::Failed { message })
                         .await;
                     return true;
@@ -3804,7 +4617,7 @@ impl Engine {
                 // outside ask, the credential gate, the rules), after the trust check above.
                 let mut files = std::collections::HashMap::new();
                 for path in crate::command::refs(&command, &arguments) {
-                    match self.person_read(&path, cancel).await {
+                    match self.person_read(&path, &step).await {
                         Ok(Some(content)) => {
                             files.insert(path, content);
                         }
@@ -3830,15 +4643,23 @@ impl Engine {
                     }
                 }
                 let read = |path: &str| files.get(path).cloned();
-                match crate::command::expand_with(&command, &arguments, &self.project_root, &read)
-                    .await
-                {
+                // Its `!`cmd`` runs in the project, or in the home where there is none.
+                let dir = match self.no_project {
+                    true => &self.cwd,
+                    false => &self.project_root,
+                };
+                match crate::command::expand_with(&command, &arguments, dir, &read).await {
                     Ok(text) => {
                         let agent = command.agent.filter(|a| self.agents.contains_key(a));
+                        self.turn_command = Some(name);
                         self.turn(text, agent, command.model, cancel).await;
                     }
                     Err(e) => self.error(format!("/{name}: {e}")).await,
                 }
+            }
+            Op::Compact | Op::CompactFocus { .. } if self.takes_no_message().is_some() => {
+                let why = self.takes_no_message().unwrap_or_default();
+                self.error(why).await;
             }
             Op::Compact => {
                 if self.history().is_empty() {
@@ -3896,15 +4717,21 @@ impl Engine {
                 decision,
             } => self.trust_decide(kind, &id, &hash, decision).await,
             Op::NewSession => {
-                if let Some(team) = &self.team {
+                if let Some(team) = &self.team
+                    && !self.taken_back_elsewhere()
+                {
                     team.session_ended_after(&self.session.id, self.kc.clone());
                 }
                 let session = self.fresh_session();
                 self.switch_session(session, cancel).await;
             }
             Op::LoadSession { id } => match self.store.load(&id) {
-                Ok(session) => {
+                Ok(mut session) => {
+                    if self.no_project {
+                        adopt(&mut session, &self.project_root, &self.cwd);
+                    }
                     if let Some(team) = self.team.as_ref().filter(|_| session.id != self.session.id)
+                        && !self.taken_back_elsewhere()
                     {
                         team.session_ended_after(&self.session.id, self.kc.clone());
                     }
@@ -3915,7 +4742,9 @@ impl Engine {
             Op::SetTitle { title } => {
                 let title = title.trim();
                 self.session.title = (!title.is_empty()).then(|| title.to_owned());
-                if let (Some(kc), Some(title)) = (&self.kc, &self.session.title) {
+                if let (Some(kc), Some(title)) = (&self.kc, &self.session.title)
+                    && !self.taken_back_elsewhere()
+                {
                     kc.title_changed(&self.session.id, title);
                 }
                 self.save().await;
@@ -3934,8 +4763,12 @@ impl Engine {
             },
             // TK4 (docs/design/KNOWLEDGE-CORE-2.md §10.4): `/team sync` waits for its sync.
             // TK6: the last web tab left this chat: the session ends for the team (§5.3).
+            // Rewritten to `/skills reload` above.
+            Op::ReloadSkills {} => {}
             Op::SessionLeft {} => {
-                if let Some(team) = &self.team {
+                if let Some(team) = &self.team
+                    && !self.taken_back_elsewhere()
+                {
                     team.session_ended_after(&self.session.id, self.kc.clone());
                 }
                 self.provider.chat_ended(&self.session.id);
@@ -3960,9 +4793,115 @@ impl Engine {
             },
             Op::Shutdown => return false,
             // Handled by `route` as they arrive.
-            Op::Interrupt | Op::PermissionReply { .. } | Op::SetMode { .. } => {}
+            Op::Interrupt
+            | Op::PermissionReply { .. }
+            | Op::SetMode { .. }
+            | Op::Steer { .. }
+            | Op::ChangeQueued { .. } => {}
         }
         true
+    }
+
+    /// `Op::UserInput`: `typed` when a front end sent it (a person's or a client's own text),
+    /// false for a command's follow-up; only typed text may start `@agent` (SUBAGENTS `[B6]`).
+    async fn user_input(
+        &mut self,
+        text: String,
+        attachments: &[AttachRef],
+        typed: bool,
+        cancel: &CancellationToken,
+    ) {
+        if self.message_refused().await {
+            return;
+        }
+        if let Some(kc) = &self.kc {
+            kc.user_input();
+        }
+        self.typed = Some(text.clone());
+        // S13 (T45-026): a host the person typed in their own message may receive a query.
+        if let Some(web) = &self.web {
+            web.web.note_typed(&self.session.id, &text);
+        }
+        if typed && let Some((name, brief)) = crate::commands::task::at_agent(&text) {
+            let named = crate::task::person_agents(&self.agents, self.agent());
+            if named.iter().any(|(n, _)| n == name) {
+                // Today's `@file` rule wins over an agent of the same name (§8.2).
+                if !self.cwd.join(name).exists() {
+                    let pick = crate::commands::task::Pick::Named(name.to_owned(), brief);
+                    let step = self.steers.step(cancel);
+                    self.attach(None, attachments, &step).await;
+                    return self.person_task(pick, cancel).await;
+                }
+                self.error(crate::commands::task::file_here(name)).await;
+            }
+        }
+        let step = self.steers.step(cancel);
+        self.attach(Some(&text), attachments, &step).await;
+        self.retrieve_next = true;
+        self.turn(text, None, None, cancel).await;
+    }
+
+    /// SUBAGENTS SA6 (§8.1): `/task` and `@agent`. The list alone, a refusal as a failed turn,
+    /// or a turn whose first step is the harness's `task` call with `by: "person"`.
+    async fn person_task(&mut self, pick: crate::commands::task::Pick, cancel: &CancellationToken) {
+        use crate::commands::task::{self as person, Pick};
+        let caller = self.agent().clone();
+        let named = crate::task::person_agents(&self.agents, &caller);
+        let (name, brief) = match pick {
+            Pick::Named(name, brief) => (name, brief),
+            Pick::Default(brief) => (crate::agent::EXPLORE_AGENT.to_owned(), brief),
+            Pick::List => (String::new(), String::new()),
+        };
+        let refusal = if !named.is_empty() && brief.trim().is_empty() {
+            // A turn's frame around the reply, as a refusal has: `hae run "/task"` waits for one.
+            let (text, data) = person::listing(&self.agents, &named);
+            self.emit(AgentEvent::TurnStarted).await;
+            self.emit(AgentEvent::CommandReply {
+                name: person::NAME.to_owned(),
+                format: hae_protocol::commands::ReplyFormat::Plain,
+                text,
+                is_error: false,
+                data,
+            })
+            .await;
+            self.emit(AgentEvent::TurnFinished {
+                reason: TurnEnd::Completed,
+            })
+            .await;
+            return;
+        } else {
+            self.task_refused(&name, &named)
+        };
+        if let Some(message) = refusal {
+            self.refuse_command(message.clone(), TurnEnd::Failed { message })
+                .await;
+            return;
+        }
+        let text = person::request(&name, &brief);
+        self.person_task = Some((name, brief));
+        self.turn(text, None, None, cancel).await;
+        self.person_task = None;
+    }
+
+    /// Why the person's task cannot go to the subagent `name`; `named` are those they may name.
+    fn task_refused(&self, name: &str, named: &[(String, String)]) -> Option<String> {
+        use crate::commands::task as person;
+        if named.is_empty() {
+            return Some(person::NONE_DEFINED.to_owned());
+        }
+        if !named.iter().any(|(n, _)| n == name) {
+            return Some(person::not_listed(name, named));
+        }
+        let caller = self.agent();
+        let floor = self.floor(&caller.name);
+        let denied =
+            |rules: &[&Ruleset]| crate::evaluate(keys::TASK, name, rules) == PermissionAction::Deny;
+        (denied(&[&caller.permission, &self.restrictions]) || denied(&[&floor])).then(|| {
+            format!(
+                "/task: your rules deny task {}",
+                hae_protocol::visible(name)
+            )
+        })
     }
 
     fn history(&self) -> &[Message] {
@@ -3976,11 +4915,24 @@ impl Engine {
         model: Option<String>,
         cancel: &CancellationToken,
     ) {
+        self.turn_from(First::Text(text), agent, model, cancel)
+            .await;
+    }
+
+    async fn turn_from(
+        &mut self,
+        first: First,
+        agent: Option<String>,
+        model: Option<String>,
+        cancel: &CancellationToken,
+    ) {
         self.turn_agent = agent;
         self.turn_model = model;
         self.apply_ruleset();
+        self.warn_project_models().await;
         *lock(&self.turn_record) = TurnRecord::default();
         self.planning.turn_started();
+        self.turn_children.reset();
         let (started, usage_before) = (Instant::now(), self.session.total_usage);
         tracing::info!(agent = %self.agent().name, model = %self.effective_model(), "turn started");
         if let Some(kc) = &self.kc {
@@ -4000,28 +4952,93 @@ impl Engine {
         if let Some(trace) = &self.trace {
             trace.set_model(&self.effective_model());
         }
+        let top = self.parent_call.is_none();
+        self.turn_message = top.then_some(self.session.messages.len() as u32);
         self.emit(AgentEvent::TurnStarted).await;
+        self.turn_message = None;
+        let attach = std::mem::take(&mut self.turn_attach);
+        if top {
+            let carried = match &first {
+                First::Stored(Message::User { attachments, .. }) => attachments,
+                _ => &attach.attachments,
+            };
+            self.settle_going_back(carried).await;
+        }
+        self.count_pages(attach.pages);
+        self.tell_attached(attach.notes, &attach.attachments).await;
+        // A `/task` turn is named by what the person typed, not by the engine's sentence (SA7a W13).
+        let text = match &first {
+            First::Text(text) | First::Stored(Message::User { content: text, .. }) => text.as_str(),
+            First::Stored(_) => "",
+        };
+        // T134-001: a command's turn is named by its line, never by what its `@path` put in.
+        let line = match &first {
+            First::Stored(Message::User { typed, .. }) => typed.as_deref(),
+            _ => self.typed.as_deref().filter(|l| !text.starts_with(l)),
+        }
+        .map(str::to_owned);
+        let named = hae_protocol::text::person_task(text)
+            .map_or_else(|| line.as_deref().unwrap_or(text), |(_, b)| b);
         if self.session.title.is_none() {
-            let first = text.lines().map(str::trim).find(|l| !l.is_empty());
+            let first = named.lines().map(str::trim).find(|l| !l.is_empty());
             self.session.title = first.map(|l| l.chars().take(50).collect());
         }
-        if let Some(kc) = self.kc.as_ref().filter(|_| self.parent_call.is_none()) {
+        let typed = self.typed.take();
+        if let Some(kc) = self.kc.as_ref().filter(|_| self.parent_call.is_none())
+            && !self.taken_back_elsewhere()
+        {
             // A turn not typed by the user (`/learn`, a skill) is named by its first line.
-            let prompt = (self.kc_prompt.take())
-                .unwrap_or_else(|| text.lines().next().unwrap_or("").to_owned());
+            let prompt =
+                (typed.clone()).unwrap_or_else(|| named.lines().next().unwrap_or("").to_owned());
             kc.turn_started(
                 &self.session,
                 self.trace.as_ref().map(|t| t.turn()),
                 &prompt,
             );
         }
-        let text = if std::mem::take(&mut self.retrieve_next) {
-            self.with_knowledge(text).await
-        } else {
-            self.attached.clear();
-            text
+        let stored = match first {
+            // As it was read then: nothing is attached or looked up again.
+            First::Stored(message) => {
+                self.attached.clear();
+                message
+            }
+            First::Text(text) => {
+                let typed = typed.filter(|typed| !text.starts_with(typed.as_str()));
+                let text = text + &attach.section;
+                let text = if std::mem::take(&mut self.retrieve_next) {
+                    self.with_knowledge(text).await
+                } else {
+                    self.attached.clear();
+                    text
+                };
+                Message::User {
+                    content: text,
+                    attachments: attach.attachments,
+                    steer: false,
+                    typed,
+                }
+            }
         };
-        self.session.messages.push(Message::User { content: text });
+        let message = self.session.messages.len() as u32;
+        // SIDEBAR.md §4: the person went back to before the move and goes on in the project, so the
+        // line stands before this message. Until now the turns could come back, and it with them.
+        if let Some(moved) = &mut self.session.moved {
+            moved.after = moved.after.min(message);
+        }
+        self.session.messages.push(stored);
+        // Without a trace a turn is numbered by its place.
+        let number = self.trace.as_ref().map_or_else(
+            || crate::knowledge::turn_starts(&self.session).len() as u32,
+            |t| t.turn(),
+        );
+        self.checkpoints.begin(&self.session.id, number, message);
+        // What the person went back over since the last message (REWIND.md D15).
+        if top
+            && !self.taken_back_elsewhere()
+            && let Some(note) = self.checkpoints.take_note(&self.session.id)
+        {
+            self.session.messages.push(Message::user(note));
+        }
         self.save().await;
         let reason = self.turn_loop(cancel).await;
         let (model, agent) = (self.effective_model(), self.agent().name.clone());
@@ -4035,9 +5052,12 @@ impl Engine {
             .await;
         self.turn_agent = None;
         self.turn_model = None;
+        self.turn_command = None;
         self.apply_ruleset();
         tracing::info!(reason = ?reason, "turn finished");
         let kc_end = (end_tag(&reason), matches!(reason, TurnEnd::Completed));
+        // D22: nothing of a turn of a chat taken back elsewhere goes to the store or the team.
+        let stale = self.taken_back_elsewhere();
         self.emit(AgentEvent::TurnFinished { reason }).await;
         if let Some(kc) = &self.kc {
             let answer = match self.history().last() {
@@ -4049,7 +5069,9 @@ impl Engine {
             if tier && self.parent_call.is_none() {
                 self.retier(kc, &model);
             }
-            kc.turn_finished(&kc_end.0, &answer, tier);
+            if !stale {
+                kc.turn_finished(&kc_end.0, &answer, tier);
+            }
             kc.turn_ended();
         }
         if let Some(team) = &self.team {
@@ -4057,11 +5079,14 @@ impl Engine {
             // The proposer after the turn's observations are stored; its question goes through
             // the outbox, so it never lands inside the next turn's events (§6.3).
             let (team, kc, session) = (team.clone(), self.kc.clone(), self.session.id.clone());
+            let checkpoints = self.checkpoints.clone();
             self.team_turn = Some(tokio::spawn(async move {
                 if let Some(kc) = kc {
                     kc.settled().await;
                 }
-                team.turn_finished(&session).await;
+                if !checkpoints.stale(&session) {
+                    team.turn_finished(&session).await;
+                }
             }));
         }
         let total = self.session.total_usage;
@@ -4114,7 +5139,9 @@ impl Engine {
             child,
         });
         let evidence = verdict.evidence;
-        if let Some(kc) = self.kc.as_ref().filter(|_| self.parent_call.is_none()) {
+        if let Some(kc) = self.kc.as_ref().filter(|_| self.parent_call.is_none())
+            && !self.taken_back_elsewhere()
+        {
             kc.verdict(&verdict);
         }
         self.emit(AgentEvent::TurnVerdict { verdict }).await;
@@ -4349,30 +5376,109 @@ impl Engine {
             .then(|| format!("required MCP server not connected: {}", failures.join("; ")))
     }
 
-    async fn turn_loop(&mut self, cancel: &CancellationToken) -> TurnEnd {
-        if !self.wait_mcp(cancel).await {
-            return TurnEnd::Interrupted;
+    /// What the next step runs under, the steers that waited applied before it, in order; `None`
+    /// once Esc cancelled `op`. A subagent has no steers of its own: it runs under its caller's step.
+    async fn next_step(
+        &mut self,
+        op: &CancellationToken,
+        step: u32,
+        watch: &mut Watch,
+    ) -> Option<CancellationToken> {
+        if self.parent_call.is_some() {
+            return (!op.is_cancelled()).then(|| op.clone());
+        }
+        while !op.is_cancelled() {
+            match self.steers.take() {
+                Some(steer) => self.steered(steer, op, step, watch).await,
+                None => return Some(self.steers.step(op)),
+            }
+        }
+        None
+    }
+
+    /// The person redirected the turn (§9.2 step 3): their instruction is stored in the same turn,
+    /// and the failure detectors forget the person's own cut (`[A12]`).
+    async fn steered(
+        &mut self,
+        Steer { text, attachments }: Steer,
+        op: &CancellationToken,
+        step: u32,
+        watch: &mut Watch,
+    ) {
+        watch.last_failure = None;
+        // A `/task` whose call had not started does not run.
+        watch.person = None;
+        let cut = std::mem::take(&mut watch.cut);
+        let not_run = std::mem::take(&mut watch.not_run);
+        tracing::info!(step, cancelled = cut.len(), "turn steered");
+        if let Some(trace) = &self.trace {
+            trace.append(&TraceRecord::Note {
+                turn: trace.turn(),
+                text: crate::steer::note(step, &cut, not_run, &text),
+            });
+        }
+        if let Some(web) = &self.web {
+            web.web.note_typed(&self.session.id, &text);
+        }
+        // Before its attachments are read: an ask of theirs belongs to the new instruction, and
+        // every front end closes the cut step's asks at this event.
+        self.emit(AgentEvent::Steered {
+            text: text.clone(),
+            cancelled: cut.len() as u32,
+        })
+        .await;
+        let cancel = self.steers.step(op);
+        let attach = self.resolve(Some(&text), &attachments, &cancel).await;
+        self.count_pages(attach.pages);
+        self.tell_attached(attach.notes, &attach.attachments).await;
+        self.session.messages.push(Message::User {
+            content: format!("{}\n\n{text}{}", crate::steer::REMINDER, attach.section),
+            attachments: attach.attachments,
+            steer: true,
+            typed: None,
+        });
+        self.save().await;
+    }
+
+    /// `op` is what Esc cancels; a steer cancels the step's token only. Every interrupted exit goes
+    /// back to the top, where [`Self::next_step`] tells the two apart (`[A13]`).
+    async fn turn_loop(&mut self, op: &CancellationToken) -> TurnEnd {
+        let mut watch = Watch {
+            noted: self.attached.iter().cloned().collect(),
+            // SUBAGENTS SA6 (§8.1 step 4): the harness's call carries no thinking block, so no
+            // request of this turn asks for thinking (the next turn has it again).
+            person: self.person_task.take(),
+            ..Watch::default()
+        };
+        let person_turn = watch.person.is_some();
+        loop {
+            match self.next_step(op, 0, &mut watch).await {
+                Some(cancel) if self.wait_mcp(&cancel).await => break,
+                Some(_) => {}
+                None => return TurnEnd::Interrupted,
+            }
         }
         if let Some(message) = self.required_mcp_failure() {
             self.error(message.clone()).await;
             return TurnEnd::Failed { message };
         }
         self.discover_model().await;
-        let mut watch = Watch {
-            noted: self.attached.iter().cloned().collect(),
-            ..Watch::default()
-        };
         let mut reminded = false;
         let mut continuations = 0u32;
         let mut cut_off = 0u32;
         let mut step = 0u32;
-        loop {
+        'turn: loop {
+            let Some(cancel) = self.next_step(op, step, &mut watch).await else {
+                return TurnEnd::Interrupted;
+            };
             step += 1;
             self.emit(AgentEvent::StepStarted { step }).await;
             let agent = self.agent().clone();
-            let last_step = agent.steps.is_some_and(|max| step >= max);
+            // SUBAGENTS SA3 (§5.2): a capped child gets one last step, tools off.
+            let last_step = agent.steps.is_some_and(|max| step >= max)
+                || self.stop.as_ref().is_some_and(|s| s.soft());
             let mut overflow_retried = false;
-            let mut thinking_off = false;
+            let mut thinking_off = person_turn;
             let (out, registry, mcp_names) = loop {
                 let model = self.effective_model();
                 let (window, max_output) = self.limits(&model);
@@ -4381,15 +5487,42 @@ impl Engine {
                     window,
                     max_output,
                     &self.config.compaction,
-                ) && let Err(e) = self.compact(true, cancel).await
+                ) && let Err(e) = self.compact(true, &cancel).await
                 {
+                    if matches!(e, StepError::Interrupted(_)) {
+                        continue 'turn;
+                    }
                     return end_reason(e);
                 }
                 self.plan_reminder(step);
                 let approved = self.approved_installed().await;
-                let (request, registry, mcp_names) =
+                let (request, mut registry, mcp_names) =
                     self.build_request(&agent, last_step, thinking_off, &approved);
-                match self.call_model(request, cancel, true, !last_step).await {
+                if let Some((name, brief)) = watch.person.take() {
+                    // §8.1 step 2: the harness, not the model, makes the first step, with the
+                    // person's list also when the model is offered no `task` (`[B19]`).
+                    registry.retain(|tool| tool != keys::TASK);
+                    let _ = registry.register(Arc::new(TaskTool {
+                        ctx: self.child_context(&agent),
+                        agents: crate::task::person_agents(&self.agents, &agent),
+                        person: true,
+                    }));
+                    let call = ToolCall {
+                        id: format!("call_person_{:016x}", random_u64()),
+                        name: keys::TASK.to_owned(),
+                        arguments: serde_json::json!({ "prompt": brief, "subagent_type": name })
+                            .to_string(),
+                    };
+                    let out = StepOutput {
+                        content: String::new(),
+                        reasoning: String::new(),
+                        calls: vec![call],
+                        usage: None,
+                        finish: Some(FinishReason::ToolCalls),
+                    };
+                    break (out, registry, mcp_names);
+                }
+                match self.call_model(request, &cancel, true, !last_step).await {
                     Ok(out)
                         if out.finish == Some(FinishReason::Length)
                             && out.content.trim().is_empty()
@@ -4411,12 +5544,15 @@ impl Engine {
                                 tool_calls: Vec::new(),
                             });
                         }
-                        return TurnEnd::Interrupted;
+                        continue 'turn;
                     }
                     Err(StepError::Overflow(message)) if !overflow_retried => {
                         overflow_retried = true;
                         self.learn_window(&self.effective_model(), &message);
-                        if let Err(e) = self.compact(true, cancel).await {
+                        if let Err(e) = self.compact(true, &cancel).await {
+                            if matches!(e, StepError::Interrupted(_)) {
+                                continue 'turn;
+                            }
                             return end_reason(e);
                         }
                     }
@@ -4448,6 +5584,9 @@ impl Engine {
             if let Some(usage) = out.usage {
                 self.session.last_usage = usage;
                 add_usage(&mut self.session.total_usage, usage);
+                if let Some(stop) = &self.stop {
+                    stop.add(usage);
+                }
             }
 
             let mut rejected = false;
@@ -4464,7 +5603,7 @@ impl Engine {
             } else if !calls.is_empty() {
                 *lock(&self.todos) = self.session.todos.clone();
                 let results = self
-                    .run_tools(&calls, &registry, &mcp_names, cancel, &mut watch)
+                    .run_tools(&calls, &registry, &mcp_names, &cancel, &mut watch)
                     .await;
                 let child = std::mem::take(&mut *lock(&self.child_usage));
                 add_usage(&mut self.session.total_usage, child);
@@ -4492,7 +5631,7 @@ impl Engine {
             .await;
 
             if cancel.is_cancelled() {
-                return TurnEnd::Interrupted;
+                continue;
             }
             if truncated {
                 // Never `Completed`: the answer is not finished. Ask for the rest, up to the bound.
@@ -4509,9 +5648,9 @@ impl Engine {
                     kind: ReminderKind::CutOff,
                 })
                 .await;
-                self.session.messages.push(Message::User {
-                    content: CUT_OFF_REMINDER.to_owned(),
-                });
+                self.session
+                    .messages
+                    .push(Message::user(CUT_OFF_REMINDER.to_owned()));
                 continue;
             }
             cut_off = 0;
@@ -4568,14 +5707,14 @@ impl Engine {
                         };
                     }
                     match self
-                        .turn_end_hooks(&answer, &mut continuations, cancel)
+                        .turn_end_hooks(&answer, &mut continuations, &cancel)
                         .await
                     {
                         Some(content) => {
-                            self.session.messages.push(Message::User { content });
+                            self.session.messages.push(Message::user(content));
                             continue;
                         }
-                        None if cancel.is_cancelled() => return TurnEnd::Interrupted,
+                        None if cancel.is_cancelled() => continue,
                         None => match self.verdict_reminder(&watch.sent) {
                             Some(content) => {
                                 watch.sent.insert(ReminderKind::Verdict);
@@ -4583,7 +5722,7 @@ impl Engine {
                                     kind: ReminderKind::Verdict,
                                 })
                                 .await;
-                                self.session.messages.push(Message::User { content });
+                                self.session.messages.push(Message::user(content));
                                 continue;
                             }
                             None => return TurnEnd::Completed,
@@ -4592,7 +5731,7 @@ impl Engine {
                 };
                 watch.sent.insert(kind);
                 self.emit(AgentEvent::Reminder { kind }).await;
-                self.session.messages.push(Message::User { content });
+                self.session.messages.push(Message::user(content));
                 continue;
             }
             if rejected {
@@ -4653,10 +5792,14 @@ impl Engine {
         let mut mcp_names = HashSet::new();
         let mut mcp_instructions = Vec::new();
         let mode = *lock(&self.mode);
+        // `[B12]`: no server reaches a shared child, whenever it connects or whatever it lists.
         // T103-005: an unattended review only looks, so it is offered no MCP tool.
         let review_alone = agent.name == crate::agent::REVIEW_AGENT
             && matches!(mode, PermissionMode::Yolo | PermissionMode::Auto);
-        for manager in lock(&self.mcp).iter().filter(|_| !review_alone) {
+        for manager in lock(&self.mcp)
+            .iter()
+            .filter(|_| !review_alone && !self.shared)
+        {
             for tool in manager.tools() {
                 let name = tool.name().to_owned();
                 if registry.register(tool).is_ok() {
@@ -4667,11 +5810,17 @@ impl Engine {
         }
         let plan = mode == PermissionMode::Plan;
         if self.parent_call.is_none() {
-            let agents = delegatable(&self.agents, agent);
+            let agents = delegatable(
+                &self.agents,
+                agent,
+                self.config.subagents.explore,
+                profile.delegates,
+            );
             if !agents.is_empty() {
                 let _ = registry.register(Arc::new(TaskTool {
                     ctx: self.child_context(agent),
                     agents,
+                    person: false,
                 }));
             }
             // Top level only: a child never presents a plan or asks (v0.2.1 §B5).
@@ -4700,6 +5849,17 @@ impl Engine {
                     mode: self.mode.clone(),
                 }));
             }
+        }
+        // 0.3.2 (§8.3, `[A8]`): a person is there and sees the whole snippet; never a child, never
+        // in plan mode.
+        if let Some(commands) = self.commands.as_ref().filter(|_| !plan)
+            && {
+                let c = lock(commands);
+                c.snippet_ask && c.config_write
+            }
+            && let Some(tool) = crate::snippets::tool(commands)
+        {
+            let _ = registry.register(tool);
         }
         // Top level, and only while there is another saved session to search (AG4).
         if let Some(commands) = &self.commands
@@ -4779,6 +5939,12 @@ impl Engine {
                 third_party,
             }));
         }
+        // SUBAGENTS `[B1]`: an agent with a fixed list keeps only those tools in the registry
+        // `run_tool` reads, so no rule of any layer offers or runs another.
+        if let Some(only) = agent.only {
+            registry.retain(|name| only.contains(&name));
+            mcp_instructions.clear();
+        }
         let mut tools = registry.definitions(&visible);
         // D1/D2 of docs/research/soul-prompt.md: what the request really offers decides the parts.
         let sent = profile.tools != Some(false);
@@ -4793,6 +5959,9 @@ impl Engine {
             session_search: has(&tools, crate::session_search::NAME),
             web: has(&tools, keys::WEB_SEARCH) && has(&tools, keys::WEBFETCH),
             team: self.team.is_some() && has(&tools, crate::knowledge::NAME),
+            snippet: has(&tools, keys::SNIPPET),
+            server_prompts: self.commands.is_some()
+                && lock(&self.mcp).iter().any(|m| m.offers_prompts()),
         });
         if map.is_some() {
             for tool in &mut tools {
@@ -4808,19 +5977,26 @@ impl Engine {
 
         let env = EnvInfo {
             cwd: self.cwd.clone(),
-            project_root: self.project_root.clone(),
-            is_git_repo: self.project_root.join(".git").exists(),
+            project_root: (!self.no_project).then(|| self.project_root.clone()),
+            is_git_repo: !self.no_project && self.project_root.join(".git").exists(),
             platform: std::env::consts::OS.to_owned(),
             date: today(),
             model: model.clone(),
         };
         // The nudge only where the TUI offers the tool (not hidden by a deny, as for `/learn`).
         let questions = self.questions && tools.iter().any(|t| t.name == keys::ASK_USER);
+        // §2.4: `instructions: false` leaves out `AGENTS.md`, `learned.md`, the instruction files
+        // and the MCP instructions.
+        let (instructions, mcp_instructions) = if agent.instructions {
+            (self.instructions.as_slice(), mcp_instructions.as_slice())
+        } else {
+            (&[][..], &[][..])
+        };
         let mut system = build_system_prompt(
             agent,
             &env,
-            &self.instructions,
-            &mcp_instructions,
+            instructions,
+            mcp_instructions,
             questions,
             ov.prompt_addendum.as_deref(),
         );
@@ -4862,11 +6038,14 @@ impl Engine {
             },
             m => m.clone(),
         }));
+        crate::blobs::Blobs::beside(&self.store).fill(
+            &self.session.id,
+            &mut messages,
+            profile.images,
+        );
         if last_step {
             // A user message: an assistant one reads as the model's own words and gets continued.
-            messages.push(Message::User {
-                content: MAX_STEPS_PROMPT.to_owned(),
-            });
+            messages.push(Message::user(MAX_STEPS_PROMPT.to_owned()));
         }
         let mut request = ChatRequest {
             chat: self.chat().to_owned(),
@@ -4896,6 +6075,19 @@ impl Engine {
         for field in &profile.rejects {
             request.without_param(field);
         }
+        // V0.3.2-PART-B.md §3.1: `/context` says where this request's window goes.
+        if let Some(commands) = &self.commands {
+            crate::commands::context::parts(
+                commands,
+                &crate::commands::context::Built {
+                    request: &request,
+                    mcp_tools: &mcp_names,
+                    memory: &self.memory,
+                    map: kc.map_or("", |kc| kc.map()),
+                    images: profile.images,
+                },
+            );
+        }
         (request, registry, mcp_names)
     }
 
@@ -4921,6 +6113,14 @@ impl Engine {
                 request.without_param(name);
             }
         }
+        let provider = self.config.parse_model_ref(&reference).0;
+        if self.parent_call.is_some() && crate::task::parallel(&self.config, &provider) == 1 {
+            // shortcut: the wait counts against the child's seconds; only a fallback waits here.
+            tokio::select! {
+                _ = cancel.cancelled() => return Err(StepError::Interrupted(Box::default())),
+                _ = self.single.get_or_init(|| self.gate.single.clone().lock_owned()) => {}
+            }
+        }
         let mut failures = 0;
         let mut retries = 0;
         let mut rate_limited_since = None;
@@ -4940,7 +6140,7 @@ impl Engine {
                     );
                     return Ok(out);
                 }
-                Err(None) => return Err(StepError::Interrupted(out)),
+                Err(None) => return Err(StepError::Interrupted(Box::new(out))),
                 Err(Some((error, true))) if !(stream_retryable(&error) && out.calls.is_empty()) => {
                     tracing::warn!(model = %request.model, error = %error, "model stream failed");
                     return Err(StepError::Failed(error.to_string()));
@@ -4981,6 +6181,7 @@ impl Engine {
                     return Err(StepError::Unavailable(reference, text));
                 }
                 ProviderError::RateLimited { retry_after, .. } => {
+                    self.one_child_at_a_time(&reference).await;
                     let since = *rate_limited_since.get_or_insert_with(tokio::time::Instant::now);
                     let waited = since.elapsed();
                     let left = RATE_LIMIT_BUDGET.saturating_sub(waited);
@@ -5021,9 +6222,24 @@ impl Engine {
             .await;
             tokio::select! {
                 // The failed attempt's output is not kept (it is not in history).
-                _ = cancel.cancelled() => return Err(StepError::Interrupted(StepOutput::default())),
+                _ = cancel.cancelled() => return Err(StepError::Interrupted(Box::default())),
                 _ = tokio::time::sleep(delay) => {}
             }
+        }
+    }
+
+    /// SUBAGENTS SA4 (§6.3): a child's request to `reference` was rate limited: from now on one
+    /// child at a time in this session, said once. Nothing to change or say where the provider's
+    /// limit is one already.
+    async fn one_child_at_a_time(&self, reference: &str) {
+        let (provider, _) = self.config.parse_model_ref(reference);
+        if self.parent_call.is_some()
+            && crate::task::parallel(&self.config, &provider) > 1
+            && self.gate.lower()
+        {
+            // About the chat, not the child's work: a top-level event.
+            let message = hae_protocol::text::SUBAGENTS_ONE_AT_A_TIME.to_owned();
+            let _ = self.events.send(AgentEvent::Error { message }).await;
         }
     }
 
@@ -5125,11 +6341,19 @@ impl Engine {
         // T75-005: a call that can change something starts only after every earlier call of the
         // step has finished, and later calls wait for it; neighbouring looks still overlap.
         let order: Vec<usize> = others.into_iter().chain(exits).collect();
+        let beside: Vec<bool> = calls.iter().map(|c| self.runs_beside(c)).collect();
         let mut results: Vec<_> = calls.iter().map(|_| None).collect();
         let mut rejected = false;
-        for batch in order.chunk_by(|&a, &b| only_looks(&calls[a]) && only_looks(&calls[b])) {
+        for batch in order.chunk_by(|&a, &b| beside[a] && beside[b]) {
             // A rejection without feedback ends the turn: nothing still waiting runs or asks.
             let stop = rejected;
+            // Cut by a steer (`[A13]`): what has not started does not run, and waits no grace.
+            if cancel.is_cancelled() && self.steers.cut() {
+                for &i in batch {
+                    results[i] = Some(self.not_run(&calls[i]).await);
+                }
+                continue;
+            }
             let done =
                 join_all(batch.iter().map(|&i| {
                     self.run_tool(&calls[i], doom[i], stop, registry, mcp_names, cancel)
@@ -5140,11 +6364,28 @@ impl Engine {
                 results[i] = Some(result);
             }
         }
-        let results = results.into_iter().flatten();
+        let results: Vec<_> = results.into_iter().flatten().collect();
+        // A call the person's steer cut counts for no detector (`[A12]`).
+        let kept = watch.recent.len() - calls.len();
+        watch.recent.truncate(kept);
+        for ((_, _, _, _, display), signature) in results.iter().zip(&signatures) {
+            if display.cut == Cut::No {
+                watch.recent.push(signature.clone());
+            }
+        }
         let mut out = Vec::with_capacity(calls.len());
         for ((call, (mut content, rejected, is_error, failed, display)), signature) in
             calls.iter().zip(results).zip(signatures)
         {
+            match display.cut {
+                Cut::No => {}
+                Cut::Running => watch.cut.push(call.name.clone()),
+                Cut::NotRun => watch.not_run += 1,
+            }
+            if display.cut != Cut::No {
+                out.push((content, rejected, display));
+                continue;
+            }
             if is_error {
                 *watch.failures.entry(signature.clone()).or_default() += 1;
             }
@@ -5205,6 +6446,34 @@ impl Engine {
             out.push((content, rejected, display));
         }
         out
+    }
+
+    /// Whether `call` may run beside its neighbours: a look, or a `task` whose every child can
+    /// only look (SUBAGENTS SA4; `task`'s own gate counts them). Any other `task` waits its turn.
+    fn runs_beside(&self, call: &ToolCall) -> bool {
+        if only_looks(call) {
+            return true;
+        }
+        if !call.name.eq_ignore_ascii_case(keys::TASK) || self.parent_call.is_some() {
+            return false;
+        }
+        let args: serde_json::Value = serde_json::from_str(&call.arguments).unwrap_or_default();
+        let items = (args["tasks"].as_array()).map_or_else(|| vec![&args], |t| t.iter().collect());
+        let offered = delegatable(
+            &self.agents,
+            self.agent(),
+            self.config.subagents.explore,
+            self.profile(&self.effective_model()).delegates,
+        );
+        let context = self.child_context(self.agent());
+        !items.is_empty()
+            && items.iter().all(|item| {
+                let name = item["subagent_type"].as_str().or(match offered.as_slice() {
+                    [(only, _)] => Some(only),
+                    _ => None,
+                });
+                name.is_some_and(|n| offered.iter().any(|(o, _)| o == n) && context.read_only(n))
+            })
     }
 
     /// R1 with RETR B (`knowledge.hint`): the map's answer for `call` when it is a `grep` or
@@ -5322,6 +6591,22 @@ impl Engine {
         text + &block.text
     }
 
+    /// The result of a call a steer came before: nothing ran, so the trace has no call of it.
+    async fn not_run(&self, call: &ToolCall) -> (String, bool, bool, bool, Display) {
+        let output = crate::steer::NOT_RUN.to_owned();
+        self.emit(AgentEvent::ToolCallFinished {
+            call_id: call.id.clone(),
+            title: call.name.clone(),
+            output: output.clone(),
+            is_error: true,
+            metadata: serde_json::Value::Null,
+        })
+        .await;
+        let mut display = Display::of(&call.name, true, &serde_json::Value::Null);
+        display.cut = Cut::NotRun;
+        (output, false, true, false, display)
+    }
+
     /// `doom`: `Some(failures so far)` when the doom-loop guard must ask first. Returns
     /// `(content, rejected without feedback, is_error, failed)`; failed is an error other than a
     /// rejection or deny, or a non-zero exit; and the display data its tool message keeps.
@@ -5373,7 +6658,7 @@ impl Engine {
             }
             if let Some(failures) = doom {
                 lock(&self.turn_record).doom_asks += 1;
-                gate.ask(PermissionAsk {
+                let ask = gate.ask(PermissionAsk {
                     permission: keys::DOOM_LOOP.to_owned(),
                     patterns: vec![call.name.clone()],
                     always: vec![call.name.clone()],
@@ -5382,8 +6667,12 @@ impl Engine {
                         "arguments": call.arguments,
                         "failures": failures,
                     }),
-                })
-                .await?;
+                });
+                // A `task` call is waited for after a cancel (below); its dialog closes now.
+                tokio::select! {
+                    _ = tool_cancel.cancelled() => return Err(ToolError::Cancelled),
+                    asked = ask => asked?,
+                }
             }
             // The registry's error lists the tools that exist. A name that means "I am done" is
             // no tool, and the model must learn that replying without a call is how it ends (T19-002).
@@ -5413,6 +6702,7 @@ impl Engine {
                 call_id: call.id.clone(),
                 project_root: self.project_root.clone(),
                 cwd: self.cwd.clone(),
+                no_project: self.no_project,
                 cancel: tool_cancel.clone(),
                 permissions: gate.clone(),
                 todos: self.todos.clone(),
@@ -5422,9 +6712,19 @@ impl Engine {
             let output = tool.execute(args, ctx).await?;
             Ok::<_, ToolError>((tool.name().to_owned(), output))
         };
+        // SUBAGENTS SA3 `[B9]`: a cancelled `task` call is waited for a little, so its child
+        // ends `Interrupted` and writes its trace record and ledger line before it is dropped.
+        let grace = if keys::is_task(&call.name) {
+            crate::task::HARD_GRACE
+        } else {
+            Duration::ZERO
+        };
         let result = tokio::select! {
             biased;
-            _ = tool_cancel.cancelled() => Err(ToolError::Cancelled),
+            _ = async {
+                tool_cancel.cancelled().await;
+                tokio::time::sleep(grace).await;
+            } => Err(ToolError::Cancelled),
             r = execute => r,
         };
         let rejected = matches!(result, Err(ToolError::Rejected { feedback: None }));
@@ -5435,10 +6735,17 @@ impl Engine {
                 result,
                 Err(ToolError::Rejected { .. } | ToolError::PermissionDenied { .. })
             );
-        let ran = result.is_ok() && !cancel.is_cancelled();
+        // A steer keeps what had finished before it came. A `task` call ends after the cut, not
+        // before it.
+        let cancelled = cancel.is_cancelled();
+        let steered = cancelled && self.steers.cut();
+        let finished = !matches!(result, Err(ToolError::Cancelled)) && !keys::is_task(&call.name);
+        let cancelled = cancelled && !(steered && finished);
+        let cut = steered && cancelled;
+        let ran = result.is_ok() && !cancelled;
         let null = serde_json::Value::Null;
         let (title, output, is_error, metadata) = match result {
-            _ if cancel.is_cancelled() => (
+            _ if cancelled => (
                 call.name.clone(),
                 ToolError::Cancelled.to_string(),
                 true,
@@ -5465,18 +6772,20 @@ impl Engine {
                 };
                 (title, output, false, metadata)
             }
-            Err(e) => (call.name.clone(), e.to_string(), true, null),
+            Err(e) => {
+                let error = crate::permission::hide_held(&e.to_string(), &self.secrets);
+                (call.name.clone(), error, true, null)
+            }
         };
-        // T76-001: the picture goes to the history only, never to events, hooks or the trace.
+        // T76-001: the picture never goes to hooks or the trace; the event gets its reference. Only
+        // `read` and an MCP tool (AT8) return one; it is taken whatever the call was named, so the
+        // bytes cannot pass under a name spelt in another case.
         let mut metadata = metadata;
-        let image = call
-            .name
-            .eq_ignore_ascii_case("read")
-            .then(|| metadata.as_object_mut()?.remove("image"))
-            .flatten();
+        let image = metadata.as_object_mut().and_then(|m| m.remove("image"));
         // Before the LSP block and `post_tool` hooks, which do not change what the call did.
         let scanned = match scan_since {
-            Some(since) if ran => {
+            // A cut command may have changed files before it stopped, and the turn has a verdict.
+            Some(since) if ran || cut => {
                 let (root, ignore) = (self.project_root.clone(), self.config.verify.ignore.clone());
                 let rules = (!planning).then(|| lock(&self.planning.turn_since).unwrap_or(since));
                 let protected = self.protected_paths();
@@ -5527,6 +6836,40 @@ impl Engine {
             self.post_tool_hooks(call, input, output, is_error, &metadata, cancel)
                 .await
         };
+        // What a diagnostic or a hook added.
+        let output = crate::permission::hide_held(&output, &self.secrets);
+        // SUBAGENTS SA2 (§4.4): whatever `verify.trace` says.
+        if let Some(log) = &self.child_log {
+            let name = call.name.to_lowercase();
+            let path = |key: &str| {
+                metadata[key]
+                    .as_str()
+                    .map(|p| trace::relative(&self.cwd.join(p), &self.project_root))
+            };
+            let arg = match name.as_str() {
+                "bash" => args["command"]
+                    .as_str()
+                    .map(|c| trace::redact_command(c, &self.secret_names())),
+                _ => ["filePath", "pattern", "path", "url", "query", "name"]
+                    .iter()
+                    .find_map(|k| args[*k].as_str().map(str::to_owned)),
+            };
+            let read = (name == "read" && ran && !is_error)
+                .then(|| path("filepath"))
+                .flatten();
+            let changed: Vec<String> = match name.as_str() {
+                "write" | "edit" if ran && !is_error => path("filepath").into_iter().collect(),
+                "bash" => tree.as_ref().map(|t| t.changed.clone()).unwrap_or_default(),
+                _ => Vec::new(),
+            };
+            lock(log).call(
+                &call.name,
+                arg.as_deref().unwrap_or(""),
+                is_error,
+                read,
+                &changed,
+            );
+        }
         if let Some(trace) = &self.trace {
             let patterns = lock(&gate.bash_patterns).clone();
             let record = self.call_record(
@@ -5539,6 +6882,7 @@ impl Engine {
                     patterns: &patterns,
                     tree,
                     ran,
+                    cut,
                     declined,
                     is_error,
                     mcp: mcp_names.contains(&call.name),
@@ -5559,11 +6903,14 @@ impl Engine {
                     args: &args,
                     server,
                 };
-                kc.call_with(&record, session, facts);
+                if !self.checkpoints.stale(session) {
+                    kc.call_with(&record, session, facts);
+                }
             }
         }
-        let failed =
-            (is_error && !declined) || metadata["exit"].as_i64().is_some_and(|code| code != 0);
+        let exit = metadata["exit"].as_i64();
+        let failed = (is_error && !declined)
+            || (exit.is_some_and(|code| code != 0) && !(exit == Some(1) && found_nothing(&args)));
         lock(&self.turn_record).tool(
             &call.name,
             registry.get(&call.name).is_some(),
@@ -5578,7 +6925,14 @@ impl Engine {
             "tool call finished"
         );
         let mut display = Display::of(&title, is_error, &metadata);
+        if cut {
+            display.cut = Cut::Running;
+        }
         if let Some(image) = image {
+            let image = self.keep_picture(image).await;
+            if image.get("data").is_none() {
+                metadata["image"] = image.clone();
+            }
             display.metadata["image"] = image;
         }
         self.emit(AgentEvent::ToolCallFinished {
@@ -5605,6 +6959,10 @@ impl Engine {
         let (class, paths) = match name.as_str() {
             // Never ran: a rejection, deny or `pre_tool` block is the user's decision, not a run.
             _ if facts.declined => (CallClass::Other, Vec::new()),
+            // Cut by a steer: no failed check of the turn's, unless it changed files.
+            _ if facts.cut && facts.tree.as_ref().is_none_or(|t| t.count == 0) => {
+                (CallClass::Other, Vec::new())
+            }
             "write" | "edit" if facts.ran => (CallClass::Change, filepath().into_iter().collect()),
             "read" => (CallClass::Read, filepath().into_iter().collect()),
             "glob" | "grep" | "list" => (
@@ -5625,13 +6983,7 @@ impl Engine {
         let command = (name == "bash")
             .then(|| facts.args["command"].as_str())
             .flatten()
-            .map(|c| {
-                let secrets: Vec<String> = (self.key_names.iter())
-                    .cloned()
-                    .chain(self.config.provider_key_names())
-                    .collect();
-                trace::redact_command(c, &secrets)
-            });
+            .map(|c| trace::redact_command(c, &self.secret_names()));
         TraceRecord::Call {
             turn: trace.turn(),
             step: lock(&self.turn_record).steps,
@@ -5658,6 +7010,14 @@ impl Engine {
         }
     }
 
+    /// Names whose values a recorded command must not show.
+    fn secret_names(&self) -> Vec<String> {
+        (self.key_names.iter())
+            .cloned()
+            .chain(self.config.provider_key_names())
+            .collect()
+    }
+
     /// The parts a subagent of this engine shares; `agent` is the calling agent.
     fn child_context(&self, agent: &AgentProfile) -> ChildContext {
         let floor = self.floor(&agent.name);
@@ -5672,11 +7032,15 @@ impl Engine {
         ChildContext {
             config: self.config.clone(),
             project_root: self.project_root.clone(),
+            no_project: self.no_project,
+            project_agent_models: self.project_agent_models.clone(),
+            warned_models: self.warned_models.clone(),
             rejected: self.rejected.clone(),
             knowledge: self.knowledge.clone(),
             provider: self.provider.clone(),
             tools: self.tools.clone(),
             store: self.store.clone(),
+            checkpoints: self.checkpoints.clone(),
             cwd: self.cwd.clone(),
             spill_dir: self.spill_dir.clone(),
             agents: self.agents.clone(),
@@ -5697,8 +7061,10 @@ impl Engine {
             session_id: self.session.id.clone(),
             model: self.effective_model(),
             thinking: self.session.thinking,
-            subagents: self.subagents.clone(),
+            steers: self.steers.clone(),
+            gate: self.gate.clone(),
             usage: self.child_usage.clone(),
+            turn_children: self.turn_children.clone(),
             skills: self.skills.clone(),
             installed: self.installed.clone(),
             trace: self.trace.clone(),
@@ -5727,7 +7093,7 @@ impl Engine {
             .iter_mut()
             .rev()
             .find_map(|m| match m {
-                Message::User { content } | Message::Tool { content, .. } => Some(content),
+                Message::User { content, .. } | Message::Tool { content, .. } => Some(content),
                 _ => None,
             });
         if let Some(content) = newest {
@@ -5773,17 +7139,15 @@ impl Engine {
             model,
             messages: vec![
                 Message::System {
-                    content: COMPACTION_PROMPT.to_owned(),
+                    content: format!("{COMPACTION_PROMPT} {QUOTED_RULE}"),
                 },
-                Message::User {
-                    content: match focus {
-                        Some(focus) => format!(
-                            "{}{SUMMARY_PROMPT}\n\nThe user asked the summary to focus on: {focus}",
-                            transcript(self.history())
-                        ),
-                        None => format!("{}{SUMMARY_PROMPT}", transcript(self.history())),
-                    },
-                },
+                Message::user(match focus {
+                    Some(focus) => format!(
+                        "{}{SUMMARY_PROMPT}\n\nThe user asked the summary to focus on: {focus}",
+                        transcript(self.history())
+                    ),
+                    None => format!("{}{SUMMARY_PROMPT}", transcript(self.history())),
+                }),
             ],
             ..ChatRequest::default()
         };
@@ -5822,6 +7186,13 @@ impl Engine {
             reasoning: None,
             tool_calls: Vec::new(),
         });
+        // Going back past this summary uses the one before it. A chat compacted before 0.3.2 has
+        // only its last.
+        let session = &mut self.session;
+        if session.summaries.is_empty() {
+            session.summaries.extend(session.summary_index);
+        }
+        session.summaries.push(session.messages.len() - 1);
         self.session.summary_index = Some(self.session.messages.len() - 1);
         // The summary may drop the reminder: tell the model again if plan mode is on.
         self.told_plan.store(false, Ordering::SeqCst);
@@ -5835,9 +7206,9 @@ impl Engine {
             });
         }
         if auto {
-            self.session.messages.push(Message::User {
-                content: CONTINUE_PROMPT.to_owned(),
-            });
+            self.session
+                .messages
+                .push(Message::user(CONTINUE_PROMPT.to_owned()));
         }
         self.session.last_usage = Usage::default();
         self.save().await;
@@ -5850,6 +7221,7 @@ pub(crate) fn add_usage(total: &mut Usage, usage: Usage) {
     total.completion_tokens += usage.completion_tokens;
     total.reasoning_tokens += usage.reasoning_tokens;
     total.total_tokens += usage.total_tokens;
+    total.cached_tokens += usage.cached_tokens;
 }
 
 /// Hooks (docs/design/V0.1-EXTENSIONS.md §B4): the trust check and the four call sites.
@@ -5883,7 +7255,7 @@ impl Engine {
             "hook_event_name": event.as_str(),
             "session_id": self.session.id,
             "cwd": self.cwd,
-            "project_dir": self.project_root,
+            "project_dir": (!self.no_project).then_some(&self.project_root),
             "agent": self.agent().name,
             "model": self.effective_model(),
         });
@@ -6224,7 +7596,7 @@ fn end_message(error: StepError) -> String {
 
 /// Remove `<tool_call>…</tool_call>` blocks, and a cut-off call (`<tool_call>` then `<function=`)
 /// through the end of the text. Any other `<tool_call>` is prose and stays, with the text after it.
-fn strip_tool_markup(text: &str) -> String {
+pub(crate) fn strip_tool_markup(text: &str) -> String {
     const OPEN: &str = "<tool_call>";
     const CLOSE: &str = "</tool_call>";
     let mut kept = String::new();
@@ -6417,15 +7789,24 @@ fn provider_tier(
     crate::knowledge_model::ProviderTier::new(provider, model).with_route(route, Vec::new())
 }
 
-fn session_trace(config: &Config, store: &SessionStore, session: &Session) -> Option<Arc<Trace>> {
-    let header = TraceHeader {
+fn trace_header(config: &Config, session: &Session) -> TraceHeader {
+    TraceHeader {
         v: TRACE_FORMAT_VERSION,
         session: session.id.clone(),
         model: config.model_ref(&session.provider, &session.model),
         agent: session.agent.clone(),
         protocol_version: hae_protocol::PROTOCOL_VERSION,
         started_at: now_secs(),
-    };
+    }
+}
+
+fn session_trace(
+    config: &Config,
+    store: &SessionStore,
+    session: &Session,
+    checkpoints: &Arc<Checkpoints>,
+) -> Option<Arc<Trace>> {
+    let header = trace_header(config, session);
     match store.dir.parent() {
         Some(data) if config.verify.trace => Some(Trace::new(
             data.join("traces").join(format!("{}.jsonl", session.id)),
@@ -6434,12 +7815,24 @@ fn session_trace(config: &Config, store: &SessionStore, session: &Session) -> Op
         _ if config.verify.report => Some(Trace::in_memory(header)),
         _ => None,
     }
-    .map(Arc::new)
+    .map(|trace| {
+        trace.guard(checkpoints.clone());
+        Arc::new(trace)
+    })
 }
 
 /// `ses_<time><random>`, the id of a new session.
 pub(crate) fn new_session_id() -> String {
     format!("ses_{:012x}{:08x}", now_secs(), random_u64() as u32)
+}
+
+/// SIDEBAR.md D11: a chat `hae` made in the home folder is one with no folder from its next save on.
+/// A chat of any other project stays where it is (R26).
+fn adopt(session: &mut Session, no_project: &Path, home: &Path) {
+    let of_home = |p: &PathBuf| p == home || std::env::home_dir().is_some_and(|h| *p == h);
+    if session.project.as_ref().is_some_and(of_home) {
+        session.project = Some(no_project.to_path_buf());
+    }
 }
 
 fn told_plan(session: &Session) -> bool {
@@ -6449,7 +7842,7 @@ fn told_plan(session: &Session) -> bool {
             .iter()
             .enumerate()
             .filter_map(|(i, m)| match m {
-                Message::User { content } | Message::Tool { content, .. } => {
+                Message::User { content, .. } | Message::Tool { content, .. } => {
                     content.rfind(text).map(|at| (i, at))
                 }
                 _ => None,
@@ -6460,6 +7853,25 @@ fn told_plan(session: &Session) -> bool {
         (Some(on), Some(off)) => on > off,
         (on, _) => on.is_some(),
     }
+}
+
+/// The rules `agent`'s session rules cannot loosen: hae's defaults with the allow
+/// for its own folders ([`Engine::own_folders`]), a built-in's own rules, then the non-project
+/// ones, which may loosen those (T25-003, T27-008, T30-006).
+fn floor(
+    agent: &str,
+    own_folders: Vec<PermissionRule>,
+    trusted: &Ruleset,
+    trusted_agents: &BTreeMap<String, Ruleset>,
+) -> Ruleset {
+    let mut floor = default_ruleset();
+    floor.0.extend(own_folders);
+    floor.0.extend(builtin_rules(agent));
+    floor.0.extend(trusted.0.iter().cloned());
+    if let Some(rules) = trusted_agents.get(agent) {
+        floor.0.extend(rules.0.iter().cloned());
+    }
+    floor
 }
 
 /// Whether a call only looks, so it may run beside its neighbours (T75-005). Every other tool,
@@ -6490,7 +7902,7 @@ fn permission_key(tool: &str) -> &str {
 }
 
 /// The subagent session a trace record belongs to (`None` for the top level).
-fn record_child(record: &TraceRecord) -> Option<&str> {
+pub(crate) fn record_child(record: &TraceRecord) -> Option<&str> {
     match record {
         TraceRecord::Turn { child, .. }
         | TraceRecord::Call { child, .. }
@@ -6498,7 +7910,11 @@ fn record_child(record: &TraceRecord) -> Option<&str> {
         | TraceRecord::Reminder { child, .. }
         | TraceRecord::Compaction { child, .. }
         | TraceRecord::Verdict { child, .. } => child.as_deref(),
-        TraceRecord::Subagent { .. } | TraceRecord::Check { .. } | TraceRecord::Note { .. } => None,
+        TraceRecord::Subagent { .. }
+        | TraceRecord::Check { .. }
+        | TraceRecord::Note { .. }
+        | TraceRecord::Rewind { .. }
+        | TraceRecord::Redo { .. } => None,
     }
 }
 
@@ -7042,6 +8458,8 @@ mod t33 {
             knowledge: None,
             team: None,
             images: false,
+            no_project: false,
+            kept: Default::default(),
         };
         let edit = PermissionAsk {
             permission: keys::EDIT.into(),
@@ -7098,6 +8516,8 @@ mod t33 {
             knowledge: None,
             team: None,
             images: false,
+            no_project: false,
+            kept: Default::default(),
         };
         let edit = PermissionAsk {
             permission: keys::EDIT.into(),
@@ -7186,6 +8606,8 @@ mod t33 {
             knowledge: None,
             team: None,
             images: false,
+            no_project: false,
+            kept: Default::default(),
         };
         let edit = PermissionAsk {
             permission: keys::EDIT.into(),
@@ -7267,6 +8689,8 @@ mod mode_tests {
             trust_screen: true,
             config_write: true,
             config_reload: None,
+            snippet_ask: false,
+            uploads: Default::default(),
             web: None,
             knowledge: None,
             team: None,
@@ -7309,6 +8733,13 @@ mod mode_tests {
 /// loader knows (`{env:}`, `{file:}`), long and short values, whole strings and parts of strings,
 /// over every kind of item a config defines (MCP local and remote, hook, LSP server, check,
 /// command, and a plugin of them): no value read reaches an event or the store.
+/// T119-007: a lone `grep` or `rg`, whose exit 1 says it found nothing and is no failure.
+fn found_nothing(args: &serde_json::Value) -> bool {
+    let command = args["command"].as_str().unwrap_or("").trim();
+    (command.starts_with("grep ") || command.starts_with("rg "))
+        && !command.contains(['|', '&', ';', '<', '>', '`', '$', '(', '\n'])
+}
+
 #[cfg(test)]
 mod written_tests {
     use std::collections::BTreeMap;

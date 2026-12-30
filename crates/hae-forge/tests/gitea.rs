@@ -536,7 +536,7 @@ mod tls {
             hae_forge::adapter(&host, Some(&config(false, true)), Some(data.path())).unwrap();
         match refused.whoami().await {
             Err(ForgeError::Failed(text)) => {
-                assert!(text.contains("allow_private"), "{text}");
+                assert!(text.contains("It is on my own network"), "{text}");
                 assert!(!text.contains(GITEA_ALICE_TOKEN));
             }
             other => panic!("{other:?}"),
@@ -545,7 +545,9 @@ mod tls {
         let untrusted =
             hae_forge::adapter(&host, Some(&config(true, false)), Some(data.path())).unwrap();
         match untrusted.whoami().await {
-            Err(ForgeError::Failed(text)) => assert!(text.contains("ca_file"), "{text}"),
+            Err(ForgeError::Failed(text)) => {
+                assert!(text.contains("It uses our own certificate"), "{text}")
+            }
             other => panic!("{other:?}"),
         }
         assert_eq!(forge.seen().len(), before);
@@ -911,4 +913,107 @@ async fn collaborators_without_roles_and_the_rule_for_others() {
         alice.collaborators(&slug("acme/nothing"), None).await,
         Err(ForgeError::NotFound)
     ));
+}
+
+#[tokio::test]
+async fn create_item_posts_title_and_body_and_reads_the_number() {
+    let forge = FakeForge::start_gitea().await;
+    forge.with(|s| s.gitea.root_url = format!("https://{HOST}/"));
+    let alice = adapter(&forge, Some(GITEA_ALICE_TOKEN), None);
+    let made = (alice.create_item(&slug("acme/billing"), "Retry", "three\ntimes"))
+        .await
+        .unwrap();
+    assert_eq!(made.number, 7);
+    assert_eq!(made.url, format!("https://{HOST}/acme/billing/issues/7"));
+    let seen = forge.seen().pop().unwrap();
+    assert_eq!(
+        (seen.method.as_str(), seen.uri.as_str(), seen.status),
+        ("POST", "/api/v1/repos/acme/billing/issues", 201)
+    );
+    assert_eq!(
+        serde_json::from_str::<serde_json::Value>(&seen.body).unwrap(),
+        json!({"title": "Retry", "body": "three\ntimes"})
+    );
+    assert_eq!(alice.whoami_now().await.unwrap().login, "alice");
+}
+
+#[tokio::test]
+async fn a_created_items_url_on_another_host_is_dropped() {
+    for url in [
+        "https://evil.example/acme/billing/issues/7",
+        "https://git.home.arpa.evil.example/x",
+        "https://git.home.arpa:8443/x",
+        "https://git.home.arpa@evil.example/x",
+        "http://git.home.arpa/x",
+        "javascript:alert(1)",
+        "",
+    ] {
+        let body = json!({"number": 7, "html_url": url}).to_string();
+        let gitea = Gitea::new(HOST, Some(canned(201, body).await)).with_token(Some("t".into()));
+        let made = gitea.create_item(&slug("a/b"), "T", "").await.unwrap();
+        assert_eq!((made.number, made.url.as_str()), (7, ""), "{url}");
+    }
+    let body = json!({"number": 7, "html_url": "https://u:p@git.home.arpa/x?token=s#f"});
+    let gitea =
+        Gitea::new(HOST, Some(canned(201, body.to_string()).await)).with_token(Some("t".into()));
+    let made = gitea.create_item(&slug("a/b"), "T", "").await.unwrap();
+    assert_eq!(made.url, "https://git.home.arpa/x");
+}
+
+#[tokio::test]
+async fn a_forbidden_create_says_forbidden() {
+    let forge = FakeForge::start_gitea().await;
+    let alice = adapter(&forge, Some(GITEA_ALICE_TOKEN), None);
+    forge.with(|s| {
+        s.gitea
+            .scopes
+            .insert(GITEA_ALICE_TOKEN.into(), "read:issue,read:user".into())
+    });
+    let why = (alice.create_item(&slug("acme/billing"), "T", ""))
+        .await
+        .unwrap_err();
+    assert!(why.to_string().contains("lacks scope write:issue"), "{why}");
+    let gitea = Gitea::new(HOST, Some(canned(403, "{}".into()).await)).with_token(Some("t".into()));
+    assert!(matches!(
+        gitea.create_item(&slug("a/b"), "T", "").await,
+        Err(ForgeError::Forbidden)
+    ));
+}
+
+/// A refusal is one; an answer that is none, or no answer, leaves the issue maybe opened.
+#[tokio::test]
+async fn a_create_the_forge_did_not_refuse_is_not_confirmed() {
+    let create = async |api: String| {
+        let gitea = Gitea::new(HOST, Some(api)).with_token(Some("t".into()));
+        gitea.create_item(&slug("a/b"), "T", "").await.unwrap_err()
+    };
+    for (status, body) in [
+        (201, "not json"),
+        (201, "{}"),
+        (200, "{\"number\": 0}"),
+        (500, ""),
+        (502, "<html>"),
+        (504, ""),
+        (408, ""),
+    ] {
+        let e = create(canned(status, body.into()).await).await;
+        assert!(matches!(e, ForgeError::Unconfirmed(_)), "{status}: {e:?}");
+    }
+    let e = create(canned(422, "{\"message\": \"[Title]: Required\"}".into()).await).await;
+    assert!(matches!(e, ForgeError::Failed(_)), "{e:?}");
+    // The connection ends after the request was read.
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let at = listener.local_addr().unwrap();
+    let cut = tokio::spawn(async move {
+        let (mut socket, _) = listener.accept().await.unwrap();
+        let mut buf = vec![0u8; 8192];
+        let _ = tokio::io::AsyncReadExt::read(&mut socket, &mut buf).await;
+        drop(socket);
+    });
+    let e = create(format!("http://{at}/api/v1")).await;
+    assert!(matches!(e, ForgeError::Unconfirmed(_)), "{e:?}");
+    cut.await.unwrap();
+    // Nobody listens any more: nothing was sent.
+    let e = create(format!("http://{at}/api/v1")).await;
+    assert!(matches!(e, ForgeError::Offline), "{e:?}");
 }

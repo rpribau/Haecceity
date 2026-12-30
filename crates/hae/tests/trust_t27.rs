@@ -181,6 +181,7 @@ fn tui(p: &Project, config: &serde_json::Value, keys: &[(&[&str], &str)], last: 
             sink.lock().unwrap().extend_from_slice(&buf[..n]);
         }
     });
+    tui_ready(&mut writer, &raw, (40, 120));
     let wait_for = |texts: &[&str]| {
         let deadline = Instant::now() + Duration::from_secs(60);
         loop {
@@ -250,13 +251,11 @@ fn fake_gopls(p: &Project) -> String {
     std::fs::create_dir_all(&bin).unwrap();
     let script = bin.join("gopls");
     let log = p.home.path().join("gopls.log");
-    std::fs::write(
+    hae_testkit::write_program(
         &script,
         format!("#!/bin/sh\nexec 3>&1\ncat > '{}'\n", log.display()),
     )
     .unwrap();
-    use std::os::unix::fs::PermissionsExt;
-    std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
     format!(
         "{}:{}",
         bin.display(),

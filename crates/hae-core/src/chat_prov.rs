@@ -9,7 +9,7 @@ use std::path::{Path, PathBuf};
 
 use hae_knowledge::Hunk;
 use hae_knowledge::journal::{JOURNAL_MAX_BYTES, JOURNAL_VERSION, Line};
-use sha2::{Digest, Sha256};
+pub use hae_knowledge::prov::fingerprint;
 
 /// Changes kept per chat; past it a change keeps its path and kind only (§9.6).
 pub const CHANGES_MAX: usize = 400;
@@ -90,16 +90,6 @@ fn new_start(header: &str) -> Option<u32> {
     let plus = header.split_whitespace().find(|w| w.starts_with('+'))?;
     let start: u32 = plus[1..].split(',').next()?.parse().ok()?;
     Some(start.max(1))
-}
-
-/// The first 16 hex digits of the SHA-256 of `lines`, each with trailing white space removed,
-/// joined by `\n` (§3.3).
-pub fn fingerprint(lines: &[&str]) -> String {
-    let joined = (lines.iter())
-        .map(|l| l.trim_end())
-        .collect::<Vec<_>>()
-        .join("\n");
-    format!("{:x}", Sha256::digest(joined.as_bytes()))[..16].to_owned()
 }
 
 /// `[A8]` The paths worth a blob: a regular file (not a link) inside `root`, at most `max_bytes`;
@@ -234,6 +224,45 @@ impl Journal {
                 tracing::warn!(error = %e, "chat journal not written");
                 false
             }
+        }
+    }
+
+    /// Every line of the turns that start at the message `cut` or later: from the first such
+    /// `turn` line to the end, by place, since a number may repeat (REWIND.md §6.3).
+    pub fn lines_from(&self, cut: u32) -> Vec<Line> {
+        self.split(cut).1
+    }
+
+    fn split(&self, cut: u32) -> (Vec<Line>, Vec<Line>) {
+        let mut lines = hae_knowledge::journal::read(&self.path);
+        let at = (lines.iter())
+            .position(|l| matches!(l, Line::Turn { message, .. } if *message >= cut))
+            .unwrap_or(lines.len());
+        let from = lines.split_off(at);
+        (lines, from)
+    }
+
+    /// Takes [`Journal::lines_from`] out of the file; the last line `full` goes with them, so the
+    /// chat is recorded again. Called where no line is appended meanwhile.
+    pub fn take_from(&self, cut: u32) -> std::io::Result<Vec<Line>> {
+        let (stay, taken) = self.split(cut);
+        if !taken.is_empty() {
+            let mut bytes = format!("{{\"v\":{JOURNAL_VERSION}}}\n").into_bytes();
+            for line in &stay {
+                serde_json::to_writer(&mut bytes, line)?;
+                bytes.push(b'\n');
+            }
+            crate::chat_forget::replace_file(&self.path, &bytes)?;
+        }
+        Ok(taken)
+    }
+
+    /// `/redo`: the lines [`Journal::take_from`] took, at the end again; done twice it is once.
+    pub fn put_back(&self, lines: &[Line]) {
+        if let Some(Line::Turn { message, .. }) = lines.first()
+            && self.lines_from(*message).is_empty()
+        {
+            self.append(lines);
         }
     }
 

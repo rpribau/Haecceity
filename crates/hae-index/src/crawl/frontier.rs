@@ -6,7 +6,7 @@ use std::path::Path;
 use std::sync::{Mutex, MutexGuard};
 
 use anyhow::Context;
-use rusqlite::{Connection, OptionalExtension, params};
+use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
 use url::Url;
 
 use crate::dedup;
@@ -38,20 +38,35 @@ CREATE TABLE IF NOT EXISTS meta(key TEXT PRIMARY KEY, value INTEGER NOT NULL);
 /// A host that already has this many distinct query-string URLs today gets no more (\[A17\]).
 pub(crate) const QUERY_URLS_PER_HOST_PER_DAY: i64 = 50;
 
+/// How long a due URL belongs to the crawler that took it. Longer than any fetch (30 s and a `Crawl-delay` of at most
+/// 60 s, then the reading); a crawler that died gives its URL back after it.
+const CLAIM: i64 = 300;
+
 pub(crate) struct Frontier {
     db: Mutex<Connection>,
     /// False when this crawler has no PDF reader (`hae-search`): a `.pdf` link is then never queued.
     pub pdfs: bool,
 }
 
-/// One URL ready to fetch.
-#[derive(Debug, Clone)]
-pub(crate) struct Due {
+/// One URL ready to fetch, this crawler's alone until it is dropped (or [`CLAIM`] seconds passed).
+pub(crate) struct Due<'a> {
+    frontier: &'a Frontier,
+    claimed_until: i64,
     pub key: String,
     pub url: Url,
     pub depth: u32,
     pub interval: i64,
     pub content_hash: Option<i64>,
+}
+
+impl Drop for Due<'_> {
+    /// Gives the URL back, also when the run was cancelled before its answer; `next_fetch` then says when it is due.
+    fn drop(&mut self) {
+        let _ = self.frontier.db().execute(
+            "UPDATE urls SET claimed_until = 0 WHERE key = ?1 AND claimed_until = ?2",
+            params![self.key, self.claimed_until],
+        );
+    }
 }
 
 /// A link to queue.
@@ -82,6 +97,11 @@ impl Frontier {
             "ALTER TABLE hosts ADD COLUMN docs INTEGER NOT NULL DEFAULT 0",
             [],
         );
+        // `urls.claimed_until`: 0.3.2, the same way (WE14 row 16).
+        let _ = db.execute(
+            "ALTER TABLE urls ADD COLUMN claimed_until INTEGER NOT NULL DEFAULT 0",
+            [],
+        );
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
@@ -101,7 +121,8 @@ impl Frontier {
     /// query-string URLs stop at 50 a day. Returns how many were new.
     pub fn enqueue(&self, links: &[Link<'_>], today: &str) -> anyhow::Result<usize> {
         let mut db = self.db();
-        let tx = db.transaction()?;
+        // It reads before it writes: a deferred transaction fails at once when another process writes in between.
+        let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
         let mut added = 0;
         for l in links {
             let Some(host) = l.url.host_str() else {
@@ -200,7 +221,7 @@ impl Frontier {
         Ok(())
     }
 
-    /// Hosts with a due URL, or touched by a session with their sitemap pass due, that are not penalised and are
+    /// Hosts with a due URL no crawler has taken, or touched by a session with their sitemap pass due, that are not penalised and are
     /// under their daily cap; shallowest first, then docs and Q&A hosts, then the most overdue (§3.12 "Order").
     pub fn due_hosts(
         &self,
@@ -214,7 +235,7 @@ impl Frontier {
         let Ok(mut st) = db.prepare_cached(
             "SELECT c.host FROM (
                  SELECT host, depth, next_fetch FROM urls
-                   WHERE state IN ('queued', 'done') AND next_fetch <= ?1
+                   WHERE state IN ('queued', 'done') AND next_fetch <= ?1 AND claimed_until <= ?1
                  UNION ALL
                  SELECT host, 1, 0 FROM hosts WHERE touched = 1 AND sitemaps_next <= ?1
              ) c LEFT JOIN hosts h ON h.host = c.host
@@ -263,35 +284,41 @@ impl Frontier {
             .is_ok_and(|n| n == 1)
     }
 
-    /// The next due URL of `host`: shallower first, then the stalest.
-    pub fn next_due(&self, host: &str, now: i64) -> Option<Due> {
-        let db = self.db();
-        db.query_row(
-            "SELECT key, url, depth, interval, content_hash FROM urls
-             WHERE host = ?1 AND state IN ('queued', 'done') AND next_fetch <= ?2
-             ORDER BY depth, next_fetch LIMIT 1",
-            params![host, now],
-            |r| {
-                Ok((
-                    r.get::<_, String>(0)?,
-                    r.get::<_, String>(1)?,
-                    r.get::<_, u32>(2)?,
-                    r.get::<_, i64>(3)?,
-                    r.get::<_, Option<i64>>(4)?,
-                ))
-            },
-        )
-        .optional()
-        .ok()
-        .flatten()
-        .and_then(|(key, url, depth, interval, content_hash)| {
-            Some(Due {
-                key,
-                url: Url::parse(&url).ok()?,
-                depth,
-                interval,
-                content_hash,
-            })
+    /// Takes the next due URL of `host` (shallower first, then the stalest) in one statement, so of two crawlers on
+    /// one frontier, in one process or two, only one gets it.
+    pub fn next_due(&self, host: &str, now: i64) -> Option<Due<'_>> {
+        let claimed_until = now + CLAIM;
+        let row = self
+            .db()
+            .query_row(
+                "UPDATE urls SET claimed_until = ?3 WHERE key = (
+                     SELECT key FROM urls
+                     WHERE host = ?1 AND state IN ('queued', 'done') AND next_fetch <= ?2 AND claimed_until <= ?2
+                     ORDER BY depth, next_fetch LIMIT 1)
+                 RETURNING key, url, depth, interval, content_hash",
+                params![host, now, claimed_until],
+                |r| {
+                    Ok((
+                        r.get::<_, String>(0)?,
+                        r.get::<_, String>(1)?,
+                        r.get::<_, u32>(2)?,
+                        r.get::<_, i64>(3)?,
+                        r.get::<_, Option<i64>>(4)?,
+                    ))
+                },
+            )
+            .optional()
+            .ok()
+            .flatten();
+        let (key, url, depth, interval, content_hash) = row?;
+        Some(Due {
+            url: Url::parse(&url).ok()?,
+            frontier: self,
+            claimed_until,
+            key,
+            depth,
+            interval,
+            content_hash,
         })
     }
 
@@ -436,26 +463,16 @@ impl Frontier {
         Ok(())
     }
 
-    /// True when `url` is due to be read (never read, or its day has passed); then marks it read until `next`.
+    /// True when `url` is due to be read (never read, or its day has passed) and is now marked read until `next`: one
+    /// statement, so one crawler gets it.
     pub fn take_sitemap(&self, url: &Url, host: &str, now: i64, next: i64) -> bool {
-        let db = self.db();
-        let due = db
-            .query_row(
-                "SELECT next_fetch FROM sitemaps WHERE url = ?1",
-                params![url.as_str()],
-                |r| r.get::<_, i64>(0),
-            )
-            .optional()
-            .ok()
-            .flatten()
-            .is_none_or(|t| t <= now);
-        due && db
+        self.db()
             .execute(
-                "INSERT INTO sitemaps(url, host, next_fetch) VALUES (?1, ?2, ?3)
-                 ON CONFLICT(url) DO UPDATE SET next_fetch = ?3",
-                params![url.as_str(), host, next],
+                "INSERT INTO sitemaps(url, host, next_fetch) VALUES (?1, ?2, ?4)
+                 ON CONFLICT(url) DO UPDATE SET next_fetch = ?4 WHERE next_fetch <= ?3",
+                params![url.as_str(), host, now, next],
             )
-            .is_ok()
+            .is_ok_and(|n| n == 1)
     }
 
     pub fn meta(&self, key: &str) -> Option<i64> {
@@ -520,5 +537,140 @@ mod tests {
         f.seed(&s, 0, true, &[link(&u("https://s.example/q"), 1)], "d")
             .unwrap();
         assert_eq!(due(2), ["s.example", "z.example"]);
+    }
+
+    /// WE14 row 16: a taken URL is nobody else's, on this handle or another process's, until it is given back or, after
+    /// a crash, its claim ran out.
+    #[test]
+    fn a_due_url_is_taken_once_and_comes_back() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("crawl.sqlite");
+        let (a, b) = (
+            Frontier::open(&path).unwrap(),
+            Frontier::open(&path).unwrap(),
+        );
+        let url = Url::parse("https://a.example/x").unwrap();
+        let link = Link {
+            url: &url,
+            depth: 1,
+            from: None,
+        };
+        a.enqueue(&[link], "d").unwrap();
+        let hosts = |f: &Frontier, now| f.due_hosts(now, "d", 200, &HashSet::new(), 5);
+
+        let due = a.next_due("a.example", 100).unwrap();
+        assert!(a.next_due("a.example", 100).is_none());
+        assert!(b.next_due("a.example", 100).is_none());
+        assert!(hosts(&b, 100).is_empty(), "nothing to do on that host now");
+        // Given back unread: due at once.
+        drop(due);
+        let due = b.next_due("a.example", 100).unwrap();
+        // A crawler that died drops nothing; its claim ends.
+        std::mem::forget(due);
+        assert!(a.next_due("a.example", 100 + CLAIM - 1).is_none());
+        let due = a.next_due("a.example", 100 + CLAIM).unwrap();
+        // Read: due at its next day, not when it is given back.
+        a.done(&due.key, 500, 1000, None, None, 7).unwrap();
+        drop(due);
+        assert!(b.next_due("a.example", 1499).is_none());
+        assert!(b.next_due("a.example", 1500).is_some());
+    }
+
+    /// A frontier of 0.3.1 opens and its URLs are due.
+    #[test]
+    fn a_frontier_without_claims_still_opens() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("crawl.sqlite");
+        let old = Connection::open(&path).unwrap();
+        old.execute_batch(SCHEMA).unwrap();
+        old.execute_batch(
+            "INSERT INTO urls(key, url, host, depth, state, next_fetch, interval)
+             VALUES ('k', 'https://a.example/x', 'a.example', 1, 'queued', 0, 60)",
+        )
+        .unwrap();
+        drop(old);
+        let f = Frontier::open(&path).unwrap();
+        assert_eq!(f.next_due("a.example", 1).unwrap().key, "k");
+    }
+
+    const KILL_BATCH: usize = 20;
+
+    /// The child of `a_sigkill_during_a_write_leaves_a_sound_frontier`: writes until it is killed.
+    #[test]
+    fn kill_child_entry() {
+        let Some(path) = std::env::var_os("HAE_FRONTIER_KILL_CHILD") else {
+            return;
+        };
+        let f = Frontier::open(Path::new(&path)).unwrap();
+        println!("ready");
+        for i in 0..u64::MAX {
+            let host = format!("h{}-{i}.example", std::process::id());
+            let urls: Vec<Url> = (0..KILL_BATCH)
+                .map(|n| Url::parse(&format!("https://{host}/p{n}")).unwrap())
+                .collect();
+            let links: Vec<Link<'_>> = urls
+                .iter()
+                .map(|url| Link {
+                    url,
+                    depth: 1,
+                    from: Some("https://from.example/"),
+                })
+                .collect();
+            f.enqueue(&links, "d").unwrap();
+            f.count_request(&host, "d", 1).unwrap();
+            let due = f.next_due(&host, 1).unwrap();
+            f.done(&due.key, 1, 60, None, None, 1).unwrap();
+        }
+    }
+
+    /// WE14 row 17: a real SIGKILL at a random moment of a loop of writes, 20 times on one file.
+    #[test]
+    fn a_sigkill_during_a_write_leaves_a_sound_frontier() {
+        use std::hash::{BuildHasher, Hasher};
+        use std::io::BufRead;
+        use std::process::{Command, Stdio};
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("crawl.sqlite");
+        for round in 0..20 {
+            let mut child = Command::new(std::env::current_exe().unwrap())
+                .args([
+                    "crawl::frontier::tests::kill_child_entry",
+                    "--exact",
+                    "--nocapture",
+                    "--test-threads=1",
+                ])
+                .env("HAE_FRONTIER_KILL_CHILD", &path)
+                .stdout(Stdio::piped())
+                .stderr(Stdio::null())
+                .spawn()
+                .unwrap();
+            let ready = std::io::BufReader::new(child.stdout.take().unwrap())
+                .lines()
+                .map_while(Result::ok)
+                .any(|l| l.contains("ready"));
+            assert!(ready, "the child never got ready");
+            let us = std::hash::RandomState::new().build_hasher().finish() % 60_000;
+            std::thread::sleep(std::time::Duration::from_micros(us));
+            assert!(child.try_wait().unwrap().is_none(), "it ended by itself");
+            child.kill().unwrap();
+            child.wait().unwrap();
+
+            let f = Frontier::open(&path).unwrap();
+            let at = format!("round {round}, killed after {us} µs");
+            let one = |q: &str| f.db().query_row(q, [], |r| r.get::<_, i64>(0)).unwrap();
+            let check: String = f
+                .db()
+                .query_row("PRAGMA quick_check", [], |r| r.get(0))
+                .unwrap();
+            assert_eq!(check, "ok", "{at}");
+            // A batch of links is there whole or not at all.
+            let torn = one(&format!(
+                "SELECT COUNT(*) FROM (SELECT 1 FROM urls GROUP BY host HAVING COUNT(*) <> {KILL_BATCH})"
+            ));
+            assert_eq!(torn, 0, "{at}");
+            if round == 19 {
+                assert!(one("SELECT COUNT(*) FROM urls") > 0, "nothing was written");
+            }
+        }
     }
 }

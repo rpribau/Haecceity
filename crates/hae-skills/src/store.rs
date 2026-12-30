@@ -172,6 +172,12 @@ impl Store {
         Ok((quarantine, skill.name))
     }
 
+    /// The name [`Store::install`] would give `fetched`, after the same checks of the loader;
+    /// nothing is kept (the page shows its plan with it).
+    pub fn name_of(&self, parsed: &Parsed, fetched: &Fetched) -> Result<String> {
+        Ok(self.stage(&fetched.bundle, &parsed.default_name())?.1)
+    }
+
     /// Installs a fetched skill, recording `scan_verdict`. Refuses a name already installed or a
     /// folder in the way.
     pub fn install(

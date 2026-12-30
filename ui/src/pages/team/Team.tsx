@@ -2,7 +2,6 @@
 // (Map, Board, Triage, Directives, Ontology) and a person opened in place. Everything comes from `/team`, `/kanban`,
 // `/team triage`, `/ontology` and `/knowledge open` through `session/op` `Command`; every title, login, reason and label
 // is forge, packet or lead text shown through `visible`; every action is a person's own click or key.
-import "./team.css";
 import { useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent } from "react";
 import { teamUpdates } from "../../state/app";
 import { refusalText } from "../../state/dialogs";

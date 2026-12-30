@@ -1,0 +1,63 @@
+[package]
+name = "hae-app"
+description = "The desktop app's window: the system's webview, the page's files and the engine's life."
+version.workspace = true
+edition.workspace = true
+# The four window crates need 1.92 (DESKTOP-APP.md [D7]); `hae` itself stays at the workspace's version.
+rust-version = "1.92"
+license.workspace = true
+publish.workspace = true
+# The page's files are embedded from `crates/hae-serve/web/` by the same script, never copied.
+build = "../hae-serve/build.rs"
+
+[features]
+# The window on Linux, which needs WebKitGTK to build ([D8]); macOS always has it.
+window = ["dep:gtk", "dep:muda", "dep:tao", "dep:webkit2gtk", "dep:wry"]
+
+[dependencies]
+hae-config.workspace = true
+hae-protocol.workspace = true
+getrandom = "0.3"
+serde_json.workspace = true
+tempfile.workspace = true
+url.workspace = true
+
+[target.'cfg(unix)'.dependencies]
+nix = { version = "0.31", features = ["user"] }
+
+# Only with the feature `window`. Without the `x11` features the window still runs on X11, through GTK: with
+# them `tao` listens to every key pressed in any program of the desktop.
+[target.'cfg(target_os = "linux")'.dependencies]
+tao = { version = "=0.38.0", optional = true, default-features = false, features = ["rwh_06", "dbus"] }
+wry = { version = "=0.58.2", optional = true, default-features = false, features = ["os-webview"] }
+muda = { version = "=0.22.3", optional = true }
+# the dialogs; `tao` brings it
+gtk = { version = "0.19", optional = true }
+# the Edit menu and the end of the page's process; `wry` brings it
+webkit2gtk = { version = "3", features = ["v2_20"], optional = true }
+
+# On macOS the window is always built, so the gate sees it.
+[target.'cfg(target_os = "macos")'.dependencies]
+tao = "=0.38.0"
+wry = "=0.58.2"
+muda = "=0.22.3"
+rfd = "=0.18.0"
+# waits for the dialog's answer; already in the lock through rfd
+pollster = "1"
+# Esc in the question; `rfd` and `tao` bring them already
+objc2 = "0.6"
+objc2-app-kit = { version = "0.3", default-features = false, features = [
+    "std", "NSActionCell", "NSAlert", "NSApplication", "NSButton", "NSButtonCell", "NSCell", "NSControl", "NSEvent", "NSGraphicsContext",
+    "NSPanel", "NSResponder", "NSView", "NSWindow",
+] }
+objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSArray", "NSGeometry", "NSObject", "NSString"] }
+
+# Not the workspace's `unsafe_code = "forbid"`: WebKit's setting for windows a script opens (T131-003) has no
+# safe binding. The one unsafe block is in `src/window/macos.rs`; everything else is refused by `deny`.
+[lints.rust]
+unsafe_code = "deny"
+unsafe_op_in_unsafe_fn = "deny"
+
+[dev-dependencies]
+# T139-001: the one way the tests write a program and start it
+hae-testkit = { path = "../hae-testkit" }

@@ -27,7 +27,7 @@ mod markdown;
 mod memory;
 mod swiftpm;
 mod walk;
-pub use walk::home_or_above;
+pub use walk::{Walked, home_or_above};
 
 use crate::types::{
     Batch, Derive, Evidence, FileSeen, KnowledgeError, NewEdge, NewNode, NodeKind, Origin,
@@ -64,6 +64,10 @@ pub enum Language {
     C,
     Cpp,
     CSharp,
+    Java,
+    Kotlin,
+    Ruby,
+    Php,
     Markdown,
 }
 
@@ -81,15 +85,22 @@ impl Language {
             Self::C => "c",
             Self::Cpp => "cpp",
             Self::CSharp => "csharp",
+            Self::Java => "java",
+            Self::Kotlin => "kotlin",
+            Self::Ruby => "ruby",
+            Self::Php => "php",
             Self::Markdown => "markdown",
         }
     }
 
     /// By file extension (`rs`, `ts`/`mts`/`cts`, `tsx`, `js`/`mjs`/`cjs`/`jsx`, `py`, `go`,
     /// `sh`/`bash`, `swift`, `c`/`h`, `cc`/`cpp`/`cxx`/`c++`/`hpp`/`hh`/`hxx`/`h++`/`ipp`, `cs`,
-    /// `md`/`markdown`). A `.h` is C here; the walk reads it as C++ when C++ includes it
+    /// `java`, `kt`/`kts`, `rb`, `php`, `md`/`markdown`), and `Rakefile` and `Gemfile` by name. A `.h` is C here; the walk reads it as C++ when C++ includes it
     /// ([`Context::language`]).
     pub fn from_path(path: &Path) -> Option<Language> {
+        if (path.file_name()).is_some_and(|n| n == "Rakefile" || n == "Gemfile") {
+            return Some(Self::Ruby);
+        }
         let ext = path.extension()?.to_str()?.to_ascii_lowercase();
         Some(match ext.as_str() {
             "rs" => Self::Rust,
@@ -103,6 +114,10 @@ impl Language {
             "c" | "h" => Self::C,
             "cc" | "cpp" | "cxx" | "c++" | "hpp" | "hh" | "hxx" | "h++" | "ipp" => Self::Cpp,
             "cs" => Self::CSharp,
+            "java" => Self::Java,
+            "kt" | "kts" => Self::Kotlin,
+            "rb" => Self::Ruby,
+            "php" => Self::Php,
             "md" | "markdown" => Self::Markdown,
             _ => return None,
         })
@@ -182,6 +197,15 @@ pub fn extract_project_with(
     Ok(finish(batch))
 }
 
+/// The project's files as the walk of a build finds them, sorted by path, whatever their size (a
+/// picture or a log is not in the map and can be attached): names, sizes and times, nothing read.
+pub fn project_files(cfg: &ExtractConfig) -> Vec<Walked> {
+    walk::walk(&ExtractConfig {
+        max_file_bytes: u64::MAX,
+        ..cfg.clone()
+    })
+}
+
 /// The git history only, as [`extract_project`] reads it: a work record names the commits made
 /// up to now, not up to the last build (T98-004). Empty with `cfg.git` off.
 pub fn extract_history(cfg: &ExtractConfig) -> Batch {
@@ -250,10 +274,22 @@ pub(crate) struct Context {
     manifests: BTreeMap<String, manifest::Manifest>,
     /// Paths that are (or will be) live `File` nodes; `None`: ask the disk and `accepts`.
     walked: Option<HashSet<String>>,
+    /// The Java and Kotlin files by name (`Flame.java`), for their imports.
+    jvm: HashMap<String, Vec<String>>,
     /// How `.h` files are read (C unless C++ includes them, [`Context::language`]).
     headers: Headers,
     /// The symbol keys of each header a C/C++ definition looked at (read once per extraction).
     decls: RefCell<HashMap<String, Rc<HashSet<String>>>>,
+}
+
+/// The `.java` and `.kt` files of `paths` by file name.
+fn jvm_files<'p>(paths: impl Iterator<Item = &'p str>) -> HashMap<String, Vec<String>> {
+    let mut out: HashMap<String, Vec<String>> = HashMap::new();
+    for p in paths.filter(|p| p.ends_with(".java") || p.ends_with(".kt")) {
+        let name = p.rsplit('/').next().unwrap_or(p);
+        out.entry(name.to_owned()).or_default().push(p.to_owned());
+    }
+    out
 }
 
 /// Which `.h` files are C++: all of them when the project has C++ sources and no C source;
@@ -364,6 +400,7 @@ impl Context {
     ) -> Self {
         Self {
             manifests,
+            jvm: jvm_files(walked.iter().flatten().map(String::as_str)),
             walked,
             headers: Headers::default(),
             decls: RefCell::default(),
@@ -426,7 +463,37 @@ impl Context {
         root_package(cfg, &mut manifests, files);
         let mut ctx = Self::new(manifests, None);
         ctx.headers = Headers::of_known(known);
+        ctx.jvm = jvm_files((known.iter()).map(|f| f.path.as_str()));
         ctx
+    }
+
+    /// The project file of the Java or Kotlin type `parts` (`["a", "b", "C"]`): `a/b/C.java` or
+    /// `a/b/C.kt` in any source folder, the one that shares the most folders with `from` first.
+    pub(crate) fn jvm_file(
+        &self,
+        cfg: &ExtractConfig,
+        from: &str,
+        parts: &[&str],
+    ) -> Option<String> {
+        let rel = parts.join("/");
+        let near = |p: &str| {
+            (p.split('/')
+                .zip(from.split('/'))
+                .take_while(|(a, b)| a == b))
+            .count()
+        };
+        ["java", "kt"]
+            .iter()
+            .flat_map(|ext| {
+                let rel = format!("{rel}.{ext}");
+                let named = self.jvm.get(rel.rsplit('/').next().unwrap_or(&rel));
+                (named.into_iter().flatten()).filter(move |p| {
+                    (p.strip_suffix(rel.as_str())).is_some_and(|r| r.is_empty() || r.ends_with('/'))
+                })
+            })
+            .filter(|p| self.exists(cfg, p))
+            .min_by_key(|p| (std::cmp::Reverse(near(p)), (*p).clone()))
+            .cloned()
     }
 
     /// Whether `rel` is a `File` node (in this walk, or on disk and accepted).

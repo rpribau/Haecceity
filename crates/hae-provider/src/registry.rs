@@ -81,9 +81,8 @@ impl ProviderSet {
             return Err(error(&format!("set providers.{id}.base_url")));
         }
         // `env_file` is only ever set for `nvidia` (the `provider` block of your own config).
-        let takes_key = !(config.api_key_env.is_empty() && config.env_file.is_none());
         let stored = match &self.keys {
-            Some(data) if takes_key => hae_config::keys::load(data, &[&self.project_root])
+            Some(data) if config.takes_key() => hae_config::keys::load(data, &[&self.project_root])
                 .0
                 .remove(id),
             _ => None,

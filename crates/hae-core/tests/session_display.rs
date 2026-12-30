@@ -236,3 +236,49 @@ async fn a_plan_approval_emits_one_mode_changed() {
         .collect();
     assert_eq!(modes, [PermissionMode::AcceptEdits]);
 }
+
+/// SUBAGENTS SA2 (§4.4): a `task` call's message keeps its child records (cleaned when written),
+/// not the other metadata, so a reloaded transcript can rebuild the child's rows.
+#[tokio::test]
+async fn a_task_message_keeps_its_children() {
+    let script = vec![
+        calls(&[(
+            "t",
+            "task",
+            r#"{"description":"find it","subagent_type":"explore","prompt":"Find the parser file in src."}"#,
+        )]),
+        calls(&[("g", "grep", r#"{"pattern":"fn parse"}"#)]),
+        text("nothing"),
+        text("done"),
+    ];
+    let mut h = Harness::start(
+        script,
+        ToolRegistry::with_builtins(),
+        json!({"subagents": {"explore": "on"}}),
+    )
+    .await;
+    h.turn("go").await;
+    let session = h.store().load(&h.session_id).unwrap();
+    let metadata = session
+        .messages
+        .iter()
+        .find_map(|m| match m {
+            Message::Tool {
+                tool_call_id,
+                metadata,
+                ..
+            } if tool_call_id == "t" => Some(metadata.clone()),
+            _ => None,
+        })
+        .unwrap();
+    let keys: Vec<&String> = metadata.as_object().unwrap().keys().collect();
+    assert_eq!(keys, ["title", "children"], "{metadata}");
+    assert_eq!(metadata["title"], "explore: find it");
+    let child = &metadata["children"][0];
+    assert_eq!(child["agent"], "explore");
+    assert_eq!(child["label"], "find it");
+    assert_eq!(
+        child["calls"],
+        json!([{"tool": "grep", "arg": "fn parse", "error": false}])
+    );
+}

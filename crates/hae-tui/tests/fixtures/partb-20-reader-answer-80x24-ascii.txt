@@ -1,0 +1,24 @@
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+You: Make the export wait and try again when the server says it is busy.
+Answer: The export now tries three times and doubles the wait each time: 2, 4
+and 8 seconds. After the third it stops and names the file that failed.
+Checked: cargo test passed after the last edit.
+> Ready. Type a message and press Enter.

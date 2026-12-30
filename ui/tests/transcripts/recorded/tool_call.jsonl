@@ -2,7 +2,7 @@
 {"jsonrpc":"2.0","method":"session/prompt","params":{"slot":"s1","seq":2,"text":"read notes"}}
 {"jsonrpc":"2.0","method":"session/event","params":{"slot":"s1","seq":3,"event":{"type":"turn_started"}}}
 {"jsonrpc":"2.0","method":"session/event","params":{"slot":"s1","seq":4,"event":{"type":"step_started","step":1}}}
-{"jsonrpc":"2.0","method":"session/event","params":{"slot":"s1","seq":5,"event":{"type":"tool_call_started","call":{"id":null,"name":"read","arguments":"{\"filePath\":\"notes.txt\"}"}}}}
+{"jsonrpc":"2.0","method":"session/event","params":{"slot":"s1","seq":5,"event":{"type":"tool_call_started","call":{"id":"c1","name":"read","arguments":"{\"filePath\":\"notes.txt\"}"}}}}
 {"jsonrpc":"2.0","method":"session/event","params":{"slot":"s1","seq":6,"event":{"type":"tool_call_finished","call_id":"c1","title":"notes.txt","output":"<path>[project]/notes.txt</path>\n<type>file</type>\n<content>\n1: hello\n</content>\n(End of file - total 1 lines)","is_error":false,"metadata":{"filepath":"[project]/notes.txt"}}}}
 {"jsonrpc":"2.0","method":"session/event","params":{"slot":"s1","seq":7,"event":{"type":"usage_updated","usage":{"prompt_tokens":50,"completion_tokens":50,"reasoning_tokens":0,"total_tokens":100},"context_window":262144}}}
 {"jsonrpc":"2.0","method":"session/event","params":{"slot":"s1","seq":8,"event":{"type":"step_started","step":2}}}

@@ -2,6 +2,11 @@
 // `initialize` first with the paired token, and the per-slot `seq` bookkeeping a reconnect needs (§6). Reconnect with
 // backoff arrives with UI7c.
 import type {
+  AttachDropParams,
+  AttachPutParams,
+  AttachPutResult,
+  BlobGetParams,
+  BlobGetResult,
   CatalogAddParams,
   CatalogAddResult,
   CatalogGetParams,
@@ -10,12 +15,15 @@ import type {
   CatalogRemoveResult,
   CatalogSearchParams,
   CatalogSearchResult,
+  Empty,
   InitializeParams,
   InitializeResult,
   JsonValue,
   Notification,
   RpcError as RpcErrorBody,
   SessionEventParams,
+  SessionQueueEditParams,
+  SessionRenameParams,
   SetupLocalResult,
   SetupModelsParams,
   SetupKeyRemoveParams,
@@ -24,8 +32,30 @@ import type {
   SetupKeySetResult,
   SetupModelsResult,
   SetupStatusResult,
+  SecretRemoveParams,
+  SecretSetParams,
+  SecretSetResult,
+  SettingsConfirmParams,
+  SettingsFileParams,
+  SettingsGetParams,
+  SettingsGetResult,
+  SettingsSeenParams,
+  SettingsSetParams,
+  SettingsSetResult,
+  SettingsUndoParams,
+  SignInStartParams,
+  SignInStartResult,
+  SignInStatusParams,
+  SignInStatusResult,
+  SkillInstallParams,
+  SkillInstallResult,
+  TeamExportParams,
+  TeamExportResult,
+  UpdateStartResult,
 } from "../gen";
 import { WIRE_VERSION } from "../gen/methods";
+import { inApp } from "./app";
+import { endOf, type PlaceEnd } from "./places";
 
 /** The codes of WIRE-V1 §7 the client acts on (the generated types carry no constants). */
 export const ErrorCode = {
@@ -37,6 +67,8 @@ export const ErrorCode = {
   CatalogRefused: -32021,
   /** `setup/key_set` or `setup/key_remove` refused; `data.reason` is a `SetupRefusal` (0.3.1 §2.2). */
   SetupRefused: -32022,
+  /** `settings/*`, `secrets/*`, `signin/*`, `skills/install` refused; `data.reason` is a `SettingsRefusal` (0.3.2 §8). */
+  SettingsRefused: -32023,
 } as const;
 
 export type RpcNotification = Notification;
@@ -48,7 +80,8 @@ export interface SocketLike {
   close(code?: number, reason?: string): void;
   onopen: ((event: unknown) => void) | null;
   onmessage: ((event: { data: unknown }) => void) | null;
-  onclose: ((event: { code?: number }) => void) | null;
+  /** `end`: in the app, why the engine's lines ended. */
+  onclose: ((event: { code?: number; reason?: string; end?: PlaceEnd }) => void) | null;
   onerror: ((event: unknown) => void) | null;
 }
 
@@ -68,8 +101,11 @@ export class RpcError extends Error {
 
 /** The connection closed (or never opened); pending requests fail with this. */
 export class ClosedError extends Error {
-  constructor(readonly code?: number) {
-    super("the connection to hae serve closed");
+  constructor(
+    readonly code?: number,
+    readonly end?: PlaceEnd,
+  ) {
+    super(inApp ? "the engine stopped" : "the connection to hae serve closed");
     this.name = "ClosedError";
   }
 }
@@ -78,8 +114,10 @@ const MAX_IN_FLIGHT = 64; // WIRE §2
 /** The host's limit on one message (`hae-serve` `MAX_MESSAGE_BYTES`); a larger one closes the socket (1009). */
 export const MAX_MESSAGE_BYTES = 4 * 1024 * 1024;
 /** The words for a message over the limit (UI.md §11 row 57): refused in the page, the connection kept. */
-export const TOO_BIG =
-  "That message is over the 4 MiB limit of hae serve, so it was not sent. Shorten it, or save the text to a file in the project and name the file.";
+export const TOO_BIG = `That message is over the 4 MiB limit${inApp ? "" : " of hae serve"}, so it was not sent. Shorten it, or save the text to a file in the project and name the file.`;
+
+/** The slot fields of an answer; every other field stays as it came. */
+type Slots = { slot?: unknown; snapshot?: { slot?: unknown }; sessions?: { live_slot?: unknown }[] };
 
 type Pending = { resolve: (value: unknown) => void; reject: (error: Error) => void };
 
@@ -90,21 +128,28 @@ export class WireClient {
   private readonly listeners = new Set<(n: RpcNotification) => void>();
   private readonly closeListeners = new Set<(error: ClosedError) => void>();
   private closed: ClosedError | null = null;
+  private readonly prefix: string;
 
-  constructor(private readonly socket: SocketLike) {
+  /** `place`: a project beside others. Each engine names its slots from `s1`, so the page has them with the place's id in
+   * front: what was meant for a chat of one place can never reach a chat of another. */
+  constructor(
+    private readonly socket: SocketLike,
+    place = "",
+  ) {
+    this.prefix = place && `${place}:`;
     socket.onmessage = (event) => {
       if (typeof event.data === "string") this.receive(event.data);
     };
-    socket.onclose = (event) => this.fail(new ClosedError(event.code));
+    socket.onclose = (event) => this.fail(new ClosedError(event.code, event.end ?? endOf(event.reason)));
     socket.onerror = () => {};
   }
 
   /** Open `url`; resolves once the socket is open. */
-  static open(url: string, factory: SocketFactory = (u) => new WebSocket(u) as unknown as SocketLike): Promise<WireClient> {
+  static open(url: string, factory: SocketFactory = (u) => new WebSocket(u) as unknown as SocketLike, place = ""): Promise<WireClient> {
     return new Promise((resolve, reject) => {
       const socket = factory(url);
-      socket.onopen = () => resolve(new WireClient(socket));
-      socket.onclose = (event) => reject(new ClosedError(event.code));
+      socket.onopen = () => resolve(new WireClient(socket, place));
+      socket.onclose = (event) => reject(new ClosedError(event.code, event.end ?? endOf(event.reason)));
       socket.onerror = () => {};
     });
   }
@@ -112,6 +157,11 @@ export class WireClient {
   request<T>(method: string, params?: unknown): Promise<T> {
     if (this.closed) return Promise.reject(this.closed);
     if (this.pending.size >= MAX_IN_FLIGHT) return Promise.reject(new Error("too many requests in flight"));
+    const slot = (params as { slot?: unknown } | undefined)?.slot;
+    if (this.prefix && typeof slot === "string") {
+      if (!slot.startsWith(this.prefix)) return Promise.reject(new RpcError(-32004, "That chat is of another project."));
+      params = { ...(params as object), slot: slot.slice(this.prefix.length) };
+    }
     const id = this.nextId++;
     const frame = JSON.stringify({ jsonrpc: "2.0", id, method, params });
     // The host would close the socket on it; refuse it here and keep the connection.
@@ -120,6 +170,16 @@ export class WireClient {
       this.pending.set(id, { resolve: resolve as (value: unknown) => void, reject });
       this.socket.send(frame);
     });
+  }
+
+  private named<T>(v: T): T {
+    const named = (slot: unknown) => (typeof slot === "string" ? this.prefix + slot : slot);
+    if (!this.prefix || typeof v !== "object" || v === null) return v;
+    const m = { ...v } as Slots;
+    if (m.slot !== undefined) m.slot = named(m.slot);
+    if (m.snapshot) m.snapshot = { ...m.snapshot, slot: named(m.snapshot.slot) };
+    if (Array.isArray(m.sessions)) m.sessions = m.sessions.map((s) => ({ ...s, live_slot: named(s.live_slot) }));
+    return m as T;
   }
 
   /** Every server notification; a `session/event` arrives only once per (slot, seq). */
@@ -157,17 +217,18 @@ export class WireClient {
       if (!waiting) return;
       this.pending.delete(m.id);
       if (m.error) waiting.reject(new RpcError(m.error.code, String(m.error.message), m.error.data));
-      else waiting.resolve(m.result);
+      else waiting.resolve(this.named(m.result));
       return;
     }
     if (typeof m.method !== "string") return;
+    const params = this.named(m.params);
     if (m.method === "session/event") {
-      const p = m.params as SessionEventParams | undefined;
+      const p = params as SessionEventParams | undefined;
       if (!p || typeof p.slot !== "string" || typeof p.seq !== "number") return;
       if (p.seq <= (this.lastSeq.get(p.slot) ?? 0)) return; // replay overlap: already seen
       this.lastSeq.set(p.slot, p.seq);
     }
-    const notification = { jsonrpc: "2.0", method: m.method, params: m.params as JsonValue } as const;
+    const notification = { jsonrpc: "2.0", method: m.method, params: params as JsonValue } as const;
     for (const listener of [...this.listeners]) listener(notification);
   }
 
@@ -180,15 +241,17 @@ export class WireClient {
   }
 }
 
-export const CLIENT_INFO = { name: "hae-web", version: "0.3.1" };
+export const CLIENT_INFO = { name: "hae-web", version: "0.3.2" };
 
-/** Open the socket and send `initialize` with the token (WIRE §3). A refused token is `RpcError(-32003)`. */
+/** Open the socket and send `initialize` with the token (WIRE §3), which the app has not. A refused token is
+ * `RpcError(-32003)`. */
 export async function connect(
   url: string,
-  token: string,
+  token: string | undefined,
   factory?: SocketFactory,
+  place?: string,
 ): Promise<{ client: WireClient; info: InitializeResult }> {
-  const client = await WireClient.open(url, factory);
+  const client = await WireClient.open(url, factory, place);
   const params: InitializeParams = {
     wire: WIRE_VERSION,
     token,
@@ -234,3 +297,47 @@ export const setupKeySet = (c: Requester, params: SetupKeySetParams) =>
   c.request<SetupKeySetResult>("setup/key_set", params);
 export const setupKeyRemove = (c: Requester, params: SetupKeyRemoveParams) =>
   c.request<SetupKeyRemoveResult>("setup/key_remove", params);
+
+// 0.3.2 ST0 (SETTINGS-UI.md §8, [A7]): every settings call, typed once here so no later package adds one. Until the
+// host answers `InitializeResult.settings: true` they are stubs that refuse with `not_yet`; the page keeps `/config set`.
+export const settingsGet = (c: Requester, params: SettingsGetParams = {}) =>
+  c.request<SettingsGetResult>("settings/get", params);
+export const settingsSet = (c: Requester, params: SettingsSetParams) =>
+  c.request<SettingsSetResult>("settings/set", params);
+export const settingsConfirm = (c: Requester, params: SettingsConfirmParams) =>
+  c.request<SettingsSetResult>("settings/confirm", params);
+export const settingsUndo = (c: Requester, params: SettingsUndoParams) =>
+  c.request<SettingsSetResult>("settings/undo", params);
+export const settingsSeen = (c: Requester, params: SettingsSeenParams) => c.request<Empty>("settings/seen", params);
+export const settingsFile = (c: Requester, params: SettingsFileParams) =>
+  c.request<SettingsSetResult>("settings/file", params);
+/** The one call that sends a server's secret (R5): the page clears its field once this settles. */
+export const secretSet = (c: Requester, params: SecretSetParams) => c.request<SecretSetResult>("secrets/set", params);
+export const secretRemove = (c: Requester, params: SecretRemoveParams) =>
+  c.request<SecretSetResult>("secrets/remove", params);
+export const signInStart = (c: Requester, params: SignInStartParams) =>
+  c.request<SignInStartResult>("signin/start", params);
+export const signInStatus = (c: Requester, params: SignInStatusParams) =>
+  c.request<SignInStatusResult>("signin/status", params);
+export const signInCancel = (c: Requester, params: SignInStatusParams) =>
+  c.request<Empty>("signin/cancel", params);
+export const signInOut = (c: Requester, params: SignInStartParams) => c.request<Empty>("signin/out", params);
+export const skillInstall = (c: Requester, params: SkillInstallParams) =>
+  c.request<SkillInstallResult>("skills/install", params);
+
+// 0.3.2 AT1 (ATTACH-STEER-IMAGES.md §12.3): attachments and pictures. Refused until the host sends
+// `InitializeResult.attach`. Bytes only: the page never sends the path of a file on the person's computer (R15).
+export const attachPut = (c: Requester, params: AttachPutParams) => c.request<AttachPutResult>("attach/put", params);
+export const attachDrop = (c: Requester, params: AttachDropParams) => c.request<Empty>("attach/drop", params);
+export const blobGet = (c: Requester, params: BlobGetParams) => c.request<BlobGetResult>("blob/get", params);
+
+// 0.3.2 B0 (V0.3.2-PART-B.md §2.3, §4): a host that has not built one answers `MethodNotFound`. A waiting prompt
+// changes on the `session/queue_changed` notice, never on this answer.
+export const sessionRename = (c: Requester, params: SessionRenameParams) => c.request<Empty>("session/rename", params);
+export const queueEdit = (c: Requester, params: SessionQueueEditParams) =>
+  c.request<Empty>("session/queue_edit", params);
+export const teamExport = (c: Requester, params: TeamExportParams = {}) =>
+  c.request<TeamExportResult>("team/export", params);
+
+// 0.3.2 UP2 (UPDATE.md §7.1): the desktop app only; the engine refuses every browser. It says `update/ended` later.
+export const updateStart = (c: Requester) => c.request<UpdateStartResult>("update/start", {});

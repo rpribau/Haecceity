@@ -11,6 +11,10 @@ publish.workspace = true
 hae-config.workspace = true
 hae-protocol.workspace = true
 hae-host.workspace = true
+# 0.3.2 TM2, a terminal in the page: the pseudo-terminal, the names no child gets, the git check
+portable-pty.workspace = true
+hae-tools.workspace = true
+hae-knowledge.workspace = true
 axum = { workspace = true, default-features = false, features = ["http1", "tokio", "ws", "json"] }
 tokio = { workspace = true, features = ["rt", "net", "io-util", "sync", "time", "macros", "signal", "process", "io-std"] }
 futures.workspace = true
@@ -23,6 +27,12 @@ tracing.workspace = true
 # pairing secret and tokens: the OS random source, base64url without padding
 getrandom = "0.3"
 base64 = "0.22"
+
+[target.'cfg(unix)'.dependencies]
+# DA1: the desktop app's channel is taken off the input and output
+nix = { version = "0.31", features = ["fs"] }
+# T124-004: the terminal's reader asks whether there is something to read
+filedescriptor.workspace = true
 
 [dev-dependencies]
 hae-provider.workspace = true

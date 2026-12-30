@@ -56,9 +56,7 @@ async fn text_turn() {
     assert_eq!(
         session.messages,
         [
-            Message::User {
-                content: "hi".into()
-            },
+            Message::user("hi"),
             Message::Assistant {
                 content: Some("Hello".into()),
                 reasoning: Some("hmm".into()),
@@ -189,15 +187,13 @@ async fn max_steps() {
     assert!(!requests[1].tools.is_empty(), "definitions are kept");
     assert_eq!(
         requests[1].messages.last(),
-        Some(&Message::User {
-            content: MAX_STEPS_PROMPT.into()
-        })
+        Some(&Message::user(MAX_STEPS_PROMPT))
     );
     // The prompt is request-only, never stored.
     let session = h.store().load(&h.session_id).unwrap();
     assert!(!session.messages.iter().any(|m| matches!(
         m,
-        Message::User { content } if content == MAX_STEPS_PROMPT
+        Message::User { content, .. } if content == MAX_STEPS_PROMPT
     )));
 }
 
@@ -612,7 +608,11 @@ async fn interrupt() {
         ("c2", "echo", r#"{"text":"quick"}"#),
     ])];
     let mut h = Harness::start(script, tools, json!({})).await;
-    h.send(Op::UserInput { text: "go".into() }).await;
+    h.send(Op::UserInput {
+        text: "go".into(),
+        attachments: Vec::new(),
+    })
+    .await;
     let mut events = Vec::new();
     while token.lock().unwrap().is_none() {
         events.push(recv(&mut h.handle).await);
@@ -648,9 +648,7 @@ fn tool_message(content: String) -> Message {
 }
 
 fn user(content: &str) -> Message {
-    Message::User {
-        content: content.into(),
-    }
+    Message::user(content)
 }
 
 #[tokio::test]
@@ -729,7 +727,7 @@ async fn compaction() {
     let summariser = &requests[2];
     assert!(summariser.tools.is_empty());
     match (&summariser.messages[0], &summariser.messages[1]) {
-        (Message::System { content: system }, Message::User { content }) => {
+        (Message::System { content: system }, Message::User { content, .. }) => {
             assert!(system.starts_with("You are a context summarization agent"));
             assert!(content.contains("User: one") && content.contains("User: two"));
             assert!(content.contains("You MUST summarize the conversation above"));
@@ -750,7 +748,7 @@ async fn compaction() {
         }
     );
     assert!(
-        matches!(&retry.messages[2], Message::User { content } if content.starts_with("Continue"))
+        matches!(&retry.messages[2], Message::User { content, .. } if content.starts_with("Continue"))
     );
     let session = h.store().load(&h.session_id).unwrap();
     let index = session.summary_index.unwrap();
@@ -927,7 +925,7 @@ async fn commands_and_prompt() {
     let agent = builtin_agents().remove(0);
     let env = EnvInfo {
         cwd: sub.clone(),
-        project_root: root.to_path_buf(),
+        project_root: Some(root.to_path_buf()),
         is_git_repo: true,
         platform: "linux".into(),
         date: "2026-11-11".into(),
@@ -965,14 +963,22 @@ async fn commands_and_prompt() {
     h.send(Op::RunCommand {
         name: "greet".into(),
         arguments: "bob".into(),
+        attachments: Vec::new(),
     })
     .await;
     h.collect(&mut |_| vec![]).await;
     h.turn("look at @f.txt").await;
     let requests = h.provider.requests();
-    assert_eq!(requests[0].messages[1], user("Say hello to bob there"));
-    assert!(matches!(&requests[1].messages[3], Message::User { content }
-        if content.starts_with("look at @f.txt") && content.contains("FILE BODY")));
+    // RW5: the command's line is kept beside the expanded text, for `/retry` and Edit.
+    let mut greeted = user("Say hello to bob there");
+    if let Message::User { typed, .. } = &mut greeted {
+        *typed = Some("/greet bob".into());
+    }
+    assert_eq!(requests[0].messages[1], greeted);
+    assert!(
+        matches!(&requests[1].messages[3], Message::User { content, .. }
+        if content.starts_with("look at @f.txt") && content.contains("FILE BODY"))
+    );
     // AGENTS.md is read when the engine starts, so it was absent here; a new engine sees it.
     let dir = h.shutdown().await;
     let provider = ScriptedProvider::new(vec![text("c")]);

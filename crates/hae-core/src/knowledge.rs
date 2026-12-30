@@ -312,6 +312,8 @@ struct ChatNow {
     chars: usize,
     changes: usize,
     pages: usize,
+    /// How often this core saw the person go back in it: a model pass of before then is dropped.
+    went_back: u32,
 }
 
 /// What `run_tool` knows of a call beyond its trace record (CH2): the tool's metadata (`edit`'s
@@ -355,6 +357,8 @@ pub struct KnowledgeCore {
     progress: Arc<Progress>,
     /// CH2: per chat, what this engine has stored of it (§9.6 caps).
     chats: Mutex<BTreeMap<String, ChatNow>>,
+    /// Held over each append to a chat's journal and over its rewrite when the person goes back.
+    journals: Mutex<()>,
     /// CH2 (§10.4): the backfill stops at the next chat (shutdown, a rebuild).
     stop: AtomicBool,
     clock: Clock,
@@ -472,7 +476,9 @@ pub fn build_standalone(
     let config = &loaded.config.knowledge;
     if !config.enabled {
         progress.off();
-        anyhow::bail!("the knowledge core is off (knowledge.enabled: false)");
+        anyhow::bail!(
+            "the knowledge core is off (the web page turns it on: Settings › Knowledge and chats)"
+        );
     }
     let _one = crate::run::lock(&progress.one);
     let now = now_secs();
@@ -496,8 +502,9 @@ pub fn build_standalone(
         let cut = bound_nodes(&store, &mut project, config.max_nodes);
         if cut > 0 {
             notes.push(format!(
-                "knowledge.max_nodes reached: {cut} new nodes of this build were not stored \
-                 (raise knowledge.max_nodes or add knowledge.exclude)"
+                "the map is full: {cut} new nodes of this build were not stored (the web page, \
+                 Settings › Knowledge and chats: raise Most things on the map, or add Folders \
+                 left out)"
             ));
         }
         let mut applied = store.apply(project, now)?;
@@ -512,6 +519,9 @@ pub fn build_standalone(
         let mut more = store.apply(memory, now)?;
         // CH2 (CHATS-IN-ONTOLOGY.md §4.1): the chats' `carried`/`probable` against this history.
         let produced = store.apply(produced_all(), now)?;
+        if cfg.git {
+            crate::chat_partly::read(&store, data_dir, &cfg.root, now, &|| false);
+        }
         more.updated += produced.updated;
         more.inserted += produced.inserted;
         more.expired += produced.expired;
@@ -803,6 +813,7 @@ impl KnowledgeCore {
             team: None,
             progress,
             chats: Mutex::default(),
+            journals: Mutex::default(),
             stop: AtomicBool::new(false),
             clock: Arc::new(|| {
                 static START: LazyLock<Instant> = LazyLock::new(Instant::now);
@@ -833,6 +844,14 @@ impl KnowledgeCore {
     fn journal(&self, session: &str) -> Option<crate::chat_prov::Journal> {
         let data = self.opts.data_dir.as_ref().filter(|_| self.chats_on())?;
         crate::chat_prov::Journal::of(data, session)
+    }
+
+    /// Append `lines` to the journal of `session`.
+    fn journal_append(&self, session: &str, lines: &[Line]) {
+        if let Some(journal) = self.journal(session) {
+            let _one = crate::run::lock(&self.journals);
+            journal.append(lines);
+        }
     }
 
     /// Set the team store (TK6's wiring; tests hand in a `MemStore`), before the core is shared.
@@ -903,6 +922,183 @@ impl KnowledgeCore {
             .map_err(|e| e.to_string())
     }
 
+    /// The person went back in `session`: every message from the index `from_message` on left it
+    /// (docs/design/REWIND.md §6.3, §6.4). One job on this core's worker, after every job queued
+    /// before it: `cut` rewrites the chat's journal and answers the numbers of every turn that
+    /// left (its taken `Turn` lines'; of a turn without one the trace's, else its place), then
+    /// their rows go. Done twice it gives the same. The session file is saved cut before this is called.
+    pub async fn went_back(
+        self: &Arc<Self>,
+        session: &str,
+        from_message: u32,
+        cut: impl FnOnce() -> Vec<u32> + Send + 'static,
+    ) -> Result<(), String> {
+        // A model pass over a turn that left applies nothing, if it answered already or not.
+        self.user_input();
+        (crate::run::lock(&self.chats).entry(session.to_owned()))
+            .or_default()
+            .went_back += 1;
+        let (me, id) = (self.clone(), session.to_owned());
+        let again = self
+            .on_worker(move |store| {
+                let (turns, stay) = {
+                    let _one = crate::run::lock(&me.journals);
+                    (cut(), me.standing_turns(&id))
+                };
+                // Numbers repeat where `verify.trace` is off: a row of such a number may be of
+                // either turn, so it goes and the chat is read again from what stayed.
+                let again = turns.iter().any(|t| stay.contains(t));
+                if again {
+                    let _ = store.mark_session_form(&id, hae_knowledge::form::UNREAD);
+                }
+                store
+                    .drop_turns(&id, &turns, from_message)
+                    .map_err(|e| e.to_string())?;
+                me.stand(store, &id, stay.last().copied().unwrap_or(0));
+                Ok(again)
+            })
+            .await?;
+        if again {
+            self.read_again();
+        }
+        Ok(())
+    }
+
+    /// `/redo`: the turns are in the session file, the trace and (`link_turns`) the notes again;
+    /// `put` writes their journal lines back, on the worker as [`Self::went_back`]'s `cut`. The
+    /// chat is then read again as one the store has not seen, on the worker too: this does not
+    /// wait for that.
+    pub async fn brought_back(
+        self: &Arc<Self>,
+        session: &str,
+        put: impl FnOnce() + Send + 'static,
+    ) -> Result<(), String> {
+        let (me, id) = (self.clone(), session.to_owned());
+        self.on_worker(move |store| {
+            let stay = {
+                let _one = crate::run::lock(&me.journals);
+                put();
+                me.standing_turns(&id)
+            };
+            me.now_at(&id, stay.last().copied().unwrap_or(0));
+            store
+                .mark_session_form(&id, hae_knowledge::form::UNREAD)
+                .map_err(|e| e.to_string())
+        })
+        .await?;
+        self.read_again();
+        Ok(())
+    }
+
+    /// The turns that left are gone for good (REWIND.md §6.8): the store's file and its log are
+    /// rewritten without the pages that held them. A job; nothing waits for it.
+    pub fn scrub(&self) {
+        self.submit(|store| {
+            if let Err(e) = store.scrub_file() {
+                tracing::warn!(error = %e, "knowledge: the store's file was not rewritten");
+            }
+            None
+        });
+    }
+
+    /// `job` on the worker, after every job queued before it, and its answer.
+    async fn on_worker<T: Send + 'static>(
+        &self,
+        job: impl FnOnce(&dyn Store) -> Result<T, String> + Send + 'static,
+    ) -> Result<T, String> {
+        let (tx, rx) = oneshot::channel();
+        self.submit(move |store| {
+            let _ = tx.send(job(store));
+            None
+        });
+        rx.await
+            .unwrap_or_else(|_| Err("the knowledge core has stopped".into()))
+    }
+
+    /// The numbers of the turns `session` has now, in order: its journal's, else the places in
+    /// its file.
+    fn standing_turns(&self, session: &str) -> Vec<u32> {
+        let journal = (self.opts.data_dir.as_ref())
+            .and_then(|d| hae_knowledge::journal::journal_path(d, session))
+            .map(|p| hae_knowledge::journal::read(&p))
+            .unwrap_or_default();
+        let numbered: Vec<u32> = (journal.iter())
+            .filter_map(|l| match l {
+                Line::Turn { turn, .. } => Some(*turn),
+                _ => None,
+            })
+            .collect();
+        if !numbered.is_empty() {
+            return numbered;
+        }
+        let saved = (self.opts.sessions.as_ref()).and_then(|s| s.load(session).ok());
+        (1..=saved.map_or(0, |s| user_turns(&s))).collect()
+    }
+
+    /// The next turn of `session` is the one after `last`, and nothing of the turns after it is
+    /// a seed of what is found.
+    fn now_at(&self, session: &str, last: u32) {
+        *crate::run::lock(&self.turn) = TurnNow {
+            session: session.to_owned(),
+            turn: last,
+            ..TurnNow::default()
+        };
+        *crate::run::lock(&self.seeds) = Seeds {
+            session: Some(session.to_owned()),
+            ..Seeds::default()
+        };
+    }
+
+    /// `session` ends with the turn `last` (0: with none) after `drop_turns`: what is worked out
+    /// from the whole chat is worked out again.
+    fn stand(&self, store: &dyn Store, session: &str, last: u32) {
+        self.now_at(session, last);
+        let known = store.node(&format!("ses:{session}")).ok().flatten();
+        if known.is_none() {
+            return;
+        }
+        let now = now_secs();
+        if last == 0
+            && let Some(s) = (self.opts.sessions.as_ref()).and_then(|s| s.load(session).ok())
+        {
+            // Its label was the words of a first turn that left: the title is what stays.
+            let started = Observation::SessionStarted {
+                session: session.to_owned(),
+                title: s.title,
+                project_root: self.extract.root.display().to_string(),
+                at: s.created_at,
+            };
+            apply(store, self.observed_with(store, &started, TURN_SHORT), now);
+        }
+        let derive = vec![
+            Derive::About {
+                session: session.to_owned(),
+                turn: last,
+                paths: Vec::new(),
+            },
+            Derive::Produced {
+                session: Some(session.to_owned()),
+            },
+        ];
+        let batch = Batch {
+            derive,
+            ..Batch::default()
+        };
+        apply(store, batch, now);
+    }
+
+    /// The chats whose mark says so are read again, and the notes file after them.
+    fn read_again(self: &Arc<Self>) {
+        let me = self.clone();
+        self.submit(move |store| {
+            let now = now_secs();
+            me.backfill(store, now);
+            apply(store, produced_all(), now);
+            me.notes_now(store, now);
+            None
+        });
+    }
+
     /// `/knowledge show`: [`show_lines`] in this project, with this core's data dir and secrets.
     pub fn show(&self, rel: &str, start: Option<u32>, end: Option<u32>) -> Result<Shown, String> {
         show_lines(
@@ -959,6 +1155,10 @@ impl KnowledgeCore {
     }
 
     fn build_now(&self, store: &dyn Store, clear: Option<bool>) -> bool {
+        // AT3b (`[A22]`): the finder's paths first, so that they are there while the files are read.
+        let paths = crate::attach_folder::Paths::of(&self.extract.root);
+        paths.set_reading(true);
+        paths.take(&self.extract);
         // FR3: a standalone build of this project (the set-up's) finishes first; this one then
         // finds its files known and reads nothing.
         let _one = crate::run::lock(&self.progress.one);
@@ -985,11 +1185,17 @@ impl KnowledgeCore {
             Ok(batch) => changed |= self.apply_bounded(store, batch, now).is_some(),
             Err(e) => tracing::warn!(error = %e, "knowledge build: walk failed"),
         }
+        paths.set_reading(false);
         progress.phase(ReadingPhase::Memory, 0, 0);
         changed |= self.memory_now(store, now);
         changed |= self.backfill(store, now);
         // CH2 (§4.1): every chat's `carried` and `probable` commits against the history read now.
         changed |= apply(store, produced_all(), now);
+        // AR1: which of the `probable` ones hold the chat's own lines.
+        if git && let Some(data) = &self.opts.data_dir {
+            let stop = || self.stop.load(Ordering::SeqCst);
+            changed |= crate::chat_partly::read(store, data, &self.extract.root, now, &stop);
+        }
         // CH4: the notes file of record, after the chats so a note's turn is there to point at.
         changed |= self.notes_now(store, now);
         progress.finish();
@@ -1029,11 +1235,17 @@ impl KnowledgeCore {
                 .and_then(|t| t.store().node(card).ok().flatten())
                 .map_or_else(|| card.to_owned(), |n| n.label)
         };
-        apply(
-            store,
-            crate::notes::mirror(&notes, &self.opts.secrets, &label),
-            now,
-        )
+        let mut batch = crate::notes::mirror(&notes, &self.opts.secrets, &label);
+        // A note that got its turn back (`/redo`): what it linked without one goes first.
+        batch.expire = (notes.iter())
+            .filter(|n| n.turn.is_some())
+            .map(|n| format!("{}{}", hae_knowledge::observe::NOTE_PREFIX, n.id))
+            .filter(|key| {
+                let mirrored = store.node(key).ok().flatten();
+                mirrored.is_some_and(|n| n.live() && n.evidence.turn.is_none())
+            })
+            .collect();
+        apply(store, batch, now)
     }
 
     /// `/memory approve` saved an entry: re-read the memory files (§2.3).
@@ -1111,7 +1323,9 @@ impl KnowledgeCore {
                 let Ok(session) = sessions.load(id) else {
                     continue;
                 };
-                let records = read_trace(&data.join("traces").join(format!("{id}.jsonl")));
+                let mut records = crate::trace::standing(read_trace(
+                    &data.join("traces").join(format!("{id}.jsonl")),
+                ));
                 let journal = hae_knowledge::journal::journal_path(data, id)
                     .map(|p| hae_knowledge::journal::read(&p))
                     .unwrap_or_default();
@@ -1129,6 +1343,9 @@ impl KnowledgeCore {
                 let marked = store.session_form(id).ok().flatten();
                 if before == Some(seen) && marked.is_none_or(|m| m == form) {
                     continue;
+                }
+                if let Some(last) = last_turn(&session, &journal) {
+                    records.retain(|r| record_turn(r) <= last);
                 }
                 let accepts = |p: &str| self.extract.accepts(p);
                 let os = chat_observations(
@@ -1286,12 +1503,13 @@ impl KnowledgeCore {
             n
         };
         // `[A2]`: the user message this turn starts is the next one the engine saves.
-        if let Some(journal) = self.journal(&session.id) {
-            journal.append(&[Line::Turn {
+        self.journal_append(
+            &session.id,
+            &[Line::Turn {
                 turn: n,
                 message: session.messages.len() as u32,
-            }]);
-        }
+            }],
+        );
         *crate::run::lock(&self.seeds) = Seeds {
             names: hae_knowledge::query::terms(prompt)
                 .into_iter()
@@ -1544,16 +1762,13 @@ impl KnowledgeCore {
                 at,
             });
         }
-        if tool == "task"
-            && let Some(child) = facts.metadata["session_id"]
-                .as_str()
-                .filter(|c| plain_id(c))
-        {
-            let agent = facts.metadata["agent"]
-                .as_str()
-                .unwrap_or("agent")
-                .to_owned();
-            let task = task_text(facts.args, &self.opts.secrets);
+        let children = match keys::is_task(tool) {
+            true => task_children(facts.metadata),
+            false => Vec::new(),
+        };
+        for (child, record) in children {
+            let agent = record["agent"].as_str().unwrap_or("agent").to_owned();
+            let task = task_text(item_args(facts.args, record), &self.opts.secrets);
             lines.push(Line::Child {
                 turn,
                 seq,
@@ -1571,9 +1786,7 @@ impl KnowledgeCore {
                 at,
             });
         }
-        if let Some(journal) = self.journal(session) {
-            journal.append(&lines);
-        }
+        self.journal_append(session, &lines);
         {
             let mut now = crate::run::lock(&self.turn);
             if now.session == session && now.turn == turn {
@@ -1632,10 +1845,8 @@ impl KnowledgeCore {
             )
         };
         let at = now_secs();
-        if end == "failed"
-            && let Some(journal) = self.journal(&session)
-        {
-            journal.append(&[Line::Failed { turn }]);
+        if end == "failed" {
+            self.journal_append(&session, &[Line::Failed { turn }]);
         }
         let o = Observation::TurnFinished {
             session: session.clone(),
@@ -1728,9 +1939,7 @@ impl KnowledgeCore {
                 });
             }
         }
-        if let Some(journal) = self.journal(session) {
-            journal.append(&lines);
-        }
+        self.journal_append(session, &lines);
         for c in &changes {
             if let Some((blob, bytes)) = blobs.get(&c.path) {
                 let o = change_observation(session, turn, c, Some((blob.clone(), *bytes)));
@@ -1879,6 +2088,7 @@ impl KnowledgeCore {
             }
             TierState::Off | TierState::Stopped => return,
         }
+        let went_back = self.times_back(&input.session);
         input.known = known_notes(&*self.store, &paths);
         if !(self.gate)(&input, used, &budget) {
             return;
@@ -1887,7 +2097,7 @@ impl KnowledgeCore {
         let task = tokio::spawn(async move {
             let user = user_prompt(&input, USER_MAX_CHARS);
             let reply = tier.complete(SYSTEM_PROMPT, &user, MAX_OUTPUT_TOKENS).await;
-            me.tier_done(input, reply);
+            me.tier_done(input, reply, went_back);
         });
         let mut run = crate::run::lock(&self.tier_run);
         if let Some(old) = run.task.replace(task) {
@@ -1895,7 +2105,18 @@ impl KnowledgeCore {
         }
     }
 
-    fn tier_done(self: &Arc<Self>, input: ModelInput, reply: Result<String, String>) {
+    /// How often this core saw the person go back in `session`.
+    fn times_back(&self, session: &str) -> u32 {
+        (crate::run::lock(&self.chats).get(session)).map_or(0, |c| c.went_back)
+    }
+
+    /// `went_back`: [`Self::times_back`] when the pass started.
+    fn tier_done(
+        self: &Arc<Self>,
+        input: ModelInput,
+        reply: Result<String, String>,
+        went_back: u32,
+    ) {
         let mut run = crate::run::lock(&self.tier_run);
         let raw = match reply {
             Ok(raw) => raw,
@@ -1926,6 +2147,9 @@ impl KnowledgeCore {
         drop(run);
         let me = self.clone();
         self.submit(move |store| {
+            if me.times_back(&input.session) != went_back {
+                return None;
+            }
             let applied = store.apply(batch, now_secs()).ok().unwrap_or_default();
             updated_with(
                 store,
@@ -2057,7 +2281,7 @@ pub fn bound_nodes(store: &dyn Store, batch: &mut Batch, max: u64) -> usize {
     if cut > 0 {
         tracing::warn!(
             max_nodes = max,
-            "knowledge.max_nodes reached: {cut} new nodes of this build were not stored"
+            "the map is full: {cut} new nodes of this build were not stored"
         );
     }
     cut
@@ -2312,7 +2536,8 @@ fn known_notes(store: &dyn Store, paths: &[String]) -> Vec<NodeRef> {
 pub fn languages(names: &[String]) -> Vec<Language> {
     use Language::*;
     [
-        Rust, TypeScript, Tsx, JavaScript, Python, Go, Bash, Swift, C, Cpp, CSharp, Markdown,
+        Rust, TypeScript, Tsx, JavaScript, Python, Go, Bash, Swift, C, Cpp, CSharp, Java, Kotlin,
+        Ruby, Php, Markdown,
     ]
     .into_iter()
     .filter(|l| names.iter().any(|n| n == l.config_name()))
@@ -2448,7 +2673,7 @@ fn drop_chats(store: &dyn Store, listed: &[crate::session::SessionSummary], now:
 pub(crate) fn session_title(session: &Session) -> Option<String> {
     let title = session.title.clone()?;
     let first = (session.messages.iter()).find_map(|m| match m {
-        hae_protocol::Message::User { content } => Some(raw_prompt(content)),
+        m @ hae_protocol::Message::User { .. } => Some(said(m)),
         _ => None,
     });
     Some(match first {
@@ -2462,12 +2687,31 @@ pub fn raw_prompt(content: &str) -> &str {
         "\n\n<file path=\"",
         "\n\n<system-reminder>",
         "\n\n<project_knowledge>\n",
+        "\n\n<mcp_prompt server=\"",
     ]
     .iter()
     .filter_map(|m| content.find(m))
     .min()
     .unwrap_or(content.len());
     &content[..cut]
+}
+
+/// What the person said in a stored user message, for every reader that shows it to another chat or
+/// lists it without an ask: the line they typed when the engine put other text in its place (a
+/// command's template and what its `@path` read, T134-001), else the text up to what was attached.
+/// Empty for any other message.
+pub fn said(message: &hae_protocol::Message) -> &str {
+    match message {
+        hae_protocol::Message::User { typed: Some(t), .. } => t,
+        hae_protocol::Message::User { content, steer, .. } => {
+            // A steer's words follow the engine's reminder.
+            match content.split_once("</system-reminder>\n\n") {
+                Some((_, rest)) if *steer => raw_prompt(rest),
+                _ => raw_prompt(content),
+            }
+        }
+        _ => "",
+    }
 }
 
 fn user_turns(session: &Session) -> u32 {
@@ -2478,19 +2722,20 @@ fn user_turns(session: &Session) -> u32 {
 /// `session.messages` of the user messages that start a turn. The engine also stores user
 /// messages that are not turns: its reminders and a turn-end hook's text (each starts with
 /// `<system-reminder>`) and the fixed text after an automatic compaction. Counting those made
-/// the backfill's turn numbers drift from the trace's. A chat with a journal (CH2) reads its
+/// the backfill's turn numbers drift from the trace's. A steer (0.3.2) goes on with its turn: it
+/// has a mark, and it starts with a reminder for a reader that does not know the mark. A chat with a journal (CH2) reads its
 /// `turn` lines instead.
 pub fn turn_starts(session: &Session) -> Vec<usize> {
     (session.messages.iter().enumerate())
         .filter_map(|(i, m)| match m {
-            hae_protocol::Message::User { content } if starts_a_turn(content) => Some(i),
+            hae_protocol::Message::User { content, steer, .. }
+                if !steer && hae_protocol::text::starts_a_turn(content) =>
+            {
+                Some(i)
+            }
             _ => None,
         })
         .collect()
-}
-
-fn starts_a_turn(content: &str) -> bool {
-    !content.starts_with("<system-reminder>") && content != crate::compaction::CONTINUE_PROMPT
 }
 
 /// What a saved session and its trace tell the core (the backfill, §2.3): the session, each user
@@ -2532,6 +2777,7 @@ fn observations_from(
                     turn,
                     ts,
                     child: None,
+                    ..
                 } if *turn == n => Some(*ts),
                 _ => None,
             })
@@ -2554,14 +2800,14 @@ fn observations_from(
     };
     for (i, m) in session.messages.iter().enumerate() {
         match m {
-            Message::User { content } if starts.contains_key(&i) => {
+            Message::User { .. } if starts.contains_key(&i) => {
                 finish(&mut out, turn, &mut answer, prompt.to_owned());
-                prompt = raw_prompt(content);
+                prompt = said(m);
                 turn = starts[&i];
                 out.push(Observation::TurnStarted {
                     session: id.clone(),
                     turn,
-                    prompt: raw_prompt(content).to_owned(),
+                    prompt: prompt.to_owned(),
                     at: ts(turn),
                 });
                 // Turn 1 labels the session with its prompt (KC3); the saved title wins, unless it
@@ -2608,9 +2854,21 @@ fn observations_from(
 
 fn record_turn(record: &TraceRecord) -> u32 {
     match record {
-        TraceRecord::Call { turn, .. } => *turn,
+        TraceRecord::Call { turn, .. } | TraceRecord::Verdict { turn, .. } => *turn,
         _ => 0,
     }
+}
+
+/// The highest turn of a chat whose journal knows all its turns; `None` when it does not (it is
+/// full, or chats were off for some). A trace's call past it is of a turn the person went back
+/// over, whatever the trace says of that (its `rewind` record may not have been written).
+fn last_turn(session: &Session, journal: &[Line]) -> Option<u32> {
+    let turns = journal_turns(journal)?;
+    let newest = *turns.keys().max()?;
+    if turn_starts(session).iter().any(|i| *i > newest) {
+        return None;
+    }
+    turns.values().max().copied()
 }
 
 /// The short form of a turn's text (§2.1): 300 + 300.
@@ -2655,6 +2913,7 @@ pub fn chat_observations(
                     turn,
                     ts,
                     child: None,
+                    ..
                 } if *turn == n => Some(*ts),
                 _ => None,
             })
@@ -2744,7 +3003,13 @@ pub fn chat_observations(
                 && let Some(seq) = seq_of(call_id)
             {
                 let (args, metadata) = calls.get(call_id.as_str()).cloned().unwrap_or_default();
+                // A batch's call names no agent and no task of its own: the child's item does.
+                let kept = task_children(&metadata);
+                let record =
+                    (kept.iter()).find_map(|(id, record)| (id == child).then_some(*record));
+                let args = record.map_or(&args, |record| item_args(&args, record));
                 let agent = (args["subagent_type"].as_str())
+                    .or(record.and_then(|r| r["agent"].as_str()))
                     .or(metadata["agent"].as_str())
                     .unwrap_or("agent")
                     .to_owned();
@@ -2754,7 +3019,7 @@ pub fn chat_observations(
                     seq,
                     child: child.clone(),
                     agent,
-                    task: task_text(&args, secrets),
+                    task: task_text(args, secrets),
                     at: ts(*turn),
                 });
             }
@@ -2956,6 +3221,27 @@ fn plain_id(id: &str) -> bool {
         && id
             .chars()
             .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+}
+
+/// The children a `task` call's result names, each `(session, record)`: its records, or (a
+/// result without them) the one child of its own fields.
+fn task_children(metadata: &serde_json::Value) -> Vec<(&str, &serde_json::Value)> {
+    let records = metadata["children"].as_array().filter(|c| !c.is_empty());
+    let found: Vec<_> = match records {
+        Some(records) => records.iter().map(|r| (&r["session"], r)).collect(),
+        None => vec![(&metadata["session_id"], metadata)],
+    };
+    (found.into_iter())
+        .filter_map(|(id, r)| id.as_str().filter(|id| plain_id(id)).map(|id| (id, r)))
+        .collect()
+}
+
+/// The arguments of the child `record` tells of: its item of a batch's list, else the call's.
+fn item_args<'a>(args: &'a serde_json::Value, record: &serde_json::Value) -> &'a serde_json::Value {
+    match record["item"].as_u64() {
+        Some(i) => &args["tasks"][i as usize],
+        None => args,
+    }
 }
 
 /// A `task` call's task as the journal keeps it (§3.4): its description, else its prompt;
@@ -3189,6 +3475,20 @@ mod tests {
             languages(&names),
             [Language::Rust, Language::TypeScript, Language::Tsx]
         );
+    }
+
+    /// LG1: a default name that the walk or the prompt does not know would switch nothing on.
+    #[test]
+    fn every_default_language_is_read_and_named() {
+        for name in KnowledgeConfig::default().languages {
+            let one = [name.clone()];
+            assert!(!languages(&one).is_empty(), "{name}: no language read");
+            assert_eq!(
+                symbol_languages(&one).is_some(),
+                name != "markdown",
+                "{name}: its word in the prompt"
+            );
+        }
     }
 
     /// T49-018: an old store of the same repository that a folder cannot prove its own is said

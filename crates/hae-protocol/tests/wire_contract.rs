@@ -65,6 +65,105 @@ macro_rules! contract_types {
             SetupRefusal,
             SetupKeySource,
             SetupCli,
+            SettingsGetParams,
+            SettingsGetResult,
+            SettingsFile,
+            SettingsFileState,
+            SettingRow,
+            SettingClass,
+            Applies,
+            SettingOrigin,
+            ProjectMay,
+            SettingZero,
+            SettingKind,
+            SettingUnit,
+            SettingMap,
+            SettingField,
+            SettingIdKind,
+            SettingsLogEntry,
+            SettingsLogChange,
+            SettingsSurface,
+            SettingsSetParams,
+            SettingChange,
+            SettingsSetResult,
+            SettingsSaved,
+            SettingsConfirmation,
+            SettingsConfirmLine,
+            SettingsConfirmParams,
+            SettingsUndoParams,
+            SettingsSeenParams,
+            SettingsFileParams,
+            SettingsFileFix,
+            SettingsChangedParams,
+            SettingsRefusal,
+            SecretSetParams,
+            SecretRemoveParams,
+            SecretSetResult,
+            SignInWhat,
+            SignInStartParams,
+            SignInStartResult,
+            SignInStatusParams,
+            SignInStatusResult,
+            SignInState,
+            SkillInstallParams,
+            SkillInstallResult,
+            SkillInstallPlan,
+            AttachLimits,
+            AttachPutParams,
+            AttachPutResult,
+            AttachDropParams,
+            BlobGetParams,
+            BlobGetResult,
+            TerminalInfo,
+            TerminalScope,
+            TerminalRow,
+            TerminalExit,
+            TerminalEnd,
+            TerminalRefusal,
+            TerminalFolder,
+            TerminalListResult,
+            TerminalOpenParams,
+            TerminalResult,
+            TerminalAttachParams,
+            TerminalAttachResult,
+            TerminalWriteParams,
+            TerminalResizeParams,
+            TerminalAckParams,
+            TerminalRenameParams,
+            TerminalIdParams,
+            TerminalOutputParams,
+            TerminalExitParams,
+            SessionRenameParams,
+            SessionQueueEditParams,
+            SessionQueueChangedParams,
+            TeamExportParams,
+            TeamExportResult,
+            UpdateInfo,
+            UpdateStartResult,
+            UpdateEndedParams,
+            UpdateRefusal,
+            FoldersInfo,
+            PlacesListResult,
+            PlaceProject,
+            PlaceKnown,
+            PlaceChat,
+            PlaceFolder,
+            PlacesEditParams,
+            PlaceEdit,
+            PlacesOpenParams,
+            PlacesOpenResult,
+            PlacesFoundParams,
+            FoldersListParams,
+            FoldersListResult,
+            FolderRow,
+            FoldersWhy,
+            SessionMoveParams,
+            Moved,
+            PlacesRefusal,
+            McpOffer,
+            QueueChange,
+            McpPrompt,
+            McpPromptArg,
             Empty,
             PeerInfo,
             Capabilities,
@@ -99,7 +198,25 @@ macro_rules! contract_types {
             CloseReason,
             AgentEvent,
             Op,
+            AttachRef,
             Message,
+            AttachKind,
+            Attached,
+            Picture,
+            WentBack,
+            RewindWhat,
+            Draft,
+            FileLeft,
+            LeftWhy,
+            RewindList,
+            RewindTurn,
+            RedoInfo,
+            RewindPlan,
+            FileBack,
+            BackHow,
+            SeenChanged,
+            OutsideCalls,
+            RecordState,
             ToolCall,
             ToolDefinition,
             Usage,
@@ -138,6 +255,7 @@ macro_rules! contract_types {
             CommandSource,
             AgentInfo,
             hae_protocol::catalog::SessionSummary,
+            hae_protocol::catalog::ChatState,
             Group,
             Run,
             Busy,
@@ -423,7 +541,55 @@ fn round_named(name: &str, value: &Value, what: &str) {
         SetupKeySetParams,
         SetupKeySetResult,
         SetupKeyRemoveParams,
-        SetupKeyRemoveResult
+        SetupKeyRemoveResult,
+        SettingsGetParams,
+        SettingsGetResult,
+        SettingsSetParams,
+        SettingsSetResult,
+        SettingsConfirmParams,
+        SettingsUndoParams,
+        SettingsSeenParams,
+        SettingsFileParams,
+        SettingsChangedParams,
+        SecretSetParams,
+        SecretRemoveParams,
+        SecretSetResult,
+        SignInStartParams,
+        SignInStartResult,
+        SignInStatusParams,
+        SignInStatusResult,
+        SkillInstallParams,
+        SkillInstallResult,
+        AttachPutParams,
+        AttachPutResult,
+        AttachDropParams,
+        BlobGetParams,
+        BlobGetResult,
+        TerminalListResult,
+        TerminalOpenParams,
+        TerminalResult,
+        TerminalAttachParams,
+        TerminalAttachResult,
+        TerminalWriteParams,
+        TerminalResizeParams,
+        TerminalAckParams,
+        TerminalRenameParams,
+        TerminalIdParams,
+        TerminalOutputParams,
+        TerminalExitParams,
+        SessionRenameParams,
+        SessionQueueEditParams,
+        SessionQueueChangedParams,
+        TeamExportParams,
+        TeamExportResult,
+        PlacesListResult,
+        PlacesEditParams,
+        PlacesOpenParams,
+        PlacesOpenResult,
+        PlacesFoundParams,
+        FoldersListParams,
+        FoldersListResult,
+        SessionMoveParams
     );
 }
 
@@ -552,8 +718,9 @@ fn contract_types_have_both_derives() {
 
 /// 0.3.1 §2.2 (R11): the key a person types is in the params of `setup/key_set` and nowhere
 /// else. Every string property named `key` of the schema is listed here; the others are
-/// `CatalogInput.key`, a header's name (§2.1), and `KnowledgeRef.key`, a knowledge-store key:
-/// neither is a secret. `SetupProvider.key` is a state.
+/// `CatalogInput.key`, a header's name (§2.1), `KnowledgeRef.key`, a knowledge-store key, and
+/// 0.3.2's `SettingMap.key`, `SettingRow.key` and `SettingsLogChange.key`, a setting's name as
+/// shown: none is a secret. `SetupProvider.key` is a state.
 #[test]
 fn only_setup_key_set_params_carries_a_key() {
     let schema = schema();
@@ -568,7 +735,14 @@ fn only_setup_key_set_params_carries_a_key() {
     string_keys.sort_unstable();
     assert_eq!(
         string_keys,
-        ["CatalogInput", "KnowledgeRef", "SetupKeySetParams"]
+        [
+            "CatalogInput",
+            "KnowledgeRef",
+            "SettingMap",
+            "SettingRow",
+            "SettingsLogChange",
+            "SetupKeySetParams"
+        ]
     );
     assert_eq!(
         schema["$defs"]["SetupProvider"]["properties"]["key"]["$ref"],
@@ -584,4 +758,93 @@ fn only_setup_key_set_params_carries_a_key() {
         let text = serde_json::to_string(&schema["$defs"][*result]).unwrap();
         assert!(!text.contains("SetupKeySetParams"), "{result}");
     }
+}
+
+/// 0.3.2 R5 (SETTINGS-UI.md §6.6): a secret a person types travels in `secrets/set` only, its
+/// `Debug` hides it, and no result type can carry it. (`CatalogInput.secret` is a flag.)
+#[test]
+fn only_secret_set_params_carries_a_secret() {
+    let schema = schema();
+    let mut holders: Vec<&str> = schema["$defs"]
+        .as_object()
+        .unwrap()
+        .iter()
+        .filter(|(_, def)| def.pointer("/properties/secret/type") == Some(&json!("string")))
+        .map(|(name, _)| name.as_str())
+        .collect();
+    holders.sort_unstable();
+    assert_eq!(holders, ["SecretSetParams"]);
+    let params = SecretSetParams {
+        path: vec!["mcp".into(), "docs".into(), "headers".into()],
+        name: "Authorization".into(),
+        secret: "not-a-real-token".into(),
+    };
+    assert!(!format!("{params:?}").contains("not-a-real-token"));
+    for (_, _, result) in METHODS {
+        let text = serde_json::to_string(&schema["$defs"][*result]).unwrap();
+        assert!(!text.contains("SecretSetParams"), "{result}");
+    }
+}
+
+/// 0.3.2 R10 (TERMINAL-PANE.md §8.1): a terminal's bytes are never logged, so no `Debug` shows them.
+#[test]
+fn no_debug_shows_a_terminals_bytes() {
+    let (id, data) = ("t1".to_owned(), "planted-phrase".to_owned());
+    let terminal: TerminalRow = serde_json::from_value(json!({"id": "t1", "name": "Terminal 1",
+        "shell": "zsh", "cols": 80, "rows": 24, "created_ms": 0}))
+    .unwrap();
+    for text in [
+        format!(
+            "{:?}",
+            TerminalWriteParams {
+                id: id.clone(),
+                data: data.clone()
+            }
+        ),
+        format!(
+            "{:?}",
+            TerminalOutputParams {
+                id,
+                data: data.clone()
+            }
+        ),
+        format!(
+            "{:?}",
+            TerminalAttachResult {
+                terminal,
+                replay: data,
+                cut: false
+            }
+        ),
+    ] {
+        assert!(!text.contains("planted-phrase"), "{text}");
+        assert!(text.contains("_len: 14"), "{text}");
+    }
+}
+
+/// 0.3.2 `[A1]`: a change names its setting by segments only; a dotted id stays one segment.
+#[test]
+fn a_setting_is_named_by_its_segments() {
+    let schema = schema();
+    let change = &schema["$defs"]["SettingChange"]["properties"];
+    assert!(
+        change.get("key").is_none(),
+        "a change carries no dotted key"
+    );
+    assert_eq!(change["path"]["type"], "array");
+    let row = &schema["$defs"]["SettingRow"]["properties"];
+    assert_eq!(row["path"]["type"], "array");
+    let typed: SettingChange = serde_json::from_value(json!({
+        "path": ["forge", "git.example.com", "allow_private"], "value": true, "h": "absent"
+    }))
+    .unwrap();
+    assert_eq!(typed.path[1], "git.example.com");
+    // An older page's initialize result (no `settings`) reads as false; false is not written.
+    let old = json!({"wire": 1, "protocol": 5, "server": {"name": "hae", "version": "0.3.1"},
+        "connection_id": "c1", "transport": "websocket", "paired": true,
+        "project": {"root": "/p", "name": "p"}, "yolo_allowed": false,
+        "limits": {"max_message_bytes": 1, "max_live_sessions": 1, "ring_bytes": 1}});
+    let result: InitializeResult = serde_json::from_value(old.clone()).unwrap();
+    assert!(!result.settings);
+    assert_eq!(serde_json::to_value(&result).unwrap(), old);
 }

@@ -30,11 +30,17 @@ describe("the words (refusalText of §4.6)", () => {
       // bad_variable is the host's own sentence (it names the variable and why).
       if (REASONS[i] !== "bad_variable") expect(w.length).toBeGreaterThan(20);
     }
-    expect(refusalWords(refusal("disabled"))).toContain('"mcp_catalog": { "enabled": false }');
+    expect(refusalWords(refusal("disabled"))).toContain('The registry is off: turn on "Look for servers in the registry"');
     expect(refusalWords(refusal("stale_recipe"))).toContain("read it again before adding");
-    expect(refusalWords(refusal("file_refused", "mcp.json is a symbolic link"))).toBe("Nothing was written: mcp.json is a symbolic link. Fix the file, or add the server with hae mcp add in a terminal.");
-    expect(refusalWords(refusal("bad_name", "x was not added from the catalog; remove it in a terminal: hae mcp remove x"))).toContain("hae mcp remove x");
+    expect(refusalWords(refusal("file_refused", "mcp.json is a symbolic link"))).toBe("Nothing was written: mcp.json is a symbolic link.");
+    expect(refusalWords(refusal("bad_name", "x was not added from the catalog; open it by its name in Settings › Connections and use Remove there"))).toBe("This server is no longer as the registry added it. Open it by its name in Connections and use Remove there.");
     expect(refusalWords(new RpcError(-32602, "that looks like a key or a token"))).toBe("that looks like a key or a token");
+  });
+
+  it("T54-012: a refused mcp_catalog.url is worded as written (the host's `catalog: ` prefix) and is not retried", () => {
+    const e = refusal("registry", "catalog: mcp_catalog.url is refused (not a registry address Haecceity reads: http://localhost:8080); no registry was asked. Fix it in your config");
+    expect(refusalWords(e)).toBe("mcp_catalog.url is refused (not a registry address Haecceity reads: http://localhost:8080); no registry was asked. Fix it in your config.");
+    expect(retryable(e)).toBe(false);
   });
 
   it("only a registry that did not answer is worth asking again", () => {
@@ -65,7 +71,7 @@ describe("the words (refusalText of §4.6)", () => {
     expect(localNameProblem("ok_name-1", [])).toBeNull();
     expect(localNameProblem("no spaces", [])).toMatch(/Letters, digits/);
     expect(localNameProblem("x".repeat(33), [])).toMatch(/32 at most/);
-    expect(localNameProblem("github", ["github"])).toBe("github is taken in your config");
+    expect(localNameProblem("github", ["github"])).toBe("github is taken in your settings");
     // T54-008: a name that reads as, or starts with `<existing>_`, clashes; one that only shares letters does not.
     expect(localNameProblem("GitHub", ["github"])).toMatch(/taken/);
     expect(localNameProblem("github_tools", ["github"])).toMatch(/taken/);
@@ -140,6 +146,9 @@ async function openSearch(options: MockWireOptions["catalog"] = {}) {
   await mount(<Place />);
   await until(() => !!button("Add a server"), "the Add a server row");
   await act(async () => button("Add a server")!.click());
+  // ST6m: Add a server opens its three ways first.
+  await until(() => !!button(/^From the registry/), "the three ways");
+  await act(async () => button(/^From the registry/)!.click());
   await until(() => !!document.querySelector("#cat-q"), "the search box");
   return mock;
 }
@@ -175,7 +184,7 @@ describe("the page against the mock wire", () => {
     const names = [...document.querySelectorAll<HTMLElement>(".cat-row")].map((r) => r.dataset.name);
     const firstNo = [...document.querySelectorAll(".cat-row")].findIndex((r) => r.classList.contains("cat-row-no"));
     expect(names.slice(firstNo).every((n) => RECORDS.find((f) => f.name === n)!.remotes.every((x) => !x.addable))).toBe(true);
-    expect(document.body.textContent).toContain("14 more need a program on this machine");
+    expect(document.body.textContent).toContain("14 more need a program on this computer");
   });
 
   it("every hostile string is escaped plain text: no control, bidi or line break reaches the document", async () => {
@@ -240,7 +249,7 @@ describe("the page against the mock wire", () => {
     await act(async () => field.dispatchEvent(new FocusEvent("focusout", { bubbles: true })));
     await until(() => document.querySelector(".cat-json")?.textContent?.includes("{env:MCP_MY_ACME}") ?? false, "the new entry");
     expect(gets()).toBe(before + 1);
-    expect(document.querySelector(".cat-consequence")!.textContent).toBe("The value of $MCP_MY_ACME is sent to mcp.acme.dev with every request.");
+    expect(document.querySelector(".cat-consequence")!.textContent).toBe("Its value is sent to mcp.acme.dev with every request.");
   });
 
   it("refusals in words: the registry down with Try again, the catalog off without", async () => {
@@ -255,7 +264,7 @@ describe("the page against the mock wire", () => {
     await openSearch({ registry: "off" });
     await submit("issues");
     await until(() => !!document.querySelector(".page-error"), "the error");
-    expect(document.querySelector(".page-error")!.textContent).toContain('"mcp_catalog": { "enabled": false }');
+    expect(document.querySelector(".page-error")!.textContent).toContain('The registry is off: turn on "Look for servers in the registry"');
     expect(button("Try again")).toBeUndefined();
   });
 

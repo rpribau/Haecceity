@@ -2,6 +2,7 @@
 // concepts from `/knowledge` (`top`, `sizes`, `links`, `within`), then whatever `open` and `more` answered. Nothing
 // here asks the wire; `Explorer.tsx` does and hands the answers in. Plain data and functions so layout.ts and the
 // tests can use it without React.
+import type { ChatRecord } from "./chats";
 import type { Evidence, KNode, Link, MapData, Opened, Origin, Ref, Stats } from "./data";
 
 export interface Concept {
@@ -51,6 +52,8 @@ export interface TNode {
   key: string;
   /** CH6/CH5: a chat's pieces shared with the team (`open`'s `data.shared`, the piece ids). */
   shared?: string[];
+  /** PG3: what the engine says of a chat's work record (`open`'s `data.record`); null without a team. */
+  record?: ChatRecord | null;
   /** The store kind, or `concept`, `bucket` (a package's dependencies), `more` (the rest of a ring). */
   kind: string;
   label: string;

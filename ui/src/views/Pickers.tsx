@@ -13,12 +13,14 @@ import { findModel, isFavorite, modelName, modelSections, providerName, recentMo
 import { slot, useStore } from "../state/store";
 import { controller } from "../start";
 import { visible } from "../text/visible";
-import { MODE_NAMES } from "./Composer";
+import { HOME_WORDS } from "../state/home";
+import { places } from "../state/places";
+import { MODE_NAMES, modesHere } from "./Composer";
 
 /** Room between the top of the window and the box the popover stands on (it is placed `bottom: 100%` of it), less
  * a margin: a popover above the composer never runs off the top (T46-003: the empty chat's composer sits mid-page).
  * Set through the CSSOM, which the CSP allows. */
-function fitAbove(box: HTMLElement | null) {
+export function fitAbove(box: HTMLElement | null) {
   const top = (box?.offsetParent as HTMLElement | null)?.getBoundingClientRect().top;
   if (box && top !== undefined && top > 0) box.style.setProperty("--room", `${Math.max(160, Math.floor(top - 16))}px`);
 }
@@ -155,8 +157,8 @@ export function ModelPicker({ models, settings }: { models: ModelChoice[]; setti
                 const name = modelName(m);
                 const starred = isFavorite(favorites, m);
                 const meta = missing
-                  ? `no key: set ${visible(missing)} where hae serve runs`
-                  : [head(s) ? providerName(m.provider) : "", windowText(m.context_window), m.reasoning ? "thinks" : "", m.note ? visible(m.note) : ""]
+                  ? "No key yet: Settings › Providers and keys adds one"
+                  : [head(s) ? providerName(m.provider) : "", windowText(m.context_window), m.reasoning ? "thinks" : "", m.images == null ? "" : m.images ? "sees pictures" : "cannot see pictures", m.note ? visible(m.note) : ""]
                       .filter(Boolean)
                       .join(" · ");
                 return (
@@ -178,7 +180,7 @@ export function ModelPicker({ models, settings }: { models: ModelChoice[]; setti
                       className="star"
                       aria-pressed={starred}
                       aria-label={`Favourite: ${name}`}
-                      title={starred ? "Remove from favourites" : "Add to favourites (saved in your config)"}
+                      title={starred ? "Remove from favourites" : "Add to favourites (saved in your settings)"}
                       onClick={(e) => void toggleFavorite(m, e.nativeEvent)}
                     >
                       <Icon name="star" />
@@ -237,14 +239,17 @@ export function AgentPicker({ agents, current }: { agents: AgentInfo[]; current?
 }
 
 export function ModeMenu({ mode, yolo }: { mode?: PermissionMode; yolo: boolean }) {
+  const noFolder = useStore(places, (s) => s.noFolder);
+  const able = modesHere(yolo, noFolder);
   return (
     <Popover label="Mode" className="mode-menu">
       <ul className="picker-list">
-        {modeCycle(yolo).map((m) => (
+        {modeCycle(yolo && !noFolder).map((m) => (
           <li key={m} className="picker-row">
             <button
               type="button"
               aria-pressed={m === mode}
+              disabled={!able.includes(m)}
               onClick={() => {
                 app.setState({ panel: null });
                 void controller?.op({ type: "set_mode", mode: m, approve: null });
@@ -252,7 +257,7 @@ export function ModeMenu({ mode, yolo }: { mode?: PermissionMode; yolo: boolean 
             >
               <Tick />
               <span className={m === "yolo" ? "picker-name yolo" : "picker-name"}>{MODE_NAMES[m]}</span>
-              <span className="picker-meta">{MODE_WORDS[m].line}</span>
+              <span className="picker-meta">{able.includes(m) ? MODE_WORDS[m].line : HOME_WORDS.needs(MODE_WORDS[m].line)}</span>
             </button>
           </li>
         ))}

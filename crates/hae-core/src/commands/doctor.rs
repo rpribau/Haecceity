@@ -58,7 +58,7 @@ fn run(ctx: &CommandCtx, _: &str) -> Result<Reply, String> {
         ));
     }
     for warning in &ctx.loaded.warnings {
-        let fix = "edit the file or key it names; /config lists the layers";
+        let fix = "/config lists the layers";
         checks.push(check(Warn, "config", warning.clone(), Some(fix)));
     }
 
@@ -80,8 +80,7 @@ fn run(ctx: &CommandCtx, _: &str) -> Result<Reply, String> {
             format!("api key {}", p.id)
         };
         let fix = format!(
-            "export {}, or set providers.{}.api_key_env",
-            p.key_names.first().map_or("a key variable", String::as_str),
+            "save a key: web page, Settings › Providers and keys, or hae key set {}",
             p.id
         );
         checks.push(match &p.key {
@@ -97,7 +96,7 @@ fn run(ctx: &CommandCtx, _: &str) -> Result<Reply, String> {
                 Fail,
                 &what,
                 format!("absent (tried {})", p.key_names.join(", ")),
-                Some("export NVIDIA_API_KEY, or set provider.api_key_env or provider.env_file"),
+                Some(&fix),
             ),
             None => check(
                 Fail,
@@ -167,7 +166,7 @@ fn run(ctx: &CommandCtx, _: &str) -> Result<Reply, String> {
                 Fail,
                 &what,
                 format!("needs authorization: {error}"),
-                Some("set its Authorization header (headers) in your config"),
+                Some("add its sign-in: web page, Settings › Connections, the server's name"),
             ),
             Some(McpStatus::Failed { error, .. }) => check(
                 Fail,
@@ -205,7 +204,16 @@ fn run(ctx: &CommandCtx, _: &str) -> Result<Reply, String> {
             }
         }
     } else {
-        checks.push(check(Ok, "lsp", "off (lsp.enabled is false)", None));
+        checks.push(check(
+            Ok,
+            "lsp",
+            if ctx.loaded.no_project {
+                "off: this chat has no folder"
+            } else {
+                "off (the web page turns it on: Settings › Code helpers)"
+            },
+            None,
+        ));
     }
 
     let mut warnings = Vec::new();

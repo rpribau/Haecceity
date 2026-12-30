@@ -33,6 +33,24 @@
   border-left: 2px solid var(--line-2);
 }
 
+/* Whether the chat's work record is with the team: one line under the title. */
+.ch-record {
+  margin: var(--space-3) 0;
+}
+.ch-record > p:first-child {
+  display: flex;
+  align-items: baseline;
+  gap: 6px;
+  margin: 0;
+}
+.ch-record .icon {
+  flex: none;
+  color: var(--ok);
+}
+.ch-record > .btn {
+  margin-top: 8px;
+}
+
 /* A two-line row: what (a path, a commit), then where (turns, lines, the word). */
 .ch-row {
   display: grid;
@@ -66,7 +84,7 @@
   overflow-wrap: anywhere;
 }
 
-/* The four words: made and carried in ink (structural), probable dashed (proposed), unknown as a sentence. */
+/* The words: made and carried in ink (structural), partly solid too (proven), probable dashed (proposed), unknown as a sentence. */
 .ch-how {
   height: 18px;
   padding: 0 6px;
@@ -77,6 +95,10 @@
 .ch-listed.chip {
   background: var(--press);
   color: var(--ink);
+}
+.ch-partly.chip {
+  background: var(--conv-bg);
+  color: var(--conv);
 }
 .ch-probable.chip {
   color: var(--ink-2);

@@ -5,7 +5,7 @@
 
 mod common;
 
-use std::io::{Read, Write};
+use std::io::Read;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -124,10 +124,8 @@ fn tui_gated(
             sink.lock().unwrap().extend_from_slice(&buf[..n]);
         }
     });
+    tui_ready(&mut writer, &raw, (rows, cols));
     let start = Instant::now();
-    std::thread::sleep(Duration::from_millis(300));
-    writer.write_all(b"\x1b[?0u\x1b[?62c").unwrap();
-    writer.flush().unwrap();
     let on_screen = || screen_text(&raw.lock().unwrap(), (rows, cols));
     for (gate, text) in keys {
         match gate {

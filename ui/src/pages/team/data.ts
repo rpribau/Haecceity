@@ -490,6 +490,8 @@ export interface TeamStart {
   kind: "github" | "gitea" | null;
   signed_in: { account: string | null; token_env: string | null } | null;
   sign_in: string | null;
+  /** The forge to sign in to, as the settings name it. */
+  forge: string | null;
   configured: string | null;
   suggested: string | null;
   new_repository: string | null;
@@ -561,6 +563,7 @@ export function parseStart(v: unknown): TeamStart | null {
     kind: oneOf(o.kind, ["github", "gitea"] as const),
     signed_in: si ? { account: str(si.account), token_env: str(si.token_env) } : null,
     sign_in: str(o.sign_in),
+    forge: str(o.forge),
     configured: str(o.configured),
     suggested: str(o.suggested),
     new_repository: str(o.new_repository),

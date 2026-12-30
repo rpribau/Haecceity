@@ -32,6 +32,11 @@ pub mod keys {
     pub const PROJECT_CODE: &str = "project_code";
     /// Delegating to a subagent through the `task` tool; pattern is the agent name.
     pub const TASK: &str = "task";
+    /// Whether a call's name is the `task` tool. The registry resolves names without case, so
+    /// the model's spelling (`Task`) is never compared exactly (T70-001).
+    pub fn is_task(name: &str) -> bool {
+        name.eq_ignore_ascii_case(TASK)
+    }
     /// Loading a skill through the `skill` tool; pattern is the skill name.
     pub const SKILL: &str = "skill";
     /// Presenting a plan in plan mode through the `exit_plan` tool; pattern `*`, metadata
@@ -63,6 +68,15 @@ pub mod keys {
     /// offers "always", no rule lifts it, a deny rule still denies, and nobody approves it
     /// unattended. There is no `forge_write` (audit F16).
     pub const TEAM_FILE: &str = "team_file";
+    /// Saving a prompt snippet the agent proposes through the `snippet` tool (0.3.2,
+    /// docs/design/ATTACH-STEER-IMAGES.md §8.3); pattern is the snippet's name, metadata the
+    /// whole text. Always asks (yolo too), never offers "always".
+    pub const SNIPPET: &str = "snippet";
+    /// Sending an MCP server's prompt as the person's message (0.3.2, docs/design/V0.3.2-PART-B.md
+    /// §5.2); pattern `<server>:<prompt>`, metadata `{server, prompt, typed, text}`, `text` whole as
+    /// it is sent. Always asks (yolo too), never offers "always". No `_` in it, so no tool of a
+    /// server (`<server>_<tool>`) can have its name.
+    pub const SERVER_PROMPT: &str = "server-prompt";
 }
 
 /// The URL provenance guard's ask marker (WEB-ENGINE.md S13): added to the patterns of a `webfetch`
@@ -149,6 +163,37 @@ pub struct PermissionRequest {
     pub always: Vec<String>,
     /// Tool-specific display data, e.g. `{"filepath": ..., "diff": ...}` for edits.
     pub metadata: serde_json::Value,
+    /// SUBAGENTS SA0 (additive under protocol 5): set by the harness when a subagent asks:
+    /// which one. Absent for the top-level session. No tool can set it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub child: Option<ChildRef>,
+}
+
+/// The subagent behind a [`PermissionRequest`] (docs/design/SUBAGENTS.md §7.2).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+pub struct ChildRef {
+    pub agent: String,
+    /// The `task` call that started it.
+    pub call_id: String,
+    /// The call's `description`, else the first 40 characters of its brief. Model text: show it
+    /// quoted, through [`crate::visible`].
+    pub label: String,
+}
+
+/// What the harness knows of a subagent when it starts (docs/design/SUBAGENTS.md §8.3): which
+/// child of its call it is, before it has a record.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+pub struct ChildStart {
+    /// Its place in the call's `tasks` list, from 0; absent when the call has one task.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub item: Option<u32>,
+    pub read_only: bool,
+    /// Its model, when that is not the session's. Config text: show it through
+    /// [`crate::visible`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
 }
 
 /// The user's answer to a [`PermissionRequest`].

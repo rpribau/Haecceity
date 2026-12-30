@@ -17,7 +17,7 @@ use futures::future::BoxFuture;
 use futures::stream::BoxStream;
 use futures::{FutureExt, StreamExt};
 use hae_config::ProviderConfig;
-use hae_protocol::{FinishReason, Message, ToolCall, Usage};
+use hae_protocol::{Attached, FinishReason, Message, ToolCall, Usage};
 use serde_json::{Map, Value, json};
 
 use crate::{
@@ -173,15 +173,42 @@ fn result_content(content: &str, metadata: &Value, send: bool) -> Value {
         return json!(content);
     }
     if !send {
-        return json!(format!(
-            "{content}\n(The picture is no longer sent; read the file again to see it.)"
-        ));
+        return json!(no_longer_sent(content));
     }
     json!([
         { "type": "text", "text": content },
-        { "type": "image", "source": {
-            "type": "base64", "media_type": image["media_type"], "data": image["data"] } },
+        image_block(&image["media_type"], &image["data"]),
     ])
+}
+
+fn no_longer_sent(content: &str) -> String {
+    format!("{content}\n(The picture is no longer sent; read the file again to see it.)")
+}
+
+/// A tool result's text for a dialect that sends its picture apart: it says so when the picture
+/// is not in this request.
+pub(crate) fn result_text<'a>(content: &'a str, metadata: &Value) -> std::borrow::Cow<'a, str> {
+    let image = &metadata["image"];
+    if image.is_object() && !image["data"].is_string() {
+        no_longer_sent(content).into()
+    } else {
+        content.into()
+    }
+}
+
+fn image_block(media_type: &Value, data: &Value) -> Value {
+    json!({ "type": "image", "source": {
+        "type": "base64", "media_type": media_type, "data": data } })
+}
+
+/// The pictures a person attached, after their text, each tied to its `[picture <n>: …]` line by
+/// its place. Only a picture the engine gave bytes for this request (`Blobs::fill`, which holds
+/// the limits) is sent. The one place where they enter a request: the fallback of
+/// ATTACH-STEER-IMAGES.md A23 (a picture as the result of a `read` call) is a change here.
+fn attached_pictures(attachments: &[Attached]) -> impl Iterator<Item = Value> {
+    (attachments.iter())
+        .filter_map(|a| a.picture.as_ref())
+        .filter_map(|p| Some(image_block(&json!(p.media_type), &json!(p.data.as_ref()?))))
 }
 
 /// History as alternating `user`/`assistant` messages of content blocks. Tool results join the
@@ -203,7 +230,16 @@ pub(crate) fn messages(history: &[Message], turns: &HashMap<String, Turn>) -> Ve
     for (i, m) in history.iter().enumerate() {
         match m {
             Message::System { .. } => {}
-            Message::User { content } => push("user", text_block(content).into_iter().collect()),
+            Message::User {
+                content,
+                attachments,
+                ..
+            } => push(
+                "user",
+                (text_block(content).into_iter())
+                    .chain(attached_pictures(attachments))
+                    .collect(),
+            ),
             Message::Tool {
                 tool_call_id,
                 content,
@@ -352,6 +388,8 @@ struct Block {
 struct Accumulator {
     blocks: BTreeMap<usize, Block>,
     input_tokens: u64,
+    /// The part of `input_tokens` read from the prompt cache.
+    cached_tokens: u64,
     output_tokens: u64,
     thinking_tokens: u64,
     saw_usage: bool,
@@ -380,6 +418,7 @@ impl Accumulator {
         .reduce(|a, b| a + b);
         if let Some(n) = input {
             self.input_tokens = n;
+            self.cached_tokens = u64_at(u, "/cache_read_input_tokens").unwrap_or(0);
         }
         if let Some(n) = u64_at(u, "/output_tokens") {
             self.output_tokens = n;
@@ -529,6 +568,7 @@ impl Accumulator {
                 completion_tokens: self.output_tokens,
                 reasoning_tokens: self.thinking_tokens,
                 total_tokens: self.input_tokens + self.output_tokens,
+                cached_tokens: self.cached_tokens,
             }));
         }
         out.push_back(ProviderEvent::Finish(
@@ -833,6 +873,7 @@ mod tests {
                     completion_tokens: 40,
                     reasoning_tokens: 30,
                     total_tokens: 155,
+                    cached_tokens: 100,
                 }),
                 ProviderEvent::Finish(FinishReason::Stop),
             ]

@@ -1,7 +1,8 @@
 //! HTTP (UI.md §3.2-3.3): one guard in front of every route and the fallback checks the peer,
 //! `Host`, the method, `Origin` and `Sec-Fetch-Site`; the security headers go on every response,
 //! refusals included. Routes: `GET /` and `GET /assets/*` (the embedded web app), `GET /licenses.txt`
-//! (the bundle's licence notices, UI.md §8), `POST /pair`,
+//! (the bundle's licence notices, UI.md §8), `GET /terminal-frame` (the terminal emulator's own
+//! document, the only response that lets itself be framed, and by this origin alone), `POST /pair`,
 //! `GET /ws` (the WebSocket upgrade). No CORS header is ever sent.
 
 use std::net::SocketAddr;
@@ -11,11 +12,12 @@ use std::time::Duration;
 use axum::Router;
 use axum::body::{Body, Bytes};
 use axum::extract::ws::WebSocketUpgrade;
-use axum::extract::{ConnectInfo, DefaultBodyLimit, Path, Request, State};
+use axum::extract::{ConnectInfo, DefaultBodyLimit, Path, RawQuery, Request, State};
 use axum::http::{HeaderMap, HeaderValue, Method, StatusCode, header};
 use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
+use hae_config::places::HOME;
 use hae_protocol::visible;
 use serde_json::json;
 use tokio::time::Instant;
@@ -32,18 +34,18 @@ pub fn embedded(path: &str) -> bool {
     web::FILES.iter().any(|(p, _, _)| *p == path)
 }
 
+/// The first 12 of the embedded bundle's `sources_sha256` (`BUILD.json`), which name its build in
+/// `hae --version` and in Settings › About.
+pub fn web_ui() -> String {
+    let build: serde_json::Value =
+        serde_json::from_str(include_str!("../web/BUILD.json")).unwrap_or_default();
+    let sources = build["sources_sha256"].as_str().unwrap_or("unknown");
+    sources.get(..12).unwrap_or(sources).to_owned()
+}
+
 /// Failed `POST /pair` requests per second at most (more: 429). A right secret is never limited
 /// (T44-006).
 pub const PAIR_PER_SECOND: u32 = 10;
-
-/// The Content-Security-Policy for `port` (UI.md §3.3): no inline script, no remote origin.
-pub fn csp(port: u16) -> String {
-    format!(
-        "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:; \
-         font-src 'self'; connect-src 'self' ws://127.0.0.1:{port}; base-uri 'none'; \
-         form-action 'none'; frame-ancestors 'none'; require-trusted-types-for 'script'"
-    )
-}
 
 struct App {
     server: Arc<Server>,
@@ -60,6 +62,7 @@ pub fn router(server: Arc<Server>) -> Router {
         .route("/", get(index))
         .route("/assets/{*path}", get(asset))
         .route("/licenses.txt", get(licenses))
+        .route("/terminal-frame", get(terminal_frame))
         .route(
             "/pair",
             post(pair).layer(DefaultBodyLimit::max(MAX_PAIR_BODY)),
@@ -95,7 +98,7 @@ async fn guard(State(app): State<Arc<App>>, request: Request, next: Next) -> Res
             Err((status, why)) => plain(status, why),
         },
     };
-    secure(response.headers_mut(), port);
+    secure(&mut response, port);
     response
 }
 
@@ -147,7 +150,16 @@ fn check(server: &Server, request: &Request) -> Option<Response> {
         _ => {}
     }
     if let Some(site) = header_str(headers, "sec-fetch-site") {
-        let allowed = site == "same-origin" || (!guarded && site == "none");
+        // T113-002: the page `--open` hands to the browser is a local file, whose way here is
+        // cross-site. A person's tab going to the bare page is all that passes: it gets the
+        // static page, and what follows `#` is not sent.
+        let to_the_page = site == "cross-site"
+            && header_str(headers, "sec-fetch-mode") == Some("navigate")
+            && header_str(headers, "sec-fetch-dest") == Some("document")
+            && request.method() == Method::GET
+            && path == "/"
+            && (request.uri().query()).is_none_or(|q| first_query(server).as_deref() == Some(q));
+        let allowed = site == "same-origin" || (!guarded && site == "none") || to_the_page;
         if !allowed {
             return Some(plain(StatusCode::FORBIDDEN, "cross-site request refused\n"));
         }
@@ -155,24 +167,38 @@ fn check(server: &Server, request: &Request) -> Option<Response> {
     None
 }
 
+/// Where this server's bare address leads, when it was started in a project (SIDEBAR.md D10).
+fn first_query(server: &Server) -> Option<String> {
+    server.hub.as_ref()?.first_query()
+}
+
+/// Marks the response of [`terminal_frame`]. No other handler may: one that serves text a model or
+/// a teammate chose must stay unframeable (TERMINAL-PANE.md R4).
+#[derive(Clone, Copy)]
+struct Frame;
+
 /// The headers of every response (UI.md §3.3).
-fn secure(headers: &mut HeaderMap, port: u16) {
+fn secure(response: &mut Response, port: u16) {
+    let framed = response.extensions().get::<Frame>().is_some();
+    let headers = response.headers_mut();
     let set = |headers: &mut HeaderMap, name: &'static str, value: &str| {
         if let Ok(value) = HeaderValue::from_str(value) {
             headers.insert(name, value);
         }
     };
-    set(headers, "content-security-policy", &csp(port));
-    set(headers, "x-frame-options", "DENY");
-    set(headers, "x-content-type-options", "nosniff");
-    set(headers, "referrer-policy", "no-referrer");
-    set(headers, "cross-origin-opener-policy", "same-origin");
-    set(headers, "cross-origin-resource-policy", "same-origin");
     set(
         headers,
-        "permissions-policy",
-        "camera=(), microphone=(), geolocation=()",
+        "content-security-policy",
+        &hae_protocol::page::policy(Some(port)),
     );
+    for (name, value) in hae_protocol::page::HEADERS {
+        set(headers, name, value);
+    }
+    if framed {
+        use hae_protocol::page::{FRAME_OPTIONS, FRAME_POLICY};
+        set(headers, "content-security-policy", FRAME_POLICY);
+        set(headers, "x-frame-options", FRAME_OPTIONS);
+    }
     // Defence in depth: nothing this server sends grants another origin anything.
     let cors: Vec<_> = (headers.keys())
         .filter(|k| k.as_str().starts_with("access-control-"))
@@ -194,7 +220,18 @@ fn file(path: &str, cache: &'static str) -> Response {
     response
 }
 
-async fn index() -> Response {
+async fn index(State(app): State<Arc<App>>, RawQuery(query): RawQuery) -> Response {
+    // D10: a new chat in the project it was started in. What follows `#` in the address stays there.
+    if query.is_none()
+        && let Some(first) = first_query(&app.server)
+        && let Ok(location) = HeaderValue::from_str(&format!("/?{first}"))
+    {
+        let mut response = plain(StatusCode::TEMPORARY_REDIRECT, "");
+        let headers = response.headers_mut();
+        headers.insert(header::LOCATION, location);
+        headers.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+        return response;
+    }
     file("index.html", "no-store")
 }
 
@@ -210,6 +247,15 @@ async fn asset(Path(path): Path<String>) -> Response {
 /// content-hashed like `assets/*`, so revalidated rather than immutable: a new binary may change it.
 async fn licenses() -> Response {
     file("THIRD-PARTY-NOTICES.txt", "no-cache")
+}
+
+/// The terminal emulator in a document of its own (TERMINAL-PANE.md D10, §12.2).
+async fn terminal_frame() -> Response {
+    let mut response = file("terminal.html", "no-cache");
+    if response.status().is_success() {
+        response.extensions_mut().insert(Frame);
+    }
+    response
 }
 
 async fn not_found() -> Response {
@@ -280,12 +326,21 @@ async fn pair(State(app): State<Arc<App>>, headers: HeaderMap, body: Bytes) -> R
     }
 }
 
-async fn upgrade(State(app): State<Arc<App>>, ws: WebSocketUpgrade) -> Response {
+async fn upgrade(
+    State(app): State<Arc<App>>,
+    RawQuery(query): RawQuery,
+    ws: WebSocketUpgrade,
+) -> Response {
+    let place = match crate::hub::place_of(query.as_deref()) {
+        // R27: with one place, no other is there to name.
+        Some(place) if app.server.hub.is_some() || place == HOME => place,
+        _ => return plain(StatusCode::NOT_FOUND, "no such place\n"),
+    };
     let Some(guard) = app.server.enter().await else {
         return plain(StatusCode::SERVICE_UNAVAILABLE, "too many connections\n");
     };
     let server = app.server.clone();
     ws.max_message_size(MAX_MESSAGE_BYTES)
         .max_frame_size(MAX_MESSAGE_BYTES)
-        .on_upgrade(move |socket| crate::ws::run(socket, server, guard))
+        .on_upgrade(move |socket| crate::ws::run(socket, server, guard, place))
 }

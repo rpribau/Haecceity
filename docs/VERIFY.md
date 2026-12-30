@@ -5,7 +5,7 @@ ended. It reads this from its own record of the turn, never from the model's pro
 trace**; the one-line label is the **verdict**. Both are on by default, need no configuration, stay on your machine
 and change nothing the model sees.
 
-The design is `design/V0.2-ROADMAP.md` §B; what was measured is in
+What was measured is in
 [`eval/verdict-replay.md`](eval/verdict-replay.md) (offline, M1) and [`eval/verdict.md`](eval/verdict.md) (live
 runs, M2). Config keys are also listed in [ARCHITECTURE.md §6](ARCHITECTURE.md#6-configuration).
 
@@ -133,7 +133,7 @@ hae run --check "cargo test --offline" "fix the failing test in src/parse.rs"
 echo $?        # 0 when the check passed, 4 when it failed
 ```
 
-or in your config:
+or in your settings file (the page shows the check in Settings › Checks and does not change it yet):
 
 ```jsonc
 { "verify": { "command": "pytest -q", "timeout_ms": 120000, "protected": ["tests/*"] } }
@@ -172,7 +172,8 @@ wins over 4; a turn without a verdict never exits 4.
 
 ## 5. Config keys
 
-All under `verify`; all optional.
+All under `verify`; all optional. In the page (`hae serve --open`), **Settings › Checks** shows them; **Remind the model to
+check** (`verify.remind`) is changed there, the others in your own `~/.config/hae/hae.jsonc` for now.
 
 | Key | Default | From a project config | Meaning |
 |---|---|---|---|

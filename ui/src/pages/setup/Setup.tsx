@@ -9,19 +9,18 @@
 // store, `localStorage`, a URL, a toast or the console; it crosses the paired connection once, in `setup/key_set`,
 // from a person's own click or key, and is never sent back. It is dropped on a save, when the step is left, when the
 // set-up closes and after the tab was hidden for a minute.
-import "../pages.css";
-import "./setup.css";
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent, type MouseEvent, type ReactNode } from "react";
 import type { SetupModelsResult, SetupProvider, SetupStatusResult } from "../../gen";
 import { trustedOk } from "../../dialogs/gesture";
 import { Icon } from "../../icons/Icon";
-import { CopyButton } from "../../render/Code";
 import { app, commandFor } from "../../state/app";
 import { openPage, refusalText } from "../../state/dialogs";
 import { connection, useStore } from "../../state/store";
 import { controller } from "../../start";
 import { visible } from "../../text/visible";
+import { ShellUnread } from "../../views/Connection";
 import { ErrorCode, RpcError, setupKeySet, setupLocal, setupModels, setupStatus } from "../../wire/client";
+import { BUILT_IN } from "../settings/providers/builtin";
 import { saveSetting } from "../settings/save";
 import {
   builtinList,
@@ -330,7 +329,7 @@ export function Setup() {
           It is not shown. It is kept in <code>{visible(status.key_file ?? "your key file")}</code>, readable by you only
           {p.key_vars.length > 0 && (
             <>
-              ; <code>{visible(varsOf(p))}</code>, when set where hae serve runs, wins
+              ; a key this computer already provides (<code>{visible(varsOf(p))}</code>) is used first
             </>
           )}
           .
@@ -475,7 +474,7 @@ export function Setup() {
       <>
         <h2 tabIndex={-1}>Ready</h2>
         <p className="lede">
-          New chats use <code>{visible(step.ref)}</code>, saved in {visible(status.config_file || "your config")}.
+          New chats use <code>{visible(step.ref)}</code>, saved in your settings.
         </p>
         <div className="setup-actions">
           <span className="grow" />
@@ -498,6 +497,7 @@ export function Setup() {
   return (
     // one element per step: a control is never reused across steps (no state or transition carried over)
     <div className="setup" key={`${step.s}:${"id" in step ? step.id : ""}`} ref={root} onKeyDown={onKeyDown}>
+      <ShellUnread />
       {body}
     </div>
   );
@@ -542,7 +542,7 @@ function Providers({ status, project, things, go }: { status: SetupStatusResult;
             {words.code && <code>{visible(words.code)}</code>}
             {words.after}
           </span>
-          <span className="setup-go">{ready ? "Check and choose a model ›" : p.key_vars.length ? "Add a key ›" : "›"}</span>
+          <span className="setup-go">{ready ? "Check and choose a model ›" : p.key === "not_set" ? "Add a key ›" : "›"}</span>
         </button>
       </li>
     );
@@ -604,7 +604,7 @@ function Providers({ status, project, things, go }: { status: SetupStatusResult;
       <ul className={`setup-list${now.length ? " setup-rest" : ""}`} aria-label={now.length ? "Other providers" : "Providers"}>
         {rest.map(row)}
       </ul>
-      <p className="fine2">Keys stay out of the project: in the environment of hae serve, or in Haecceity's own key file.</p>
+      <p className="fine2">Keys stay out of the project: this computer provides them, or Haecceity keeps them in its own key file.</p>
       <div className="setup-actions">
         <button type="button" className="btn btn-ghost" onClick={() => openPage(null)}>
           Not now
@@ -671,7 +671,7 @@ function Models({ status, p, list, note, back, foot, go }: { status: SetupStatus
   const [filter, setFilter] = useState("");
   const [chosen, setChosen] = useState<string | null>(() => list.models.map((m) => refOf(p.id, m, ids)).find((r) => r === status.model) ?? null);
   const [saving, setSaving] = useState(false);
-  const [error, setError] = useState<{ text: string; line: string } | null>(null);
+  const [error, setError] = useState<string | null>(null);
   const box = useRef<HTMLDivElement>(null);
   const { shown, more, total, typed } = filtered(list, filter);
   const host = visible(hostOf(p));
@@ -682,7 +682,7 @@ function Models({ status, p, list, note, back, foot, go }: { status: SetupStatus
     const r = await saveSetting("model", chosen, e, status.config_file || undefined);
     setSaving(false);
     if (r.saved) go({ s: "ready", ref: chosen });
-    else setError({ text: r.text, line: `"model": ${JSON.stringify(chosen)}` });
+    else setError(r.text);
   };
   const radios = () => [...(box.current?.querySelectorAll<HTMLElement>('[role="radio"]') ?? [])];
   const onArrow = (e: KeyboardEvent) => {
@@ -756,18 +756,10 @@ function Models({ status, p, list, note, back, foot, go }: { status: SetupStatus
       {back}
       <h2 tabIndex={-1}>Choose a model · {label}</h2>
       {note && NOTES[note]}
-      <p className="lede">
-        Any model id is accepted. It is saved as "model" in {visible(status.config_file || "your config")}; /model changes it later.
-      </p>
-      {error && (
-        <>
-          <Err>{visible(error.text)} Put this line in the file it points to:</Err>
-          <div className="turn-error-cmd">
-            <pre>{visible(error.line)}</pre>
-            <CopyButton text={error.line} label="Copy the line" />
-          </div>
-        </>
-      )}
+      <p className="lede">Any model id is accepted. Settings › Models changes it later.</p>
+      {/* A provider of your own is started with Haecceity: the check works at once, a chat only after. */}
+      {!BUILT_IN.includes(p.id) && <p className="note">If you added {label} since Haecceity was started, chats can use it after Haecceity starts again.</p>}
+      {error && <Err>{visible(error)}</Err>}
       <input
         className="field setup-filter"
         type="search"

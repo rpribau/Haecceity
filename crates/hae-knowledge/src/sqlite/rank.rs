@@ -519,11 +519,12 @@ fn open(c: &Connection, node: &Node, limit: usize) -> Sql<Opened> {
         });
     }
     // CH3: what came out of a chat (§4.3), beside its own edges.
-    let mut commits = Vec::new();
+    let (mut commits, mut changed) = (Vec::new(), Vec::new());
     if node.kind == NodeKind::Session {
-        let (more, made) = super::chat::groups(c, node, limit)?;
+        let (more, made, lines) = super::chat::groups(c, node, limit)?;
         out.extend(more);
         commits = made;
+        changed = lines;
     }
     sort_groups(node.kind, &mut out);
     let mut evidence: Vec<Evidence> = Vec::new();
@@ -541,6 +542,7 @@ fn open(c: &Connection, node: &Node, limit: usize) -> Sql<Opened> {
         evidence,
         notes,
         commits,
+        changed,
         team: Default::default(),
         records: Vec::new(),
     })

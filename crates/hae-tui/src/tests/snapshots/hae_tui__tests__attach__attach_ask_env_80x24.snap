@@ -1,0 +1,28 @@
+---
+source: crates/hae-tui/src/tests/attach.rs
+expression: "frame(&mut s, 80, 24, false)"
+---
+
+
+
+
+
+
+
+
+
+
+
+
+
+  Which of these does the panel still use?                                   1
+
+  ? read     waits for you
+    path     ┃ .env
+    why      usually holds secrets; what it says would go to the model and
+             stay in this session
+
+  o read once   r don't read                                     tab to answer
+
+▌ Ask · / commands · @ files or subagents · ? keys
+  manual · sonnet-5.6 · high                                     1 waits   hae

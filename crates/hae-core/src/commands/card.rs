@@ -8,7 +8,8 @@
 //! dropped when it refuses them for good (T102-005; `/team outbox` lists and drops the kept ones). `/card new [--from <note>] <title>` (CH4,
 //! CHATS-IN-ONTOLOGY.md §7.3) shows the team-only card exactly as it would leave, and with
 //! `--yes <hash>` of what was shown signs and pushes it; a person's gesture only
-//! (`commands::ACTS_FOR_PERSON`).
+//! (`commands::ACTS_FOR_PERSON`). With `--forge` (V0.3.2-PART-B.md §1, FI1) it is an issue of this
+//! project's repository instead ([`crate::team_issue`]), shown and confirmed the same way.
 
 use hae_knowledge::{NodeKind, Relation, Trust};
 use hae_protocol::commands::{CommandDef, Group};
@@ -24,7 +25,7 @@ pub(super) const COMMAND: Builtin = Builtin {
     def: CommandDef {
         name: "card",
         summary: "this session's card: link or unlink it, pin a lane, close or comment on the forge, or put a new one on the board",
-        args: "[<n|card key> | unlink [<n|card key>] | pin <n|card key> <lane> | unpin <n|card key> | close <n|card key> [text] | comment <n|card key> <text> | new [--from <note>] <title>]",
+        args: "[<n|card key> | unlink [<n|card key>] | pin <n|card key> <lane> | unpin <n|card key> | close <n|card key> [text] | comment <n|card key> <text> | new [--forge] [--from <note>] <title>]",
         group: Group::Context,
         takes_args: true,
         ..CommandDef::DEFAULT
@@ -32,8 +33,9 @@ pub(super) const COMMAND: Builtin = Builtin {
     run: Some(run),
 };
 
-const USAGE: &str = "usage: /card [<n|card key> | unlink [<n|card key>] | pin <n|card key> <backlog|next|doing|review|done> | unpin <n|card key> | close <n|card key> [text] | comment <n|card key> <text> | new [--from <note>] <title>]";
-const NEW_USAGE: &str = "usage: /card new <title> | /card new --from <note id> [title]";
+const USAGE: &str = "usage: /card [<n|card key> | unlink [<n|card key>] | pin <n|card key> <backlog|next|doing|review|done> | unpin <n|card key> | close <n|card key> [text] | comment <n|card key> <text> | new [--forge] [--from <note>] <title>]";
+const NEW_USAGE: &str =
+    "usage: /card new [--forge] <title> | /card new [--forge] --from <note id> [title]";
 
 fn run(ctx: &CommandCtx, args: &str) -> Result<Reply, String> {
     let team = core(ctx)?;
@@ -229,6 +231,9 @@ fn write_line(
 
 /// The session's links in the project store: confirmed and structural first, then proposals.
 fn current(ctx: &CommandCtx) -> Result<Reply, String> {
+    if ctx.loaded.no_project {
+        return Err(format!("/card: {}", super::NO_FOLDER));
+    }
     let kc = ctx.knowledge.as_deref().ok_or(KNOWLEDGE_OFF)?;
     let store = kc.store();
     let session = store
@@ -255,15 +260,16 @@ fn current(ctx: &CommandCtx) -> Result<Reply, String> {
     Ok(Reply::plain(lines.join("\n")))
 }
 
-/// `/card new [--from <note>] [title] [--yes <hash>]`: without `--yes`, the file as it would
-/// leave; with the hash of what was shown, the write.
+/// `/card new [--forge] [--from <note>] [title] [--yes <hash>]`: without `--yes`, the file (or the
+/// issue) as it would leave; with the hash of what was shown, the write.
 fn new(team: &TeamCore, ctx: &CommandCtx, rest: &str) -> Result<Reply, String> {
     let mut words = rest.split_whitespace();
-    let (mut from, mut yes, mut title) = (None, None, Vec::new());
+    let (mut from, mut yes, mut forge, mut title) = (None, None, false, Vec::new());
     while let Some(w) = words.next() {
         match w {
             "--from" => from = Some(words.next().ok_or(NEW_USAGE)?),
             "--yes" => yes = Some(words.next().ok_or(NEW_USAGE)?),
+            "--forge" => forge = true,
             w => title.push(w),
         }
     }
@@ -285,6 +291,10 @@ fn new(team: &TeamCore, ctx: &CommandCtx, rest: &str) -> Result<Reply, String> {
     }
     if title.trim().is_empty() {
         return Err(NEW_USAGE.into());
+    }
+    let note = note_id.zip(file);
+    if forge {
+        return issue(team, ctx, &title, &body, note, yes);
     }
     let Some(hash) = yes else {
         let view = team.card_view(
@@ -309,10 +319,7 @@ fn new(team: &TeamCore, ctx: &CommandCtx, rest: &str) -> Result<Reply, String> {
             "Everyone who can read {} will read it; a withdrawn card stays in that repository's history.",
             visible(repo)
         ));
-        let from = note_id
-            .as_deref()
-            .map(|n| format!(" --from {n}"))
-            .unwrap_or_default();
+        let from = from_words(note.as_ref());
         lines.push(format!(
             "To put it on the board: /card new{from} {} --yes {}",
             visible(&view.file.title),
@@ -326,21 +333,66 @@ fn new(team: &TeamCore, ctx: &CommandCtx, rest: &str) -> Result<Reply, String> {
     };
     let (card, done) = team.card_new(&title, &body, session.as_deref(), hash)?;
     let mut said = format!("put {card} on the board: {done}");
-    // The link back (§7.3): `note links card`, kept in the notes file and mirrored.
-    if let (Some(id), Some(file)) = (note_id, file) {
-        let note = crate::notes::set_card(&file, &id, &card)?;
-        if let Some(kc) = &ctx.knowledge {
-            let title = title.clone();
-            let batch = crate::notes::mirror(
-                std::slice::from_ref(&note),
-                &super::secrets_of(&ctx.loaded),
-                &|_| title.clone(),
-            );
-            let _ = kc.store().apply(batch, now());
-        }
-        said.push_str(&format!(" · from note {}", note.id));
+    if let Some(note) = note {
+        said.push_str(&link_back(ctx, &note, &card, &title)?);
     }
     Ok(Reply::plain(said).with_data(serde_json::json!({ "card": card })))
+}
+
+/// ` --from <note>` of the command that confirms a view.
+fn from_words(note: Option<&(String, std::path::PathBuf)>) -> String {
+    note.map(|(id, _)| format!(" --from {id}"))
+        .unwrap_or_default()
+}
+
+/// The link back (§7.3): `note links card`, kept in the notes file and mirrored. ` · from note …`.
+fn link_back(
+    ctx: &CommandCtx,
+    (id, file): &(String, std::path::PathBuf),
+    card: &str,
+    title: &str,
+) -> Result<String, String> {
+    let note = crate::notes::set_card(file, id, card)?;
+    if let Some(kc) = &ctx.knowledge {
+        let batch = crate::notes::mirror(
+            std::slice::from_ref(&note),
+            &super::secrets_of(&ctx.loaded),
+            &|_| title.to_owned(),
+        );
+        let _ = kc.store().apply(batch, now());
+    }
+    Ok(format!(" · from note {}", note.id))
+}
+
+/// `/card new --forge`: the issue shown whole, or opened with the hash of what was shown.
+fn issue(
+    team: &TeamCore,
+    ctx: &CommandCtx,
+    title: &str,
+    body: &str,
+    note: Option<(String, std::path::PathBuf)>,
+    yes: Option<&str>,
+) -> Result<Reply, String> {
+    let target = crate::team_issue::Target::of(team)?;
+    let view = target.view(team, title, body, &super::secrets_of(&ctx.loaded))?;
+    let Some(hash) = yes else {
+        let shown = target.shown(&view, &from_words(note.as_ref()));
+        return Ok(Reply::plain(shown).with_data(target.data(&view)));
+    };
+    let opened = target.issue_new(&view, hash)?;
+    let mut said = opened.said;
+    if let Some(note) = note {
+        // The issue is there whatever becomes of the link: never an error, or it is opened twice.
+        said.push_str(
+            &link_back(ctx, &note, &opened.card, &view.title)
+                .unwrap_or_else(|e| format!(" · note {} does not say so: {e}", note.0)),
+        );
+    }
+    Ok(Reply::plain(said).with_data(serde_json::json!({
+        "card": opened.card,
+        "number": opened.made.number,
+        "url": opened.made.url,
+    })))
 }
 
 /// A card title from a note: its first line, cut on a word to the title's cap.

@@ -1,0 +1,34 @@
+/* Signing in from the page (ST7b, ST7c): the address to open, whole, and what to do with it. Tokens only. */
+.si:focus {
+  outline: none;
+}
+
+.si-body {
+  display: grid;
+  gap: var(--space-2);
+  justify-items: start;
+  max-width: 52ch;
+}
+
+.si-address,
+.si-code {
+  overflow-wrap: anywhere;
+  color: var(--ink);
+  font-family: var(--mono);
+}
+
+.si-code {
+  font-weight: 600;
+  user-select: all;
+}
+
+.si-acts {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2);
+}
+
+.si-acts:empty {
+  display: none;
+}

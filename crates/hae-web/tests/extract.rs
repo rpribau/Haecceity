@@ -728,3 +728,18 @@ fn headings_give_passage_paths() {
     assert!(ps.iter().any(|p| p.heading_path == "Guide › Use"));
     assert!(e.blocks.iter().any(|b| b.kind == BlockKind::Heading(3)));
 }
+
+/// WE14 row 13: a 5 MiB page is read on the blocking pool, so a timer on the same (one-thread) runtime fires meanwhile.
+#[tokio::test]
+async fn a_large_page_does_not_hold_the_runtime() {
+    let body = "<p>A sentence of a very long page about semaphores.</p>\n".repeat((5 << 20) / 56);
+    let url = Url::parse("https://p.fixture.test/long").unwrap();
+    let (input, pdf) = (input(&url, "text/html", body.as_bytes()), test_runner());
+    let mut reading = std::pin::pin!(extract::extract(&input, &pdf));
+    tokio::select! {
+        biased;
+        _ = &mut reading => panic!("the page was extracted before the timer had its turn"),
+        () = tokio::time::sleep(std::time::Duration::from_millis(1)) => {}
+    }
+    assert!(reading.await.unwrap().text.contains("semaphores"));
+}

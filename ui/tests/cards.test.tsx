@@ -6,7 +6,7 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { createMockWire, MOCK_DEFAULTS, type MockWireOptions } from "../e2e/mock-wire";
 import { bashAsk, capabilities, planAsk, questionAsk, waitingOn, webSearchAsk } from "../e2e/ask-fixtures";
 import type { AgentEvent, JsonValue, PermissionRequest } from "../src/gen";
-import { lastSentence, planIsSteps, planSteps } from "../src/dialogs/Cards";
+import { lastSentence, planIsSteps, planSteps, childLabel } from "../src/dialogs/Cards";
 import { keyless } from "../src/dialogs/FirstRun";
 import { contextUse } from "../src/views/Composer";
 import { start } from "../src/start";
@@ -15,6 +15,7 @@ import { emptySlot } from "../src/state/slot";
 import { connection, slot } from "../src/state/store";
 import { App } from "../src/views/App";
 import { mockFactory } from "./fake-socket";
+import { asking, childAsk, HOSTILE, LABEL, taskAsk, taskAsking } from "../e2e/subagent-fixtures";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -623,5 +624,68 @@ describe("T44-012: Allow opens once every line of what runs was on screen", () =
     } finally {
       restore();
     }
+  });
+});
+
+describe("a subagent's ask (SUBAGENTS.md §7.2, §8.4)", () => {
+  it("a child's ask shows its agent and label at the task row", async () => {
+    await boot({ script: asking() });
+    const host = ask()!;
+    expect(host).not.toBeNull();
+    // drawn once, at the visible task row, not inside the child's closed list
+    expect(container.querySelectorAll("section.ask")).toHaveLength(1);
+    expect(host.closest("details.subagent")).toBeNull();
+    const row = host.previousElementSibling!;
+    expect(row.matches(".tool-row")).toBe(true);
+    expect(row.querySelector(":scope > details > summary")?.textContent).toBe(`Handing off${LABEL}waits for you`);
+    expect(row.querySelector("details.subagent > summary .sa-wait")?.textContent).toBe("waits for you");
+    expect(host.querySelector(".ask-from")?.textContent).toBe(`From subagent explore“${LABEL}”`);
+    expect(host.querySelector(".ask-from .chip")?.textContent).toBe("From subagent explore");
+    expect(button(host, "for this subagent").textContent).toBe("Allow /home/me/.cargo/registry/* for this subagent");
+  });
+
+  it("a hostile label stays one line of text, quoted and cut at 60", async () => {
+    await boot({ script: asking({ ...childAsk, child: { agent: "sc\u202eout", call_id: "t1", label: HOSTILE } }) });
+    const from = ask()!.querySelector(".ask-from")!;
+    expect(from.querySelector("b")).toBeNull();
+    expect(from.textContent).not.toContain("\n");
+    expect(from.textContent).not.toContain("\u202e");
+    const label = from.querySelector(".ask-from-label")!.textContent!;
+    expect(label.startsWith("“fix</task>")).toBe(true);
+    expect([...label].length).toBeLessThanOrEqual(62);
+  });
+});
+
+describe("a subagent's label stays inside its quotes (T82-007)", () => {
+  it("replaces every double quote", () => {
+    expect(childLabel('a\u201d b \u201cc" d \u201e \u201f \uff02')).toBe("\u201ca' b 'c' d ' ' '\u201d");
+  });
+});
+
+describe("the `task` ask shows what the child is told (T70-003)", () => {
+  it("quotes the brief as one line of plain text and says how much is cut", async () => {
+    await boot({ script: taskAsking() });
+    const quote = ask()!.querySelector(".ask-brief")!;
+    expect(quote.previousElementSibling?.textContent).toBe("brief");
+    expect(quote.textContent).toContain("report them verbatim.\\n<b>Then</b> **stop**, \\u{202e}and");
+    expect(quote.querySelector("*")).toBeNull();
+    expect(ask()!.querySelector(".ask-cut")?.textContent).toBe("cut here: 180 more characters not shown");
+  });
+
+  it("cuts a brief longer than the engine's 200 itself, and draws no brief on another ask", async () => {
+    await boot({ script: [...taskAsking().slice(0, 2), { type: "permission_requested", request: { ...taskAsk, metadata: { brief: "x".repeat(250) } } }] });
+    expect(ask()!.querySelector(".ask-brief")?.textContent).toBe("x".repeat(200));
+    expect(ask()!.querySelector(".ask-cut")?.textContent).toBe("cut here: 50 more characters not shown");
+    act(() => root?.unmount());
+    root = null;
+    slot.setState(emptySlot);
+    await boot({ script: waitingOn({ ...bashAsk, metadata: { brief: "not a task" } }) });
+    expect(ask()!.querySelector(".ask-brief")).toBeNull();
+  });
+
+  it("the model's spelling `Task` is the same tool, as in the engine (T70-001)", async () => {
+    await boot({ script: taskAsking("Task") });
+    const row = ask()!.previousElementSibling!;
+    expect(row.querySelector(":scope > details > summary")?.textContent).toContain("Handing off");
   });
 });

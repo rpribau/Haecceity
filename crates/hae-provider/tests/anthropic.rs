@@ -55,9 +55,7 @@ async fn server_with(name: &str) -> MockServer {
 fn user(text: &str) -> ChatRequest {
     ChatRequest {
         model: MODEL.into(),
-        messages: vec![Message::User {
-            content: text.into(),
-        }],
+        messages: vec![Message::user(text)],
         ..ChatRequest::default()
     }
 }
@@ -109,6 +107,7 @@ async fn text_stream() {
                 completion_tokens: 15,
                 reasoning_tokens: 0,
                 total_tokens: 40,
+                cached_tokens: 0,
             }),
             Finish(FinishReason::Stop),
         ]
@@ -125,9 +124,7 @@ async fn parallel_tool_calls_and_golden_request() {
             Message::System {
                 content: "You are terse.".into(),
             },
-            Message::User {
-                content: "Weather in Madrid?".into(),
-            },
+            Message::user("Weather in Madrid?"),
             Message::Assistant {
                 content: None,
                 reasoning: None,
@@ -156,9 +153,7 @@ async fn parallel_tool_calls_and_golden_request() {
                 is_error: false,
                 metadata: serde_json::Value::Null,
             },
-            Message::User {
-                content: "And San Francisco?".into(),
-            },
+            Message::user("And San Francisco?"),
         ],
         tools: vec![weather_tool()],
         tool_choice: ToolChoice::Auto,
@@ -191,6 +186,7 @@ async fn parallel_tool_calls_and_golden_request() {
                 completion_tokens: 89,
                 reasoning_tokens: 0,
                 total_tokens: 561,
+                cached_tokens: 0,
             }),
             Finish(FinishReason::ToolCalls),
         ]
@@ -286,6 +282,7 @@ async fn thinking_round_trip_preserves_signatures() {
         completion_tokens: 120,
         reasoning_tokens: 90,
         total_tokens: 420,
+        cached_tokens: 0,
     })));
 
     // What core appends after the step: the assistant message and the tool result.
@@ -489,4 +486,52 @@ async fn a_refused_form_of_thinking_is_named_and_dropped() {
     req.reasoning.on = Some(true);
     assert!(!req.without_param("thinking.type.disabled"));
     assert_eq!(req.reasoning.on, Some(true));
+}
+
+/// 0.3.2 AT3a: a person's picture is an image block after the text of its message, in the shape a
+/// tool result's has; one the engine gave no bytes for (an older one, another model) is only named.
+#[tokio::test]
+async fn a_user_picture_is_an_image_block_after_the_text() {
+    let picture = |data: Option<&str>| {
+        let picture = json!({"kind": "image", "name": "a.png", "picture": {
+            "media_type": "image/png", "width": 1, "height": 1, "bytes": 3,
+            "sha256": "00", "data": data }});
+        serde_json::from_value(picture).unwrap()
+    };
+    let server = server_with("text.sse").await;
+    let mut request = user("");
+    request.messages = vec![Message::User {
+        content: "look\n\n[picture 1: \"a.png\"]\n\n[picture 2: \"a.png\"]".into(),
+        attachments: vec![picture(Some("AAAA")), picture(None)],
+        steer: false,
+        typed: None,
+    }];
+    ok(collect(&provider(&server), request).await);
+    let body = &bodies(&server).await[0];
+    let content = body["messages"][0]["content"].as_array().unwrap();
+    assert_eq!(content.len(), 2, "{content:?}");
+    assert_eq!(content[0]["type"], "text");
+    assert_eq!(content[1]["type"], "image");
+    assert_eq!(
+        content[1]["source"],
+        json!({"type": "base64", "media_type": "image/png", "data": "AAAA"})
+    );
+}
+
+/// REWIND.md D15: the API takes no two messages of the person in a row, so what the model is told
+/// after going back is the last block of the person's message (the subscription path sends the same
+/// messages).
+#[tokio::test]
+async fn a_reminder_behind_the_persons_message_joins_it() {
+    let note = "<system-reminder>The person went back.</system-reminder>";
+    let server = server_with("text.sse").await;
+    let mut request = user("");
+    request.messages = vec![Message::user("go on"), Message::user(note)];
+    ok(collect(&provider(&server), request).await);
+    let messages = bodies(&server).await[0]["messages"].clone();
+    assert_eq!(messages.as_array().unwrap().len(), 1, "{messages}");
+    let texts: Vec<&str> = (messages[0]["content"].as_array().unwrap().iter())
+        .map(|block| block["text"].as_str().unwrap())
+        .collect();
+    assert_eq!(texts, ["go on", note]);
 }

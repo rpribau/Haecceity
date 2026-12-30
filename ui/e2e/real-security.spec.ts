@@ -22,11 +22,10 @@ test("hostile model text loads nothing and runs nothing under the server's CSP",
   await pair(page, serve);
   await setMode(page, "auto");
   await send(page, "be hostile");
-  // auto mode still asks about this command (hae's guard): a person allows it
-  const ask = transcript(page).locator("section.ask").getByRole("button", { name: "Run once" });
-  await ask.click();
   await expect(transcript(page)).toContainText("(link not opened: javascript:window.pwned=1)");
   await expect(transcript(page)).toContainText("\\u{202e}gnp.exe");
+  // what printf prints names no file (T103-006): auto mode ran it with no question
+  await expect(transcript(page).locator("section.ask")).toHaveCount(0);
   await expect(transcript(page).locator("img, script, iframe")).toHaveCount(0);
   expect(await page.evaluate(() => (window as { pwned?: number }).pwned)).toBeUndefined();
   expect(seen.remote).toEqual([]);

@@ -426,7 +426,10 @@ pub fn translate(
     notes: &mut Vec<String>,
 ) -> Result<String, String> {
     if text.contains("{file:") {
-        return Err("reads a file ({file:…}); add it by hand".to_owned());
+        return Err(
+            "reads its value from a file; add it in the web page, Settings › Connections"
+                .to_owned(),
+        );
     }
     let mut out = String::with_capacity(text.len());
     let mut rest = text;
@@ -455,7 +458,7 @@ pub fn translate(
             out.push_str("{env:HOME}");
         } else if inner == "workspaceFolder" || inner == "workspaceRoot" {
             let root = workspace.ok_or(format!(
-                "uses ${{{inner}}} (a project path); add it by hand"
+                "uses ${{{inner}}} (a project path); add it in the web page, Settings › Connections"
             ))?;
             out.push_str(&root.to_string_lossy());
         } else {

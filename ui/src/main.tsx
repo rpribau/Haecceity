@@ -1,3 +1,4 @@
+import "./styles"; // first: the order of the style files is written there
 import { StrictMode } from "react";
 import { createRoot } from "react-dom/client";
 import { start } from "./start";

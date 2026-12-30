@@ -4,7 +4,7 @@
 // the mock wire: the sidebar entry where the build has /team, hostile titles and bodies as text, a script's click or drop
 // sending nothing.
 import { act } from "react";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createMockWire, MOCK_DEFAULTS, type MockWireOptions } from "../e2e/mock-wire";
 import { HOSTILE_BODY, HOSTILE_TITLE, teamFixture } from "../e2e/team-fixtures";
 import { startFixture } from "../e2e/team-start-fixtures";
@@ -29,7 +29,7 @@ import {
 import { TEAM_SET, teamMap } from "../src/pages/team/map";
 import { showTeam, team } from "../src/pages/team/state";
 import { Team } from "../src/pages/team/Team";
-import { teamUpdates } from "../src/state/app";
+import { app, teamUpdates } from "../src/state/app";
 import { openPage, pages } from "../src/state/dialogs";
 import { emptySlot } from "../src/state/slot";
 import { connection, slot } from "../src/state/store";
@@ -534,6 +534,45 @@ describe("the Team place against the mock wire", () => {
     await settle(3);
     expect(mock.team!.sent.length).toBe(before);
     expect(review.textContent).toContain("PR #88 opened by bob");
+  });
+
+  it("export_saves_what_the_host_returned", async () => {
+    const file = { name: "hae-board-billing-2026-12-28.html", html: "<!doctype html><title>billing</title>" };
+    const mock = await connect({ team: teamFixture(), attach: {}, boardExport: file });
+    act(() => showTeam("board"));
+    const root = await mount(<Team />);
+    await settle(10);
+    const blobs: Blob[] = [];
+    const saved: [string, string][] = [];
+    const made = vi.spyOn(URL, "createObjectURL").mockImplementation((b) => `blob:${blobs.push(b as Blob)}`);
+    const click = vi.spyOn(HTMLAnchorElement.prototype, "click").mockImplementation(function (this: HTMLAnchorElement) {
+      saved.push([this.href, this.download]);
+    });
+    act(() => button(root, "Export the board…").click());
+    await settle(4);
+    expect(saved).toEqual([["blob:1", file.name]]);
+    expect(blobs[0]!.type).toBe("text/html");
+    expect(await blobs[0]!.text()).toBe(file.html);
+    const repository = teamFixture().board.repository;
+    expect(mock.boardExports).toEqual([repository ? { repository } : {}]);
+    expect(root.querySelector(".board-saved")!.textContent).toMatch(/^wrote hae-board-billing-2026-12-28\.html \(5 cards in 5 lanes; the forge was read .+ ago\)$/);
+    made.mockRestore();
+    click.mockRestore();
+  });
+
+  it("the board's export: the host's refusal is said; a window that may not write has no way in", async () => {
+    await connect({ team: teamFixture(), attach: {}, boardExport: [-32603, "the board was not saved: <b>no</b>"] });
+    act(() => showTeam("board"));
+    const root = await mount(<Team />);
+    await settle(10);
+    act(() => button(root, "Export the board…").click());
+    await settle(4);
+    expect(root.querySelector('[role="alert"]')!.textContent).toContain("the board was not saved: <b>no</b>");
+    expect(root.querySelector(".board-saved")).toBeNull();
+    app.setState({ attach: null });
+    await settle(2);
+    expect(button(root, "Export the board…").disabled).toBe(true);
+    expect(root.textContent).toContain("this tab may not write");
   });
 
   it("triage: reasons, the accuracy words, actions that need a person's click", async () => {

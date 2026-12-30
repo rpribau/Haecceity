@@ -1,0 +1,3 @@
+source "https://example.invalid"
+
+gemspec

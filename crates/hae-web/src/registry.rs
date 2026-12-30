@@ -565,13 +565,28 @@ impl Registry {
         std::env::var(env).ok().filter(|v| !v.trim().is_empty())
     }
 
-    /// The gate of one host; the first source that names a host sets its parameters.
-    pub(crate) fn gate(&self, host: &str, rate: &Rate) -> Arc<Gate> {
+    /// The gate of one host, at the slowest `rate` of the enabled sources that share the host (`rate` is the
+    /// caller's own; `vars` are its request's, for the `{lang}` hosts).
+    pub(crate) fn gate(&self, host: &str, rate: &Rate, vars: &Vars) -> Arc<Gate> {
+        let here = |h: Option<&str>| h.is_some_and(|h| h.eq_ignore_ascii_case(host));
         self.gates
             .lock()
             .unwrap()
             .entry(host.to_ascii_lowercase())
-            .or_insert_with(|| Arc::new(Gate::new(rate)))
+            .or_insert_with(|| {
+                let slowest = self
+                    .sources
+                    .values()
+                    .filter(|s| s.disabled.is_none())
+                    .filter_map(|s| match &s.rate {
+                        Some(r) => here(r.host.render(vars, None).as_deref()).then(|| r.clone()),
+                        None => (s.kind == AdapterKind::Remote
+                            && here(self.server.as_ref().and_then(Url::host_str)))
+                        .then(|| Rate::unstated(host)),
+                    })
+                    .fold(rate.clone(), Rate::slower);
+                Arc::new(Gate::new(&slowest))
+            })
             .clone()
     }
 
@@ -619,6 +634,34 @@ impl Registry {
             tracing::warn!(source = id, why, "web source disabled: mapping broke");
         }
         disabled
+    }
+}
+
+impl Rate {
+    /// The rate of a source that states none (`remote-index`: its host is the user's).
+    pub(crate) fn unstated(host: &str) -> Rate {
+        Rate {
+            host: Template::parse(host).unwrap_or_default(),
+            rps: 1.0,
+            burst: 1,
+            concurrency: 1,
+            daily: 0,
+            timeout: Duration::from_secs(6),
+        }
+    }
+
+    /// The stricter value of each limit; `daily` 0 is no cap. The deadline is each source's own.
+    fn slower(self, other: Rate) -> Rate {
+        Rate {
+            rps: self.rps.min(other.rps),
+            burst: self.burst.min(other.burst),
+            concurrency: self.concurrency.min(other.concurrency),
+            daily: match (self.daily, other.daily) {
+                (0, d) | (d, 0) => d,
+                (a, b) => a.min(b),
+            },
+            ..self
+        }
     }
 }
 

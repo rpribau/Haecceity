@@ -744,6 +744,7 @@ fn an_ask_goes_before_the_map() {
             metadata: json!({"command": "ls"}),
             always: vec![],
             tool_call_id: None,
+            child: None,
         },
     });
     let out = draw(&mut s, 80, 24);
@@ -815,7 +816,7 @@ fn a_capped_knowledge_build_is_said_once() {
     let (mut s, _) = on_retry();
     let said = |s: &AppState| {
         (s.entries.iter())
-            .filter(|e| matches!(&e.block, crate::app::Block::Notice { text, .. } if text.contains("knowledge.max_nodes")))
+            .filter(|e| matches!(&e.block, crate::app::Block::Notice { text, .. } if text.contains("the map is full")))
             .count()
     };
     s.apply(&updated(false));

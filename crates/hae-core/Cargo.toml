@@ -36,14 +36,20 @@ tokio-util.workspace = true
 process-wrap.workspace = true
 # already in the tree through rmcp; hashes the files a trust approval binds to (T31-004)
 sha2 = "0.10"
+# the pictures of a request (0.3.2 AT1), as hae-tools has it
+base64 = "0.22"
 
 [target.'cfg(unix)'.dependencies]
 nix = { version = "0.31", features = ["signal", "user", "fs"] }
 
 [dev-dependencies]
+# T139-001: the one way the tests write a program and start it
+hae-testkit = { path = "../hae-testkit" }
 tokio = { workspace = true, features = ["rt-multi-thread", "macros", "test-util"] }
 tempfile.workspace = true
 insta.workspace = true
+# SA6: the parent request of a `/task` turn through the real dialects, to a local mock
+wiremock.workspace = true
 # TK4: the scripted `Forge` double
 hae-forge = { workspace = true, features = ["test-support"] }
 # TK6: the real team path against the loopback fake GitHub

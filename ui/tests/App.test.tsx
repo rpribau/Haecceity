@@ -2,7 +2,7 @@ import { act } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { createMockWire, MOCK_DEFAULTS } from "../e2e/mock-wire";
-import { start } from "../src/start";
+import { controller, start } from "../src/start";
 import { connection, slot } from "../src/state/store";
 import type { PermissionRequest } from "../src/gen";
 import { emptySlot } from "../src/state/slot";
@@ -65,6 +65,26 @@ describe("shell", () => {
     expect(container.querySelector("h2.hero")?.textContent).toBe("my-project");
     expect(container.querySelector(".shell")?.getAttribute("data-connection")).toBe("ready");
     expect(container.querySelector(".sidebar-head")?.textContent).toContain("my-project");
+  });
+
+  it("what is typed while New chat opens stays in the editor of the new chat (T86-002)", async () => {
+    slot.setState(emptySlot);
+    await render();
+    await act(async () => {
+      await start(deps(`#pair=${MOCK_DEFAULTS.secret}`));
+      await frame();
+    });
+    const before = slot.getState().sessionId;
+    const editor = () => container.querySelector<HTMLTextAreaElement>('textarea[aria-label="Message"]')!;
+    await act(async () => {
+      const opened = controller!.newChat();
+      Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")!.set!.call(editor(), "half a thought");
+      editor().dispatchEvent(new Event("input", { bubbles: true }));
+      await opened;
+      await frame();
+    });
+    expect(slot.getState().sessionId).not.toBe(before);
+    expect(editor().value).toBe("half a thought");
   });
 
   it("an Esc right after a picker's click closes it, also before it has drawn (UID-W7)", async () => {

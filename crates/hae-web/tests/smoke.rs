@@ -1,6 +1,5 @@
 //! WE14: the §5.5 smoke check (docs/design/WEB-ENGINE.md), run on the fixture web instead of the real network: the
-//! same five calls and request budget per host (§5.5 says at most 11 requests to 5 hosts, `robots.txt` included; the
-//! engine makes 12, see the Stack Exchange line below). The real run
+//! same five calls and request budget per host (§5.5: at most 11 requests to 5 hosts, `robots.txt` included). The real run
 //! is the owner's, after `BOT_URL` is published (\[A6\]); `docs/design/notes/WE14.md` records this one's log.
 
 use std::collections::BTreeSet;
@@ -32,8 +31,8 @@ fn search(query: &str, source: &str) -> SearchArgs {
     }
 }
 
-#[tokio::test]
-async fn the_smoke_check_on_the_fixture_web() {
+/// The five calls, each checked to reach its one host.
+async fn run() -> (FixtureWeb, Arc<Net>) {
     let fixture = FixtureWeb::start().await;
     let dir = tempfile::tempdir().unwrap();
     let net = Arc::new(Net::for_tests(
@@ -88,7 +87,26 @@ async fn the_smoke_check_on_the_fixture_web() {
         )
         .await;
     assert!(fetched.is_ok(), "{:?}", fetched.err());
+    (fixture, net)
+}
 
+/// WE14 row 31: `--no-read` reaches the source, so Stack Exchange's search is its only call. Five `robots.txt` and one
+/// request a call: 10 (§5.5's eleventh is a docs.rs redirect, which the fixture does not make).
+#[tokio::test]
+async fn no_read_makes_no_answers_call() {
+    let (fixture, _net) = run().await;
+    let sent: Vec<String> = fixture
+        .requests()
+        .iter()
+        .map(|r| format!("{}{}", r.host, r.target))
+        .collect();
+    assert_eq!(sent.len(), 10, "{sent:#?}");
+    assert!(!sent.iter().any(|s| s.contains("/answers")), "{sent:#?}");
+}
+
+#[tokio::test]
+async fn the_smoke_check_on_the_fixture_web() {
+    let (fixture, net) = run().await;
     let log = net.log().recent();
     let mut rows = String::new();
     for e in &log {
@@ -117,14 +135,12 @@ async fn the_smoke_check_on_the_fixture_web() {
         ]),
         "{rows}"
     );
-    assert!(log.len() <= 12, "{} requests:\n{rows}", log.len());
+    assert!(log.len() <= 11, "{} requests:\n{rows}", log.len());
     // per host: one `robots.txt` and the call's own (the fetch: the page and at most one same-host redirect)
     for (host, cap) in [
         ("en.wikipedia.org", 2),
         ("crates.io", 2),
-        // §5.5 says 2: `--no-read` should keep Stack Exchange to its search call, but the adapter still makes its
-        // answers call (`read` does not reach a source; open item in WE14.md). So 12 requests, not 11.
-        ("api.stackexchange.com", 3),
+        ("api.stackexchange.com", 2),
         ("export.arxiv.org", 2),
         ("docs.rs", 3),
     ] {

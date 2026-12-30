@@ -30,7 +30,9 @@ pub fn lsp_statuses(config: &Config, project_root: &Path) -> Vec<(String, String
         .into_iter()
         .map(|(id, status)| {
             let status = match status {
-                _ if !config.lsp.enabled => "off (lsp.enabled is false)".to_owned(),
+                _ if !config.lsp.enabled => {
+                    "off (the web page turns it on: Settings › Code helpers)".to_owned()
+                }
                 LspStatus::Disabled => "disabled".to_owned(),
                 LspStatus::Available => "enabled (on PATH)".to_owned(),
                 LspStatus::NotOnPath => "disabled (not on PATH)".to_owned(),

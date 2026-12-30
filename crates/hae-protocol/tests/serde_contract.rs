@@ -3,7 +3,7 @@
 
 use hae_protocol::{
     AgentEvent, CallClass, CallRef, CheckRef, Evidence, ExitStatus, Flag, Gap, Message, Op,
-    PermissionReply, ToolCall, TurnEnd, Verdict,
+    PermissionReply, QueueChange, ToolCall, TurnEnd, Verdict,
 };
 use serde_json::json;
 
@@ -115,6 +115,7 @@ fn one_of_each() -> Vec<AgentEvent> {
         patterns: vec!["x".into()],
         always: vec!["x *".into()],
         metadata: json!({"k": "v"}),
+        child: None,
     };
     let reminders = [
         ReminderKind::EmptyAnswer,
@@ -241,6 +242,7 @@ fn one_of_each() -> Vec<AgentEvent> {
             parent_call_id: "c".into(),
             session_id: "s".into(),
             agent: "explore".into(),
+            start: None,
             event: Box::new(AgentEvent::TextDelta { text: "t".into() }),
         },
         AgentEvent::HookFinished {
@@ -277,6 +279,7 @@ fn one_of_each() -> Vec<AgentEvent> {
                 patterns: vec!["make".into()],
                 always: vec![],
                 metadata: json!({"kind": "verify"}),
+                child: None,
             }),
         },
         AgentEvent::TrustState {
@@ -304,6 +307,7 @@ fn one_of_each() -> Vec<AgentEvent> {
                     patterns: vec!["make".into()],
                     always: vec![],
                     metadata: json!({"kind": "verify"}),
+                    child: None,
                 },
             }],
         },
@@ -322,9 +326,8 @@ fn one_of_each() -> Vec<AgentEvent> {
         AgentEvent::SessionLoaded {
             session_id: "s".into(),
             title: Some("t".into()),
-            messages: vec![hae_protocol::Message::User {
-                content: "hi".into(),
-            }],
+            messages: vec![hae_protocol::Message::user("hi")],
+            went_back: Some(went_back()),
         },
     ];
     events.extend(
@@ -374,6 +377,36 @@ fn one_of_each() -> Vec<AgentEvent> {
         share: 0.5,
         reasons: vec!["same folder crates/billing/src".into()],
     });
+    events.push(AgentEvent::Attached {
+        attachments: vec![attached()],
+    });
+    events.push(AgentEvent::Steered {
+        text: "only the parser".into(),
+        cancelled: 1,
+    });
+    for change in [
+        QueueChange::Edited,
+        QueueChange::Withdrawn,
+        QueueChange::Started,
+    ] {
+        events.push(AgentEvent::QueueChanged {
+            nth: 2,
+            change,
+            text: (change == QueueChange::Edited).then(|| "then the lexer".into()),
+        });
+    }
+    events.push(AgentEvent::McpOffers {
+        server: "linear".into(),
+        prompts: vec![hae_protocol::McpPrompt {
+            name: "triage".into(),
+            summary: "Triage an issue".into(),
+            args: vec![hae_protocol::McpPromptArg {
+                name: "issue".into(),
+                required: true,
+            }],
+        }],
+        resources: 12,
+    });
     for event in &events {
         match event {
             AgentEvent::SessionStarted { .. }
@@ -407,10 +440,212 @@ fn one_of_each() -> Vec<AgentEvent> {
             | AgentEvent::KnowledgeUpdated { .. }
             | AgentEvent::KnowledgeAttached { .. }
             | AgentEvent::TeamUpdated { .. }
-            | AgentEvent::CardProposed { .. } => {}
+            | AgentEvent::CardProposed { .. }
+            | AgentEvent::Attached { .. }
+            | AgentEvent::Steered { .. }
+            | AgentEvent::QueueChanged { .. }
+            | AgentEvent::McpOffers { .. } => {}
         }
     }
     events
+}
+
+fn went_back() -> hae_protocol::WentBack {
+    hae_protocol::WentBack {
+        redone: false,
+        turn: 4,
+        what: hae_protocol::RewindWhat::All,
+        turns: 3,
+        back: 5,
+        left: vec![hae_protocol::FileLeft {
+            path: ".env".into(),
+            why: hae_protocol::LeftWhy::Env,
+        }],
+        more: 0,
+        redo: true,
+        editor: Some(hae_protocol::Draft {
+            text: "/review src/".into(),
+            attachments: vec![attached()],
+        }),
+        again: false,
+    }
+}
+
+/// 0.3.2 RW1: what 0.3.1 wrote for a `SessionLoaded` is what is written when nobody went back.
+#[test]
+fn a_session_loaded_without_went_back_serialises_as_before() {
+    let event = AgentEvent::SessionLoaded {
+        session_id: "s".into(),
+        title: None,
+        messages: Vec::new(),
+        went_back: None,
+    };
+    let old = r#"{"type":"session_loaded","session_id":"s","messages":[]}"#;
+    assert_eq!(serde_json::to_string(&event).unwrap(), old);
+    assert_eq!(serde_json::from_str::<AgentEvent>(old).unwrap(), event);
+    // The required fields and no more, where nothing else is to say.
+    let least = json!({"turn": 1, "what": "chat", "turns": 1, "back": 0, "redo": true});
+    let read: hae_protocol::WentBack = serde_json::from_value(least.clone()).unwrap();
+    assert_eq!(serde_json::to_value(&read).unwrap(), least);
+}
+
+/// 0.3.2 RW1: a typed message has no `typed`; a command's does.
+#[test]
+fn a_user_message_without_typed_serialises_as_before() {
+    let old = r#"{"role":"user","content":"hi"}"#;
+    assert_eq!(serde_json::to_string(&Message::user("hi")).unwrap(), old);
+    let command = Message::User {
+        content: "Review the code in src/".into(),
+        attachments: Vec::new(),
+        steer: false,
+        typed: Some("/review src/".into()),
+    };
+    let value = serde_json::to_value(&command).unwrap();
+    assert_eq!(value["typed"], "/review src/");
+    assert_eq!(serde_json::from_value::<Message>(value).unwrap(), command);
+}
+
+/// 0.3.2 RW1 (REWIND.md §11.3): the replies' data, field by field.
+#[test]
+fn the_rewind_list_and_plan_keep_their_shape() {
+    let turn = json!({"n": 4, "message": 12, "is": "0123abcd", "prompt": "fix the parser",
+        "at": 1766000000, "edits": 2, "commands": 1, "outside": 1, "kept": false});
+    let list = json!({"turns": [turn], "redo": {"turn": 6, "turns": 1, "files": 2},
+        "interrupted": null, "first": true, "store_bytes": 4096});
+    let read: hae_protocol::RewindList = serde_json::from_value(list.clone()).unwrap();
+    assert_eq!(serde_json::to_value(&read).unwrap(), list);
+    let plan = json!({"turn": turn, "turns": 3,
+        "back": [{"path": "src/a.rs", "how": "restore", "bytes": 12},
+                 {"path": "src/new.rs", "how": "remove", "bytes": 3}],
+        "changed": [{"path": "src/b.rs", "how": "create", "bytes": 9}],
+        "left": [{"path": ".git/hooks/x", "why": "runs_later"}],
+        "more": [0, 0, 2],
+        "by_commands": {"paths": ["Cargo.lock"], "count": 1, "cut": false, "watched": true},
+        "commands": ["cargo test"], "commands_count": 1, "commits": ["1a2b3c4"],
+        "outside": [{"server": "linear", "tool": "create_issue", "calls": 2}],
+        "children": 1, "running": false, "record": "published", "lost_attachments": 0,
+        "force": "ab".repeat(32)});
+    let read: hae_protocol::RewindPlan = serde_json::from_value(plan.clone()).unwrap();
+    assert_eq!(serde_json::to_value(&read).unwrap(), plan);
+}
+
+fn attached() -> hae_protocol::Attached {
+    hae_protocol::Attached {
+        kind: hae_protocol::AttachKind::Image,
+        name: "queue.png".into(),
+        path: Some("docs/queue.png".into()),
+        url: None,
+        bytes: 70,
+        picture: Some(hae_protocol::Picture {
+            media_type: "image/png".into(),
+            width: 1,
+            height: 1,
+            bytes: 70,
+            sha256: "ab".repeat(32),
+            data: None,
+            unsent: false,
+        }),
+        refused: None,
+        note: None,
+    }
+}
+
+/// 0.3.2 AT1: session format 2 and the provider's copy are byte for byte what 0.3.1 wrote for a
+/// message with no attachment, and a 0.3.1 file reads back.
+#[test]
+fn a_user_message_without_attachments_serialises_as_before() {
+    let message = hae_protocol::Message::user("hi");
+    let old = r#"{"role":"user","content":"hi"}"#;
+    assert_eq!(serde_json::to_string(&message).unwrap(), old);
+    assert_eq!(
+        serde_json::from_str::<hae_protocol::Message>(old).unwrap(),
+        message
+    );
+    let full = hae_protocol::Message::User {
+        content: "look".into(),
+        attachments: vec![attached()],
+        steer: true,
+        typed: None,
+    };
+    let value = serde_json::to_value(&full).unwrap();
+    assert_eq!(value["attachments"][0]["kind"], "image");
+    assert!(
+        value["attachments"][0]["picture"].get("data").is_none(),
+        "{value}"
+    );
+    assert_eq!(
+        serde_json::from_value::<hae_protocol::Message>(value).unwrap(),
+        full
+    );
+}
+
+/// 0.3.2 AT1: the ops of a 0.3.1 front end are still ops, and are written as it wrote them.
+#[test]
+fn a_0_3_1_user_input_still_parses() {
+    for old in [
+        json!({"type": "user_input", "text": "hi"}),
+        json!({"type": "run_command", "name": "fix", "arguments": "a b"}),
+    ] {
+        let op: Op = serde_json::from_value(old.clone()).unwrap();
+        match &op {
+            Op::UserInput { attachments, .. } | Op::RunCommand { attachments, .. } => {
+                assert!(attachments.is_empty());
+            }
+            other => panic!("{other:?}"),
+        }
+        assert_eq!(serde_json::to_value(&op).unwrap(), old);
+    }
+    let new = json!({"type": "steer", "text": "only the parser", "attachments": [
+        {"from": "path", "path": "a.rs"},
+        {"from": "url", "url": "https://example.com/"},
+        {"from": "upload", "id": "u1"},
+    ]});
+    let op: Op = serde_json::from_value(new.clone()).unwrap();
+    assert_eq!(serde_json::to_value(&op).unwrap(), new);
+}
+
+/// 0.3.2 B0: what a 0.3.1 host and page sent each other (its own golden and recorded lines) is read,
+/// and is written back as it was: nothing added since is required, nor written where it is not used.
+#[test]
+fn a_0_3_1_stream_still_parses() {
+    fn round<T: serde::Serialize + serde::de::DeserializeOwned>(old: &serde_json::Value) {
+        let read: T = serde_json::from_value(old.clone()).unwrap_or_else(|e| panic!("{e}: {old}"));
+        assert_eq!(&serde_json::to_value(&read).unwrap(), old);
+    }
+    let lines = include_str!("fixtures/stream-0.3.1.jsonl");
+    assert!(lines.lines().count() > 25);
+    for line in lines.lines() {
+        let line: serde_json::Value = serde_json::from_str(line).unwrap();
+        let (kind, old) = line.as_object().unwrap().iter().next().unwrap();
+        match kind.as_str() {
+            "event" => round::<AgentEvent>(old),
+            "op" => round::<Op>(old),
+            "snapshot" => round::<hae_protocol::wire::Snapshot>(old),
+            other => panic!("{other}"),
+        }
+    }
+}
+
+/// 0.3.2 B0: the words of a changed queue and of a server's offers.
+#[test]
+fn a_changed_prompt_and_an_offer_keep_their_shape() {
+    let withdraw: Op = serde_json::from_value(json!({"type": "change_queued", "nth": 3})).unwrap();
+    assert_eq!(withdraw, Op::ChangeQueued { nth: 3, text: None });
+    assert_eq!(
+        serde_json::to_value(AgentEvent::QueueChanged {
+            nth: 3,
+            change: QueueChange::Withdrawn,
+            text: None,
+        })
+        .unwrap(),
+        json!({"type": "queue_changed", "nth": 3, "change": "withdrawn"})
+    );
+    let least = json!({"type": "mcp_offers", "server": "linear", "prompts": [{"name": "triage"}]});
+    let read: AgentEvent = serde_json::from_value(least).unwrap();
+    assert_eq!(
+        serde_json::to_value(&read).unwrap(),
+        json!({"type": "mcp_offers", "server": "linear", "prompts": [{"name": "triage"}], "resources": 0})
+    );
 }
 
 /// Every event variant validates against `$defs/AgentEvent` of the generated wire schema (UI2;
@@ -465,6 +700,7 @@ fn subagent_and_hook_events_round_trip() {
         parent_call_id: "call-1".into(),
         session_id: "ses-child".into(),
         agent: "explore".into(),
+        start: None,
         event: Box::new(AgentEvent::TurnFinished {
             reason: TurnEnd::Completed,
         }),
@@ -719,6 +955,7 @@ fn turn_verdict_round_trips_every_enum_value() {
             parent_call_id: "c".into(),
             session_id: "s".into(),
             agent: "general".into(),
+            start: None,
             event: Box::new(event),
         };
         let back: AgentEvent =
@@ -774,6 +1011,7 @@ fn session_control_ops_round_trip() {
         ),
         (Op::TeamSync {}, json!({"type": "team_sync"})),
         (Op::SessionLeft {}, json!({"type": "session_left"})),
+        (Op::ReloadSkills {}, json!({"type": "reload_skills"})),
         (
             Op::CardLink {
                 request_id: Some("card-1".into()),
@@ -794,7 +1032,8 @@ fn session_control_ops_round_trip() {
         AgentEvent::SessionLoaded {
             session_id: "s".into(),
             title: None,
-            messages: Vec::new()
+            messages: Vec::new(),
+            went_back: None,
         }
     );
 }
@@ -962,4 +1201,71 @@ fn team_events_ops_and_trust_kind() {
         serde_json::from_value::<hae_protocol::TrustItem>(value).unwrap(),
         item
     );
+}
+
+/// SUBAGENTS SA0 (§9.1, additive under protocol 5): `PermissionRequest.child` and
+/// `Usage.cached_tokens` are omitted when unset, so older lines read and write unchanged, and
+/// round-trip when set; both forms validate against the generated schema.
+#[test]
+fn subagent_fields_are_optional_and_round_trip() {
+    use hae_protocol::{ChildRef, PermissionRequest, Usage};
+    let old = json!({
+        "id": "p1", "session_id": "s", "tool_call_id": null, "permission": "bash",
+        "patterns": ["ls"], "always": [], "metadata": {}
+    });
+    let request: PermissionRequest = serde_json::from_value(old.clone()).unwrap();
+    assert_eq!(request.child, None);
+    assert_eq!(serde_json::to_value(&request).unwrap(), old);
+    let with = PermissionRequest {
+        child: Some(ChildRef {
+            agent: "explore".into(),
+            call_id: "call_1".into(),
+            label: "find users table".into(),
+        }),
+        ..request
+    };
+    let value = serde_json::to_value(&with).unwrap();
+    assert_eq!(
+        value["child"],
+        json!({"agent": "explore", "call_id": "call_1", "label": "find users table"})
+    );
+    assert_eq!(
+        serde_json::from_value::<PermissionRequest>(value).unwrap(),
+        with
+    );
+
+    let old = json!({"prompt_tokens": 3, "completion_tokens": 2, "reasoning_tokens": 0, "total_tokens": 5});
+    let usage: Usage = serde_json::from_value(old.clone()).unwrap();
+    assert_eq!(usage.cached_tokens, 0);
+    assert_eq!(serde_json::to_value(usage).unwrap(), old);
+    let cached = Usage {
+        cached_tokens: 2,
+        ..usage
+    };
+    let value = serde_json::to_value(cached).unwrap();
+    assert_eq!(value["cached_tokens"], 2);
+    assert_eq!(serde_json::from_value::<Usage>(value).unwrap(), cached);
+
+    let schema: serde_json::Value =
+        serde_json::from_str(include_str!("../schema/wire-v1.schema.json")).unwrap();
+    let validator = jsonschema::validator_for(&json!({
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "$ref": "#/$defs/AgentEvent",
+        "$defs": schema["$defs"],
+    }))
+    .unwrap();
+    for event in [
+        AgentEvent::PermissionRequested { request: with },
+        AgentEvent::UsageUpdated {
+            usage: cached,
+            context_window: 1,
+        },
+    ] {
+        let value = serde_json::to_value(&event).unwrap();
+        let errors: Vec<String> = validator
+            .iter_errors(&value)
+            .map(|e| e.to_string())
+            .collect();
+        assert!(errors.is_empty(), "{errors:?}\n{value}");
+    }
 }

@@ -32,6 +32,9 @@ export interface ServeOptions {
   cwd?: string;
   /** A fresh home where the web engine's first-use notice was never shown (it is marked shown otherwise). */
   webNotice?: boolean;
+  /** One of `hae serve`'s own sixteen ports, the only ones where terminals open with the isolation on. A whole suite
+   * would run out of them, so only the tests of terminals ask. */
+  ownPort?: boolean;
 }
 
 /** One `hae serve` process; `restart()` keeps its folders and port. */
@@ -111,7 +114,7 @@ export class Serve {
 
   /** Starts it and resolves once the pairing link is printed. */
   async start(): Promise<this> {
-    const args = ["serve", "--port", String(this.port), ...(this.options.args ?? [])];
+    const args = ["serve", ...(this.options.ownPort && !this.port ? [] : ["--port", String(this.port)]), ...(this.options.args ?? [])];
     const proc = spawn(BIN, args, { cwd: this.project, env: this.env(), stdio: ["pipe", "ignore", "pipe"] });
     this.proc = proc;
     this.exited = new Promise((resolve) => proc.on("exit", (code) => resolve(code)));

@@ -69,6 +69,9 @@ pub struct Look {
     pub depth: Depth,
     pub ascii: bool,
     pub motion: Motion,
+    /// `tui.screen_reader` (V0.3.2-PART-B §10.2): the chat is lines of words, and no cell changes
+    /// unless something happened. Always with `ascii` and reduced `motion`.
+    pub reader: bool,
 }
 
 /// (role, truecolour, 256-colour index); the truecolour values are the web design's (UI-DESIGN-2
@@ -107,6 +110,7 @@ impl Look {
         depth: Depth::C16,
         ascii: false,
         motion: Motion::Full,
+        reader: false,
     };
 
     /// The foreground of a role, `None` for the terminal's default.
@@ -233,6 +237,7 @@ pub(crate) const PLAIN: Look = Look {
     depth: Depth::None,
     ascii: true,
     motion: Motion::Reduced,
+    reader: false,
 };
 
 /// TD7: a frame drawn with [`PLAIN`] is fit for a no-colour, ASCII, screen-reader terminal: every
@@ -261,6 +266,11 @@ pub(crate) fn assert_plain(buf: &ratatui::buffer::Buffer) -> String {
     let lit = rows.iter().filter(|r| r.starts_with('>')).count();
     assert_eq!(lit, 1, "exactly one lit cell in column 0:\n{text}");
     text
+}
+
+/// The chat is drawn for a screen reader.
+pub(crate) fn reader() -> bool {
+    look().reader
 }
 
 pub fn style(role: Role) -> Style {
@@ -294,17 +304,20 @@ pub fn detect(config: &TuiConfig, var: &dyn Fn(&str) -> Option<String>) -> Look 
     } else {
         Depth::C16
     };
-    let ascii = config.ascii.unwrap_or_else(|| {
-        // the first locale variable that is set decides, as setlocale(3) does
-        let locale = ["LC_ALL", "LC_CTYPE", "LANG"]
-            .into_iter()
-            .find(|k| set(k))
-            .and_then(var)
-            .unwrap_or_default()
-            .to_ascii_lowercase();
-        !(locale.contains("utf-8") || locale.contains("utf8"))
-    });
-    let reduced = config.motion.as_deref() == Some("reduced")
+    let reader = config.screen_reader || var("HAE_SCREEN_READER").is_some_and(|v| v == "1");
+    let ascii = reader
+        || config.ascii.unwrap_or_else(|| {
+            // the first locale variable that is set decides, as setlocale(3) does
+            let locale = ["LC_ALL", "LC_CTYPE", "LANG"]
+                .into_iter()
+                .find(|k| set(k))
+                .and_then(var)
+                .unwrap_or_default()
+                .to_ascii_lowercase();
+            !(locale.contains("utf-8") || locale.contains("utf8"))
+        });
+    let reduced = reader
+        || config.motion.as_deref() == Some("reduced")
         || var("HAE_REDUCED_MOTION").is_some_and(|v| v == "1");
     Look {
         theme,
@@ -315,6 +328,7 @@ pub fn detect(config: &TuiConfig, var: &dyn Fn(&str) -> Option<String>) -> Look 
         } else {
             Motion::Full
         },
+        reader,
     }
 }
 

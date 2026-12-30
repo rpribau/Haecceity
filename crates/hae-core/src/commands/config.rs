@@ -11,7 +11,7 @@ use hae_config::{
     ProviderConfig, display_path,
 };
 use hae_protocol::commands::{Busy, CommandDef, Group};
-use hae_protocol::text::hide_credentials;
+use hae_protocol::text::hide_program;
 use serde_json::{Value, json};
 
 use super::{Builtin, CommandCtx, Reply};
@@ -217,7 +217,7 @@ pub(super) fn providers(ctx: &CommandCtx) -> Vec<ProviderView> {
                     }
                     _ => k,
                 }),
-                keyless: p.api_key.is_none() && p.api_key_env.is_empty() && p.env_file.is_none(),
+                keyless: p.api_key.is_none() && (!p.takes_key() || p.optional_key),
                 key_names: p.api_key_env.clone(),
                 id,
             })
@@ -290,7 +290,7 @@ pub fn mcp_line(server: &McpServerConfig) -> String {
             // a whole command line written as one string holds its secrets (T109-001)
             format!(
                 "local {}",
-                (command.first()).map_or("?".to_owned(), |p| hide_credentials(p))
+                (command.first()).map_or("?".to_owned(), |p| hide_program(p))
             ),
             environment.keys(),
             "env",
@@ -320,8 +320,8 @@ pub(super) fn key_source(provider: &ProviderConfig, root: &Path) -> Option<Strin
     if provider.api_key.as_deref().is_some_and(|k| !k.is_empty()) {
         return Some("provider.api_key".to_owned());
     }
-    if let Some(name) =
-        (provider.api_key_env.iter()).find(|n| std::env::var(n).is_ok_and(|v| !v.is_empty()))
+    if let Some(name) = (provider.api_key_env.iter())
+        .find(|n| !provider.page_address && std::env::var(n).is_ok_and(|v| !v.is_empty()))
     {
         return Some(name.clone());
     }
@@ -341,10 +341,9 @@ pub(super) fn loaded_key_source(
     provider: &ProviderConfig,
 ) -> Option<String> {
     key_source(provider, &loaded.project_root).or_else(|| {
-        let takes_key = !(provider.api_key_env.is_empty() && provider.env_file.is_none());
         let (host, saved) = loaded.stored_keys.get(id)?;
         let origin = hae_config::keys::origin(&provider.base_url)?;
-        (takes_key
+        (provider.takes_key()
             && !provider.foreign_base_url
             && *host == origin
             && hae_config::keys::secure(&origin))
@@ -359,6 +358,13 @@ pub(super) fn secrets(ctx: &CommandCtx) -> Vec<String> {
     secrets_of(&ctx.loaded)
 }
 
+/// T118-003: the secrets written in a provider's address, by a remote server's address rule
+/// (user info, secret-named parameters).
+pub(crate) fn address_secrets(url: &str) -> impl Iterator<Item = String> {
+    let entry = serde_json::json!({"type": "remote", "url": url});
+    (hae_config::mcp_write::literal_secret_values(&entry).into_iter()).map(|(_, v)| v)
+}
+
 /// [`secrets`] of a loaded config, for `hae mcp` (MC4) outside a session.
 pub fn secrets_of(loaded: &hae_config::LoadedConfig) -> Vec<String> {
     let c = &loaded.config;
@@ -371,10 +377,15 @@ pub fn secrets_of(loaded: &hae_config::LoadedConfig) -> Vec<String> {
     let mut out: Vec<String> = names.iter().filter_map(|n| std::env::var(n).ok()).collect();
     out.extend(c.provider.api_key.clone());
     out.extend(c.provider.headers.values().cloned());
-    // FR5: every stored key, used or not (the loader records them as `{keys.json:<id>}`).
+    out.extend(address_secrets(c.provider.base_url.as_str()));
+    // FR5: every stored key, used or not (the loader records them as `{keys.json:<id>}`), and
+    // (ST7a) every secret typed in the page, wherever a file refers to it.
     out.extend(
         (loaded.substitutions.iter())
-            .filter(|(_, placeholder)| placeholder.starts_with(hae_config::keys::MARK))
+            .filter(|(_, placeholder)| {
+                placeholder.starts_with(hae_config::keys::MARK)
+                    || hae_config::secrets::holds_reference(placeholder)
+            })
             .map(|(value, _)| value.clone()),
     );
     if let Ok(key) = hae_provider::ApiKey::resolve(&c.provider, &Default::default(), ctx_root) {
@@ -384,6 +395,7 @@ pub fn secrets_of(loaded: &hae_config::LoadedConfig) -> Vec<String> {
         if let Some(p) = c.provider_config(&id) {
             out.extend(p.api_key.clone());
             out.extend(p.headers.values().cloned());
+            out.extend(address_secrets(p.base_url.as_str()));
         }
     }
     for server in c.mcp.values() {
@@ -399,6 +411,9 @@ pub fn secrets_of(loaded: &hae_config::LoadedConfig) -> Vec<String> {
     }
     for server in c.lsp.servers.values() {
         out.extend(server.env.values().cloned());
+    }
+    for forge in c.forge.values() {
+        out.extend(hae_forge::auth::pat(Some(forge)));
     }
     out.retain(|s| s.trim().len() >= MIN_SECRET);
     out.sort_by_key(|s| std::cmp::Reverse(s.len()));
@@ -500,7 +515,7 @@ fn allowed(key: &str) -> Option<Check> {
 fn set(ctx: &CommandCtx, args: &str) -> Result<Reply, String> {
     if !ctx.config_write {
         return Err(
-            "/config set changes your config file, so only a person can use it: in the \
+            "/config set changes your settings, so only a person can use it: in the \
                     terminal or on the web page (not hae run, an editor or a model)"
                 .to_owned(),
         );
@@ -519,7 +534,7 @@ fn set(ctx: &CommandCtx, args: &str) -> Result<Reply, String> {
     let shown = display_path(&path, &ctx.loaded.project_root);
     let Some(check) = allowed(key) else {
         return Err(format!(
-            "{} cannot be set from here; edit {shown} yourself (or a command: https://github.com/rpribau/Haecceity/blob/main/docs/WEB-UI.md)",
+            "{} cannot be set from here; look for it in the web page (hae serve --open), Settings, or see https://github.com/rpribau/Haecceity/blob/main/docs/WEB-UI.md",
             hae_protocol::visible(key)
         ));
     };
@@ -548,7 +563,7 @@ fn set(ctx: &CommandCtx, args: &str) -> Result<Reply, String> {
     {
         let (code, file) = origin_code(&ctx.loaded, Some(layer));
         text.push_str(&format!(
-            "\nnote: {} also sets {key} and wins over your config.",
+            "\nnote: {} also sets {key} and wins over your own choice.",
             file.unwrap_or_else(|| code.to_owned())
         ));
     }
@@ -615,25 +630,17 @@ fn check_value(ctx: &CommandCtx, key: &str, check: Check, value: &Value) -> Resu
     }
 }
 
-/// A model reference that exists: a known provider, and a model of the built-in table, one
-/// your config names (`models`, `model`, `fallback_models`, an agent's or the tier's), as the
-/// model picker lists them.
+/// ST-A (SETTINGS-UI-AUDIT.md §4.0, SETTINGS-UI.md §9.1): a well-formed model reference of a
+/// provider that exists. Any id that provider offers is taken; one with no measured profile runs
+/// on general settings, so nothing asks the person to name it in a file first.
 fn check_model(c: &Config, reference: &str) -> Result<(), String> {
-    let shown = hae_protocol::visible(reference);
     well_formed(reference)?;
-    let (provider, id) = c.parse_model_ref(reference);
-    let named = |m: &Option<String>| m.as_deref() == Some(reference);
-    let known = hae_provider::profile::builtin(&provider, &id).is_some()
-        || c.models.contains_key(reference)
-        || c.models.contains_key(&id)
-        || named(&c.model)
-        || c.fallback_models.iter().any(|m| m == reference)
-        || c.agent.values().any(|a| named(&a.model))
-        || named(&c.knowledge.model.model);
-    if c.provider_config(&provider).is_none() || !known {
+    let (provider, _) = c.parse_model_ref(reference);
+    if c.provider_config(&provider).is_none() {
         return Err(format!(
-            "no model {shown}: choose one the model picker lists, or add it under models in your \
-             config"
+            "no model {}: there is no provider {}; choose one the model picker lists",
+            hae_protocol::visible(reference),
+            hae_protocol::visible(&provider)
         ));
     }
     Ok(())
@@ -669,6 +676,7 @@ pub(super) const NOT_SHOWN: &[(&str, &str)] = &[
     ("tui.theme", "the terminal's"),
     ("tui.ascii", "the terminal's"),
     ("tui.motion", "the terminal's"),
+    ("tui.screen_reader", "the terminal's"),
     ("tui.show_thinking", "the terminal's"),
     ("tui.keybinds", "the terminal's"),
     ("tui.mouse", "the terminal's"),
@@ -709,6 +717,10 @@ const PROJECT_RESTRICTED: &[&str] = &[
     "team",
     "forge",
     "mcp_catalog",
+    "subagents",
+    "terminal",
+    "folders",
+    "update",
     "verify.trace",
     "verify.report",
     "verify.remind",
@@ -774,6 +786,9 @@ const SCALARS: &[(&str, Get)] = &[
     }),
     ("learn.ledger", |c, _| json!(c.learn.ledger)),
     ("extensions.project", |c, _| json!(c.extensions.project)),
+    ("terminal.enabled", |c, _| json!(c.terminal.enabled)),
+    ("folders.browse", |c, _| json!(c.folders.browse)),
+    ("update.check", |c, _| json!(c.update.check)),
     ("skills.paths", |c, _| json!(c.skills.paths)),
     ("plugins.paths", |c, _| json!(c.plugins.paths)),
     ("plugins.disabled", |c, _| json!(c.plugins.disabled)),
@@ -831,6 +846,27 @@ const SCALARS: &[(&str, Get)] = &[
     ("knowledge.model.max_tokens_per_session", |c, _| {
         json!(c.knowledge.model.max_tokens_per_session)
     }),
+    // ST0 (SETTINGS-UI.md §9.4, SUB-SA0): the subagents' settings, edited in the file.
+    ("subagents.explore", |c, _| {
+        json!(match c.subagents.explore {
+            hae_config::Offer::Auto => "auto",
+            hae_config::Offer::On => "on",
+            hae_config::Offer::Off => "off",
+        })
+    }),
+    ("subagents.parallel", |c, _| json!(c.subagents.parallel)),
+    ("subagents.parallel_by_provider", |c, _| {
+        json!(c.subagents.parallel_by_provider)
+    }),
+    ("subagents.batch", |c, _| json!(c.subagents.batch)),
+    ("subagents.per_turn", |c, _| json!(c.subagents.per_turn)),
+    ("subagents.tokens_per_turn", |c, _| {
+        json!(c.subagents.tokens_per_turn)
+    }),
+    ("subagents.seconds", |c, _| json!(c.subagents.seconds)),
+    ("subagents.result_bytes", |c, _| {
+        json!(c.subagents.result_bytes)
+    }),
 ];
 
 /// Every `settings` row (docs/design/notes/S1.md): the scalars, then one row per entry of each
@@ -881,6 +917,7 @@ fn settings(loaded: &LoadedConfig) -> Vec<Value> {
             "options": m.options.keys().collect::<Vec<_>>(),
             "prompt_addendum": m.prompt_addendum.is_some(),
             "reasoning": m.reasoning, "think_tags": m.think_tags,
+            "images": m.images,
         });
         row(format!("models.{id}"), value, Value::Null);
     }
@@ -895,6 +932,7 @@ fn settings(loaded: &LoadedConfig) -> Vec<Value> {
             "prompt": a.prompt.is_some(), "temperature": a.temperature, "top_p": a.top_p,
             "steps": a.steps, "enable_thinking": a.enable_thinking,
             "parallel_tool_calls": a.parallel_tool_calls, "hidden": a.hidden, "disable": a.disable,
+            "instructions": a.instructions,
         });
         row(format!("agent.{name}"), value, Value::Null);
     }
@@ -936,7 +974,7 @@ fn mcp_value(server: &McpServerConfig) -> Value {
         "enabled": server.enabled(), "timeout_ms": server.timeout_ms(),
         "startup_timeout_ms": o.startup_timeout_ms, "tool_timeout_ms": o.tool_timeout_ms,
         "max_output_chars": o.max_output_chars, "required": o.required,
-        "include": o.include, "exclude": o.exclude,
+        "include": o.include, "exclude": o.exclude, "prompts": o.prompts, "resources": o.resources,
         "oauth": {
             "client_id": o.oauth.client_id.is_some(),
             "client_metadata_url": o.oauth.client_metadata_url.is_some(),
@@ -951,7 +989,7 @@ fn mcp_value(server: &McpServerConfig) -> Value {
             ..
         } => {
             value["type"] = json!("local");
-            value["command"] = json!(command.first().map(|p| hide_credentials(p)));
+            value["command"] = json!(command.first().map(|p| hide_program(p)));
             value["cwd"] = json!(cwd);
             value["environment"] = json!(environment.keys().collect::<Vec<_>>());
         }
@@ -1399,6 +1437,10 @@ mod tests {
                 "knowledge" => fields_of::<KnowledgeConfig>(),
                 "knowledge.model" => fields_of::<KnowledgeModelConfig>(),
                 "knowledge.chats" => fields_of::<ChatsConfig>(),
+                "subagents" => fields_of::<SubagentsConfig>(),
+                "terminal" => fields_of::<TerminalConfig>(),
+                "folders" => fields_of::<hae_config::FoldersConfig>(),
+                "update" => fields_of::<UpdateConfig>(),
                 "providers.*" => fields_of::<ProviderEntry>(),
                 "models.*" => fields_of::<ModelOverride>(),
                 "agent.*" => fields_of::<AgentConfig>(),
@@ -1701,10 +1743,15 @@ mod tests {
                 "takes true or false",
             ),
             ("/config set knowledge.model.mode \"always\"", "takes"),
-            ("/config set model \"nvidia/no-such-model\"", "no model"),
-            ("/config set model \"evil/x\"", "no model"),
+            // ST-A: any well-formed id of a provider is taken (`config_set_takes_a_model_…`).
+            ("/config set model \"a b\"", "not a model id"),
+            ("/config set model \"\"", "not a model id"),
             ("/config set model 5", "takes"),
-            ("/config set fallback_models [\"nvidia/nope\"]", "no model"),
+            ("/config set fallback_models [\"a b\"]", "not a model id"),
+            (
+                "/config set knowledge.model.model \"a\\tb\"",
+                "not a model id",
+            ),
             ("/config set ui.favorite_models [\"a b\"]", "not a model id"),
             ("/config set ui.favorite_models [5]", "takes"),
             ("/config set ui.favorite_models \"nvidia/x\"", "takes"),
@@ -1729,6 +1776,53 @@ mod tests {
         let (text, error) = reply(&ctx, "/config set compaction.auto false");
         assert!(error && text.contains("only a person can use it"), "{text}");
         assert_eq!(snapshot(tmp.path()), before);
+    }
+
+    /// ST-A (SETTINGS-UI-AUDIT.md §4.0): a model the built-in table does not know and the config
+    /// does not name is saved, for each key that takes a model, on the provider it names; the
+    /// file keeps its comments.
+    #[test]
+    fn config_set_takes_a_model_the_table_does_not_know() {
+        let (tmp, ctx) = person(USER);
+        let user = tmp.path().join("user/hae.jsonc");
+        for (key, json) in [
+            ("model", "\"nvidia/no-such-model\""),
+            // An NVIDIA catalog id has its publisher in front.
+            ("model", "\"someone/new-model-9b\""),
+            ("model", "\"openrouter/vendor/new-model\""),
+            ("fallback_models", "[\"nvidia/nope\", \"openai/gpt-next\"]"),
+            ("knowledge.model.model", "\"anthropic/claude-new\""),
+        ] {
+            let (text, data) = answer(&ctx, "config", &format!("set {key} {json}"));
+            assert_eq!(data["key"], key, "{text}");
+            assert_eq!(data["new"], serde_json::from_str::<Value>(json).unwrap());
+            assert!(!text.contains("models in your config"), "{text}");
+        }
+        let written = std::fs::read_to_string(&user).unwrap();
+        assert!(written.contains("// mine"), "{written}");
+        let parsed = hae_config::parse_jsonc(&written, &user).unwrap();
+        assert_eq!(parsed["model"], "openrouter/vendor/new-model");
+        assert_eq!(
+            parsed["fallback_models"],
+            json!(["nvidia/nope", "openai/gpt-next"])
+        );
+        assert_eq!(
+            parsed["knowledge"]["model"]["model"],
+            "anthropic/claude-new"
+        );
+        // A new chat loads it.
+        let loaded = hae_config::load(&hae_config::LoadOptions {
+            cwd: tmp.path().join("repo"),
+            global_dir: Some(tmp.path().join("user")),
+            ..Default::default()
+        })
+        .unwrap();
+        assert_eq!(
+            loaded
+                .config
+                .parse_model_ref(loaded.config.model.as_deref().unwrap()),
+            ("openrouter".to_owned(), "vendor/new-model".to_owned())
+        );
     }
 
     /// T67-001 (SETTINGS-UI.md `[A2]`): a value `/config set` writes is literal. One that holds

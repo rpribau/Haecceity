@@ -4,28 +4,47 @@
 // cancels. Each act is the engine's gated command (`/note`, `/card new`, `/team share`, `/knowledge forget`): the view
 // first, then the confirm with the hash of what was shown where the engine asks for one. Nothing here decides what
 // may leave: the engine refuses, and its refusal is shown as it said it.
-import "../pages/chats.css";
-import { useEffect, useRef, useState, type ReactNode } from "react";
-import { refusalText } from "../state/dialogs";
+import { useEffect, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
+import { openPage, refusalText } from "../state/dialogs";
 import { createStore, useStore } from "../state/store";
 import { toast, type CommandReplyEvent } from "../state/app";
 import { visible, visibleLines } from "../text/visible";
-import { CARD_TITLE_MAX, chatCommand, NOTE_MAX, parseFileView, parseForgetAsk, parseKeep, shareArgs, W, type FileView, type ForgetAsk, type KeepView } from "../pages/knowledge/chats";
+import { ClosedError } from "../wire/client";
+import { CARD_TITLE_MAX, chatCommand, issueUrl, NOTE_MAX, parseFileView, parseForgetAsk, parseIssue, parseKeep, shareArgs, W, type FileView, type ForgetAsk, type IssueView, type KeepView } from "../pages/knowledge/chats";
+import { SnippetList, SnippetSheet } from "../views/Snippets";
+import { UpdateSheet } from "../views/Update";
 import { trustedOk } from "./gesture";
+import { AgainSheet, RewindListSheet, RewindSheet } from "./RewindSheet";
+import type { RewindPlan, RewindTurn } from "../gen";
 
 export type Sheet =
   | { kind: "note"; turn: number; chat?: string; prefill: string; done?: () => void }
   | { kind: "keep"; key: string; done?: () => void }
   | { kind: "card"; note: string | null; done?: () => void }
+  // FI2: a note as an issue on the forge; `end`: what the engine said of the one attempt.
+  | { kind: "issue"; note: string; done?: () => void; end?: { said: string; failed?: boolean; url?: URL | null } }
   | { kind: "share"; what: { note: string } | { turn: number }; prefill?: string }
-  | { kind: "forget"; session: string; run: (args: string) => Promise<CommandReplyEvent>; done: (said: string) => void };
+  // AT7w: the person's prompt snippets, and one of them (`name`) or a new one.
+  | { kind: "snippets" }
+  | { kind: "snippet"; name?: string; text?: string; list?: boolean }
+  // RW6: what going back will change (`list`: chosen from the list; `edit`: from Edit, whose Send it is, when there is
+  // something to send), the list of messages, and Try again's question.
+  | { kind: "rewind"; plan: RewindPlan; first: boolean; list?: boolean; edit?: { send?: (seen: { plan: RewindPlan; force: boolean }) => Promise<void> } }
+  | { kind: "rewind-list"; turns: RewindTurn[]; first: boolean }
+  | { kind: "again"; plan: RewindPlan; first: boolean }
+  // UP2: the question before an update.
+  | { kind: "update"; version: string }
+  // `title`, `back`: from the menu of a chat (SIDEBAR.md §8.3), until the engine says it; it closed and nothing went.
+  | { kind: "forget"; session: string; title?: string; back?: () => void; run: (args: string) => Promise<CommandReplyEvent>; done: (said: string) => void };
 
 export const chatSheet = createStore<{ sheet: Sheet | null }>({ sheet: null });
 export const openSheet = (sheet: Sheet) => chatSheet.setState({ sheet });
 /** Closes the sheet; what the engine said it did is a toast (the shell's one status region). */
-const closeSheet = (said = "") => {
+export const closeSheet = (said = "") => {
+  const { sheet } = chatSheet.getState();
   chatSheet.setState({ sheet: null });
   if (said) toast(said);
+  else if (sheet?.kind === "forget") sheet.back?.();
 };
 
 /** Mounted once by the App: the open sheet. */
@@ -36,21 +55,42 @@ export function ChatSheetHost() {
       {sheet?.kind === "note" && <NoteSheet s={sheet} />}
       {sheet?.kind === "keep" && <KeepSheet s={sheet} />}
       {sheet?.kind === "card" && <CardSheet s={sheet} />}
+      {sheet?.kind === "issue" && <IssueSheet s={sheet} />}
       {sheet?.kind === "share" && <ShareSheet s={sheet} />}
+      {sheet?.kind === "snippets" && <SnippetList />}
+      {sheet?.kind === "snippet" && <SnippetSheet s={sheet} />}
+      {sheet?.kind === "rewind" && <RewindSheet key={sheet.plan.turn.is} s={sheet} />}
+      {sheet?.kind === "rewind-list" && <RewindListSheet s={sheet} />}
+      {sheet?.kind === "again" && <AgainSheet s={sheet} />}
+      {sheet?.kind === "update" && <UpdateSheet version={sheet.version} />}
       {sheet?.kind === "forget" && <ForgetSheet s={sheet} />}
     </>
   );
 }
 
-function Frame({ title, danger, children, actions }: { title: ReactNode; danger?: boolean; children: ReactNode; actions: ReactNode }) {
+/** `close`: of a sheet that is not one of `chatSheet`'s. */
+export function Frame({ title, danger, className, close = closeSheet, children, actions }: { title: ReactNode; danger?: boolean; className?: string; close?: () => void; children: ReactNode; actions: ReactNode }) {
   const panel = useRef<HTMLDivElement>(null);
   useEffect(() => {
     const el = panel.current;
     (el?.querySelector<HTMLElement>("textarea, input:not([type=checkbox])") ?? el?.querySelector<HTMLElement>("h2"))?.focus();
   }, []);
+  const onKey = (e: KeyboardEvent) => {
+    if (e.key === "Escape") {
+      e.stopPropagation();
+      close();
+    } else if (e.key === "Tab" && !e.defaultPrevented) {
+      // The focus stays in the sheet: from its last stop to its first, and back.
+      const stops = [...panel.current!.querySelectorAll<HTMLElement>("a[href], button:not(:disabled), input:not(:disabled), textarea:not(:disabled), select:not(:disabled), summary, [tabindex='0']")];
+      const at = stops.indexOf(document.activeElement as HTMLElement);
+      if (!stops.length || (e.shiftKey ? at > 0 : at < stops.length - 1)) return;
+      e.preventDefault();
+      stops.at(e.shiftKey ? -1 : 0)!.focus();
+    }
+  };
   return (
-    <div className="ch-sheet" onMouseDown={(e) => e.target === e.currentTarget && closeSheet()} onKeyDown={(e) => e.key === "Escape" && (e.stopPropagation(), closeSheet())}>
-      <div ref={panel} className={`ch-dlg${danger ? " ch-dlg-danger" : ""}`} role="dialog" aria-modal="true" aria-labelledby="ch-dlg-h">
+    <div className="ch-sheet" onMouseDown={(e) => e.target === e.currentTarget && close()} onKeyDown={onKey}>
+      <div ref={panel} className={`ch-dlg${danger ? " ch-dlg-danger" : ""}${className ? ` ${className}` : ""}`} role="dialog" aria-modal="true" aria-labelledby="ch-dlg-h">
         <h2 id="ch-dlg-h" className="ch-dlg-h" tabIndex={-1}>
           {title}
         </h2>
@@ -67,7 +107,7 @@ const Cancel = ({ label = W.cancel }: { label?: string }) => (
   </button>
 );
 
-function Refusal({ text }: { text: string | null }) {
+export function Refusal({ text }: { text: string | null }) {
   return text ? (
     <p className="page-error ch-refuse" role="alert">
       {visible(text)}
@@ -276,6 +316,84 @@ function CardSheet({ s }: { s: Extract<Sheet, { kind: "card" }> }) {
   );
 }
 
+/** Open an issue (V0.3.2-PART-B.md §1.2): `/card new --forge --from <note>`, the engine's view drawn whole, one confirm
+ * with its hash. The same confirm sent twice opens two issues: the button is off while it waits, and the answer comes
+ * back to a sheet that was closed meanwhile, because it may say that the issue is there. */
+function IssueSheet({ s }: { s: Extract<Sheet, { kind: "issue" }> }) {
+  const [view, setView] = useState<IssueView | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+  const opened = !!s.end && !s.end.failed;
+  const args = `new --forge --from ${s.note}`;
+  useEffect(() => {
+    if (opened) return;
+    chatCommand("card", args).then(
+      (r) => (parseIssue(r.text, r.data) ? setView(parseIssue(r.text, r.data)) : setError(r.text)),
+      (x) => setError(refusalText(x)),
+    );
+  }, [args]); // eslint-disable-line react-hooks/exhaustive-deps
+  const end = (end: NonNullable<typeof s.end>) => {
+    setBusy(false);
+    const now = chatSheet.getState().sheet;
+    if (!now || now.kind === "issue") openSheet({ ...s, end });
+    else toast(end.said, end.failed ? "error" : "info");
+  };
+  const ok = (e: Event) => {
+    if (!trustedOk(e) || !view || busy) return;
+    setBusy(true);
+    chatCommand("card", `${args} --yes ${view.hash}`).then(
+      (r) => (end({ said: r.text, url: issueUrl(r.data) }), s.done?.()),
+      (x) => end({ said: x instanceof ClosedError ? W.issueLost : refusalText(x), failed: true }),
+    );
+  };
+  if (s.end && opened)
+    return (
+      <Frame key="opened" title={W.issueTitle} actions={<Cancel label={W.close} />}>
+        <p role="status">{visible(s.end.said)}</p>
+        {s.end.url && (
+          <p>
+            <a href={s.end.url.href} target="_blank" rel="noopener noreferrer">
+              {visible(W.issueOn(s.end.url.host))}
+            </a>
+          </p>
+        )}
+      </Frame>
+    );
+  const refused = busy ? null : (s.end?.said ?? error);
+  return (
+    <Frame
+      title={W.issueTitle}
+      actions={
+        <>
+          <Cancel label={view || !error ? W.cancel : W.close} />
+          <span className="grow" />
+          {!view && error?.includes("needs sign-in") ? (
+            <button type="button" className="btn btn-primary" onClick={() => (closeSheet(), openPage("settings", "team"))}>
+              {W.signIn}
+            </button>
+          ) : (
+            <button type="button" className="btn btn-primary" disabled={!view || busy} aria-busy={busy} onClick={(e) => ok(e.nativeEvent)}>
+              {busy ? W.issueGoing : W.issueGo}
+            </button>
+          )}
+        </>
+      }
+    >
+      {view && (
+        <pre className="ch-json" aria-label={W.issueText} tabIndex={0}>
+          {visibleLines(view.text)}
+        </pre>
+      )}
+      {!view && !error && (
+        <p className="fine" role="status">
+          {W.issueReading}
+        </p>
+      )}
+      <Refusal text={refused} />
+    </Frame>
+  );
+}
+
 /** Share with the team (§8.2): the piece exactly as it would leave, the editable box, the hash its confirm names. */
 function ShareSheet({ s }: { s: Extract<Sheet, { kind: "share" }> }) {
   const [text, setText] = useState<string | null>(s.prefill ? s.prefill : null);
@@ -379,7 +497,7 @@ function ForgetSheet({ s }: { s: Extract<Sheet, { kind: "forget" }> }) {
   const goes = ask?.lines.filter((l) => l !== reach) ?? [];
   return (
     <Frame
-      title={ask ? `${W.forgetTitle} “${visible(ask.data.title)}”` : W.forgetTitle}
+      title={ask || s.title ? `${W.forgetTitle} “${visible(ask?.data.title || s.title || "")}”` : W.forgetTitle}
       danger
       actions={
         <>

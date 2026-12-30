@@ -5,7 +5,7 @@ import { createRoot } from "react-dom/client";
 import { describe, expect, it, vi } from "vitest";
 import type { AgentEvent, PermissionRequest, Verdict } from "../src/gen";
 import { Outcome } from "../src/render/Outcome";
-import { foldable, groupWords, stepsWords, turns } from "../src/render/turns";
+import { foldable, groupWords, stepsWords, turns, isTask } from "../src/render/turns";
 import { pages } from "../src/state/dialogs";
 import type { ToolBlock } from "../src/state/slot";
 import type { AskSlotProps } from "../src/views/places";
@@ -79,7 +79,7 @@ describe("grouping read-only calls", () => {
     expect(foldable({ ...done, status: "running" })).toBe(false);
     expect(foldable({ ...done, decision: "allowed once" })).toBe(false);
     expect(foldable({ ...done, isError: true })).toBe(false);
-    expect(foldable({ ...done, subagent: { agent: "a", sessionId: "s", blocks: [], running: false } })).toBe(false);
+    expect(foldable({ ...done, subagents: [{ agent: "a", sessionId: "s", blocks: [], running: false, step: 0, tokens: 0 }] })).toBe(false);
     expect(foldable({ ...done, name: "bash" })).toBe(false);
     expect(foldable({ ...done, name: "edit" })).toBe(false);
   });
@@ -179,4 +179,9 @@ describe("Steps and the outcome", () => {
     expect(pages.getState()).toMatchObject({ page: "knowledge", node: "file:src/lib.rs" });
     expect(root.textContent).not.toContain("Learned");
   });
+});
+
+it("isTask matches the engine's `is_task`: ASCII case only", () => {
+  for (const name of ["task", "Task", "TASK"]) expect(isTask(name)).toBe(true);
+  for (const name of ["tasks", " task", "tas\u212a"]) expect(isTask(name)).toBe(false);
 });

@@ -574,21 +574,6 @@
   grid-column: 1 / -1;
 }
 
-.how-text {
-  padding: 6px 10px;
-  border-radius: var(--r-m);
-  background: var(--sunk);
-  color: var(--ink);
-  font-family: var(--font-mono);
-  font-size: 12px;
-  overflow-wrap: anywhere;
-  white-space: pre-wrap;
-}
-
-.how-file {
-  grid-column: 1 / -1;
-}
-
 .switch {
   position: relative;
   flex: none;
@@ -741,6 +726,12 @@ table.prov-t {
   gap: var(--space-4);
   padding: 14px 0;
   border-bottom: 1px solid var(--line);
+}
+
+/* SK5: "Reload skills" and its reply, under the skill list, across the row. */
+.ext-reload {
+  grid-column: 1 / -1;
+  padding-top: var(--space-3);
 }
 
 .server2 b,

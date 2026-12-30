@@ -306,10 +306,7 @@ async fn the_tool_runs_in_plan_mode_without_a_dialog_and_answers_framed() {
 /// the end and named (`… N groups omitted: …`); a head still over the cap is cut (`… (cut)`).
 #[tokio::test]
 async fn a_tool_answer_is_cut_at_tool_max_chars() {
-    for (max, marker) in [
-        (400, "… 1 groups omitted: contains (1)\n"),
-        (200, "… (cut)"),
-    ] {
+    for (max, marker) in [(400, "… 1 group omitted: contains (1)\n"), (200, "… (cut)")] {
         let dir = tempfile::tempdir().unwrap();
         let mut h = engine(
             dir,
@@ -923,23 +920,20 @@ fn a_saved_session_and_its_trace_become_observations() {
     let mut s = session("ses_9", &root);
     s.title = Some("fix the build".into());
     s.messages = vec![
-        Message::User {
-            content: "fix @a.rs\n\n<file path=\"a.rs\">\nAPI_KEY=sekrit\n</file>".into(),
-        },
+        Message::user("fix @a.rs\n\n<file path=\"a.rs\">\nAPI_KEY=sekrit\n</file>"),
         Message::Assistant {
             content: Some("fixed".into()),
             reasoning: None,
             tool_calls: Vec::new(),
         },
-        Message::User {
-            content: "and test".into(),
-        },
+        Message::user("and test"),
     ];
     let records = vec![
         TraceRecord::Turn {
             turn: 1,
             ts: 500,
             child: None,
+            message: None,
         },
         record(1, "edit", CallClass::Change, &["a.rs"], &[]),
     ];
@@ -990,6 +984,7 @@ fn the_trace_reader_skips_the_header_and_bad_lines() {
         turn: 1,
         ts: 2,
         child: None,
+        message: None,
     })
     .unwrap();
     std::fs::write(
@@ -1013,15 +1008,11 @@ async fn the_backfill_pages_this_projects_sessions() {
     };
     for i in 0..120 {
         let mut s = session(&format!("ses_{i:03}"), &project);
-        s.messages = vec![Message::User {
-            content: "hi".into(),
-        }];
+        s.messages = vec![Message::user("hi")];
         sessions.save(&s).unwrap();
     }
     let mut other = session("ses_other", &tmp.path().join("elsewhere"));
-    other.messages = vec![Message::User {
-        content: "hi".into(),
-    }];
+    other.messages = vec![Message::user("hi")];
     sessions.save(&other).unwrap();
     let store = Arc::new(SlowStore {
         inner: MemStore::new(),
@@ -1061,9 +1052,7 @@ async fn the_backfill_reads_at_most_500_sessions() {
     for i in 0..(knowledge::BACKFILL_SESSIONS + 3) {
         let mut s = session(&format!("ses_{i:04}"), &project);
         s.updated_at = i as u64;
-        s.messages = vec![Message::User {
-            content: "hi".into(),
-        }];
+        s.messages = vec![Message::user("hi")];
         sessions.save(&s).unwrap();
     }
     let store = Arc::new(MemStore::new());
@@ -1269,7 +1258,7 @@ fn tier_requests(h: &Harness) -> usize {
 #[tokio::test]
 async fn the_tier_makes_one_extra_request_only_with_a_person_present() {
     let agents = json!({"agent": {"review": {"mode": "subagent", "description": "Reviews."}}});
-    let task = json!({"subagent_type": "review", "prompt": "look"}).to_string();
+    let task = json!({"subagent_type": "review", "prompt": "look in this project."}).to_string();
     let echo = r#"{"text": "looked"}"#;
     // (mode, questions, script, extra tier requests expected)
     let cases = [
@@ -2398,13 +2387,19 @@ fn the_section_has_a_part_only_for_what_the_session_offers() {
     })
     .unwrap();
     assert!(only.starts_with(KNOWLEDGE_PART), "{only}");
-    for absent in ["## session_search", "## web", "## team"] {
+    for absent in [
+        "## session_search",
+        "## web",
+        "## team",
+        "## snippet",
+        "<mcp_prompt>",
+    ] {
         assert!(!only.contains(absent), "{only}");
     }
     // The languages are `knowledge.languages`' code languages, as the extractors have them now.
     assert!(
         only.contains(
-            "(it reads symbols in Rust, TypeScript, JavaScript, Python, Go, Bash, Swift, C, C++ and C#)"
+            "(it reads symbols in Rust, TypeScript, JavaScript, Python, Go, Bash, Swift, C, C++, C#, Java, Kotlin, Ruby and PHP)"
         ),
         "{only}"
     );
@@ -2413,6 +2408,8 @@ fn the_section_has_a_part_only_for_what_the_session_offers() {
         session_search: true,
         web: true,
         team: true,
+        snippet: true,
+        server_prompts: true,
     })
     .unwrap();
     let at = |part: &str| all.find(part).unwrap_or_else(|| panic!("{part}: {all}"));
@@ -2420,6 +2417,7 @@ fn the_section_has_a_part_only_for_what_the_session_offers() {
         at("## knowledge\n") < at("## session_search\n")
             && at("## session_search\n") < at("## web\n")
             && at("## web\n") < at("## team\n")
+            && at("## team\n") < at("## snippet\n")
     );
     assert!(
         all.contains("`knowledge` with `recent` is shorter"),
@@ -2592,7 +2590,8 @@ async fn the_note_stays_silent_where_it_cannot_help() {
                 calls(&[(
                     "t",
                     "task",
-                    &json!({"subagent_type": "review", "prompt": "look"}).to_string(),
+                    &json!({"subagent_type": "review", "prompt": "look in this project."})
+                        .to_string(),
                 )]),
                 calls(&[("g", "grep", grep)]),
                 text("child done"),
@@ -2697,9 +2696,7 @@ async fn the_build_reports_its_phases_in_order() {
     };
     for i in 0..3 {
         let mut s = session(&format!("ses_{i}"), &project);
-        s.messages = vec![Message::User {
-            content: "hi".into(),
-        }];
+        s.messages = vec![Message::user("hi")];
         sessions.save(&s).unwrap();
     }
     let progress = knowledge::progress_for(&project);

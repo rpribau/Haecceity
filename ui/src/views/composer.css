@@ -29,6 +29,72 @@
   white-space: nowrap;
 }
 
+/* A waiting message's two acts, and the field in its place (PG1). */
+.next li:has(.next-acts) {
+  align-items: center;
+  min-height: 28px;
+  padding: 0;
+}
+
+.next-with {
+  flex: none;
+  margin-left: calc(-1 * var(--space-1));
+  white-space: pre;
+}
+
+.next-acts {
+  display: flex;
+  flex: none;
+  gap: 2px;
+  margin-left: auto;
+}
+
+.next-editing .next-word {
+  padding-top: 7px;
+}
+
+.next-edit {
+  flex: 1;
+  min-width: 0;
+}
+
+.next-edit .field {
+  display: block;
+  width: 100%;
+  height: auto;
+  min-height: 32px;
+  max-height: 160px;
+  padding: 5px 10px;
+  color: var(--ink);
+  font: inherit;
+  line-height: var(--lh-ui);
+  resize: none;
+  field-sizing: content;
+}
+
+.next-edit p {
+  margin: var(--space-1) 0 0;
+  overflow-wrap: anywhere;
+  font-size: var(--t-meta);
+}
+
+.next-edit .next-bad {
+  color: var(--fail);
+}
+
+.next-two {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-1-5);
+  margin-top: var(--space-1-5);
+}
+
+.next-keys {
+  margin-left: var(--space-1);
+  font-size: var(--t-meta);
+}
+
 .composer-wrap {
   position: relative;
 }
@@ -266,9 +332,24 @@
   white-space: nowrap;
 }
 
+.slash-popup .sa-note {
+  font-weight: var(--weight-regular);
+  white-space: normal;
+}
+
 .slash-project {
   color: var(--attn);
   font-size: var(--t-meta);
+}
+
+.slash-server {
+  display: block;
+  max-width: 16ch;
+  overflow: hidden;
+  font-size: var(--t-meta);
+  line-height: 22px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .picker,
@@ -524,5 +605,540 @@
   .slash-summary {
     grid-column: 1;
     grid-row: 2;
+  }
+}
+
+/* ══ Attach and Steer (0.3.2, from docs/design/ui-mock-3/attach.css); `.att-name` and `.att-2nd` are in render.css ══ */
+/* ── The composer: + first in the row; what is attached above the text, as words with a size ── */
+.att-plus {
+  flex: none;
+}
+
+.att-plus[aria-expanded="true"] {
+  background: var(--press);
+  color: var(--ink);
+}
+
+.att-plus .icon {
+  transition: transform var(--fast) var(--ease);
+}
+
+.att-plus[aria-expanded="true"] .icon {
+  transform: rotate(45deg);
+}
+
+.att-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-1-5);
+  max-height: 198px; /* four rows and a half: the half says there is more */
+  margin: 0;
+  padding: var(--space-3) var(--space-3) 0;
+  overflow-y: auto;
+  list-style: none;
+}
+
+.att-chip {
+  display: flex;
+  align-items: stretch;
+  min-width: 0;
+  max-width: 100%;
+  height: 36px;
+  border-radius: var(--r-s);
+  background: var(--sunk);
+  box-shadow: inset 0 0 0 1px var(--line);
+  font-size: var(--t-ui);
+}
+
+.att-open {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  min-width: 0;
+  padding: 0 var(--space-1-5) 0 10px;
+  border-radius: var(--r-s);
+  color: var(--ink);
+}
+
+.att-open > .icon {
+  width: 14px;
+  height: 14px;
+  color: var(--ink-3);
+}
+
+/* A picture shows itself: its own thumbnail is the chip's left edge */
+.att-thumb {
+  flex: none;
+  width: 40px;
+  height: 36px;
+  margin-left: -10px;
+  border-radius: var(--r-s) 0 0 var(--r-s);
+  object-fit: cover;
+  object-position: top;
+}
+
+.att-thumb.att-coming {
+  background: var(--press);
+  animation: pulse 1.4s var(--ease-standard) infinite;
+}
+
+.att-x {
+  display: grid;
+  flex: none;
+  place-items: center;
+  width: 26px;
+  border-radius: var(--r-s);
+  color: var(--ink-3);
+}
+
+.att-x .icon {
+  width: 13px;
+  height: 13px;
+}
+
+.att-x:hover {
+  color: var(--ink);
+}
+
+.att-open:focus-visible,
+.att-x:focus-visible {
+  outline-offset: -2px;
+}
+
+/* Needs the person: a picture for a model that cannot see it, one to attach again */
+.att-chip.att-attn {
+  background: var(--attn-bg);
+  box-shadow: inset 0 0 0 1px var(--attn-line);
+}
+
+.att-chip.att-attn .att-2nd {
+  color: var(--attn);
+}
+
+.att-soft {
+  animation: pulse 1.6s var(--ease-standard) infinite;
+}
+
+/* One line each: what was not attached, what the model will not see */
+.att-notes {
+  display: grid;
+  gap: var(--space-1);
+  padding: var(--space-3) var(--space-3) 0 var(--space-4);
+}
+
+.att-note {
+  display: flex;
+  align-items: baseline;
+  gap: var(--space-2);
+  margin: 0;
+  color: var(--ink-2);
+  font-size: var(--t-ui);
+  line-height: var(--lh-ui);
+}
+
+.att-note > span {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.att-note.att-attn {
+  color: var(--attn);
+}
+
+.att-note .link {
+  flex: none;
+  padding: 0;
+  color: var(--ink);
+}
+
+.att-note .att-x {
+  align-self: start;
+  width: 24px;
+  height: 20px;
+  margin-left: auto;
+}
+
+.att-offer {
+  display: flex;
+  align-items: baseline;
+  gap: var(--space-2);
+  margin: 0;
+  padding: 0 var(--space-4) var(--space-1);
+  color: var(--ink-3);
+  font-size: var(--t-ui);
+}
+
+.att-offer .link {
+  color: var(--ink);
+}
+
+/* ── Three acts while a turn runs, weakest to strongest: after it, now, end it. The filled one is what Enter does ── */
+.att-do {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  gap: var(--space-1-5);
+  height: 32px;
+  padding: 0 var(--space-3);
+  border-radius: var(--r-m);
+  box-shadow: inset 0 0 0 1px var(--line-2);
+  color: var(--ink);
+  font-size: var(--t-ui);
+  font-weight: var(--weight-medium);
+}
+
+.att-do kbd {
+  color: inherit;
+  font-family: var(--font-sans);
+  font-size: var(--t-meta);
+  opacity: 0.6;
+}
+
+.att-do:hover {
+  background: var(--hover);
+}
+
+.att-do.att-enter {
+  background: var(--primary);
+  box-shadow: none;
+  color: var(--on-primary);
+}
+
+.att-do.att-enter:hover {
+  opacity: 0.88;
+}
+
+.att-do + .att-do {
+  margin-left: var(--space-0-5);
+}
+
+.att-do + .send {
+  margin-left: var(--space-1);
+}
+
+.send.att-quiet {
+  background: transparent;
+  box-shadow: inset 0 0 0 1px var(--line-2);
+  color: var(--ink);
+}
+
+.send.att-quiet:hover {
+  background: var(--hover);
+  opacity: 1;
+}
+
+/* ── The + menu, the finder, the address, what the agent gets: one popover, over the + ── */
+.att-pop {
+  bottom: calc(100% + var(--space-2));
+  left: 0;
+  display: flex;
+  flex-direction: column;
+  width: 480px;
+  max-width: 100%;
+  max-height: min(60vh, 460px, var(--room, 100vh)); /* --room: as Pickers.tsx fitAbove */
+}
+
+.att-item,
+.att-hit {
+  display: grid;
+  grid-template-columns: 132px minmax(0, 1fr);
+  align-items: baseline;
+  gap: var(--space-3);
+  width: 100%;
+  min-height: 32px;
+  padding: 6px 10px;
+  border-radius: var(--r-s);
+  color: var(--ink);
+  font-size: var(--t-ui);
+  line-height: var(--lh-ui);
+  text-align: left;
+}
+
+.att-item:hover:not(:disabled),
+.att-hit:hover {
+  background: var(--hover);
+}
+
+.att-item:focus-visible {
+  outline: none;
+  background: var(--press);
+}
+
+.att-item > b {
+  padding: 0;
+  background: none;
+  font-size: var(--t-mono);
+}
+
+.att-item > span {
+  overflow: hidden;
+  color: var(--ink-2);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.att-pop .att-item + .menu-label {
+  margin-top: var(--space-1);
+  border-top: 1px solid var(--line);
+}
+
+.att-why {
+  margin: 0;
+  padding: var(--space-1) 10px var(--space-2);
+  color: var(--ink-2);
+  font-size: var(--t-ui);
+}
+
+.att-find .icon {
+  width: 14px;
+  height: 14px;
+}
+
+.att-back {
+  display: grid;
+  flex: none;
+  place-items: center;
+  width: 28px;
+  height: 28px;
+  margin-left: calc(-1 * var(--space-1-5));
+  border-radius: var(--r-s);
+}
+
+.att-back:hover {
+  background: var(--hover);
+  color: var(--ink);
+}
+
+.picker-search.att-find {
+  gap: var(--space-1-5);
+  color: var(--ink-3);
+}
+
+.picker-search.att-find input {
+  min-width: 0;
+  color: var(--ink);
+}
+
+.att-hits {
+  min-height: 0;
+  margin: 0;
+  padding: var(--space-1-5);
+  overflow-y: auto;
+  list-style: none;
+}
+
+.att-hit {
+  grid-template-columns: minmax(0, 1fr) auto;
+  cursor: pointer;
+}
+
+.att-hit[aria-selected="true"] {
+  background: var(--press);
+}
+
+.att-hit .att-path {
+  overflow: hidden;
+  color: var(--ink-2);
+  font-family: var(--font-mono);
+  font-size: var(--t-mono);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  direction: rtl; /* a long path loses its start, never its name */
+  text-align: left;
+}
+
+.att-hit .att-path > bdi {
+  direction: ltr;
+  unicode-bidi: isolate;
+}
+
+.att-hit .att-path b {
+  color: var(--ink);
+  font-weight: var(--weight-medium);
+}
+
+.att-hit .att-path u {
+  text-decoration-color: var(--ink-3);
+  text-underline-offset: 3px;
+}
+
+/* A server's resource: its name in ink, then its address, which loses its end (MP2) */
+.att-hit .att-res {
+  overflow: hidden;
+  color: var(--ink-2);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.att-hit .att-res b {
+  color: var(--ink);
+  font-weight: var(--weight-medium);
+}
+
+.att-hit.att-in .att-path,
+.att-hit.att-in .att-path b {
+  color: var(--ink-3);
+}
+
+.att-foot {
+  justify-content: space-between;
+}
+
+.att-foot .link {
+  color: var(--ink);
+  font-size: var(--t-ui);
+}
+
+.att-url {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  padding: var(--space-2) var(--space-3) var(--space-3);
+}
+
+.att-url .field {
+  flex: 1;
+  min-width: 0;
+}
+
+.att-url .btn {
+  height: var(--control-md);
+}
+
+.att-card {
+  width: 440px;
+  padding: var(--space-3) var(--space-4) var(--space-3-5);
+}
+
+.att-card h2 {
+  margin: 0;
+  font: var(--weight-medium) var(--t-mono) / 1.5 var(--font-mono);
+  overflow-wrap: anywhere;
+}
+
+.att-card .outcome-facts {
+  grid-template-columns: 104px minmax(0, 1fr);
+  margin: var(--space-3) 0 0;
+}
+
+.att-card .outcome-facts dd {
+  min-height: calc(var(--t-ui) * var(--lh-ui));
+}
+
+.att-card .fine {
+  margin: var(--space-3) 0 0;
+}
+
+.att-bar {
+  display: block;
+  width: 70%;
+  height: 9px;
+  margin-top: 5px;
+  border-radius: var(--radius-xs);
+  background: var(--press);
+  animation: pulse 1.4s var(--ease-standard) infinite;
+}
+
+.att-bar.short {
+  width: 44%;
+}
+
+.fine {
+  color: var(--ink-3);
+  font-size: var(--t-meta);
+  line-height: var(--lh-meta);
+}
+
+/* ── Dropping: the composer says it, its edge in the focus colour; nothing covers the chat ── */
+.composer.att-dropping {
+  box-shadow:
+    inset 0 0 0 2px var(--focus),
+    var(--shadow);
+}
+.att-drop {
+  position: absolute;
+  inset: 2px;
+  z-index: 1;
+  display: grid;
+  place-items: center;
+  border-radius: calc(var(--r-l) - 2px);
+  background: var(--raised);
+  color: var(--ink);
+  font-size: var(--t-body);
+  font-weight: var(--weight-medium);
+}
+
+.att-again {
+  flex: none;
+  padding: 0 var(--space-1) 0 var(--space-2);
+}
+
+/* With three acts in the row, the mode's explanation gives way before the model's name does. */
+@media (min-width: 861px) {
+  .composer-row:has(.att-do) .model-pick {
+    flex-shrink: 0;
+  }
+}
+
+@media (max-width: 860px) {
+  .att-pop,
+  .att-card {
+    right: 0;
+    width: auto;
+  }
+
+  .att-item {
+    grid-template-columns: 112px minmax(0, 1fr);
+  }
+
+  .att-do kbd {
+    display: none;
+  }
+
+  /* The three acts need the room: the model comes back when the message is sent. */
+  .composer-row:has(.att-do) .model-pick {
+    display: none;
+  }
+}
+
+/* ── Editing: a line on top of the composer ── */
+.rw-band {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: var(--space-1) var(--space-4);
+  padding: var(--space-3) var(--space-3) var(--space-2) var(--space-4);
+  border-bottom: 1px solid var(--line);
+  color: var(--ink-2);
+  font-size: var(--t-ui);
+  line-height: var(--lh-ui);
+}
+
+.rw-band p {
+  margin: 0;
+}
+
+.rw-band b {
+  color: var(--ink);
+  font-weight: var(--weight-medium);
+}
+
+.rw-band-acts {
+  display: flex;
+  flex: none;
+  gap: var(--space-3);
+}
+
+.rw-band .link {
+  color: var(--ink);
+}
+
+@media (max-width: 860px) {
+  .rw-band {
+    display: block;
+  }
+
+  .rw-band .rw-band-acts {
+    margin-top: var(--space-1);
   }
 }

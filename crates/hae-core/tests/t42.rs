@@ -75,6 +75,8 @@ async fn start_with(
         trust_screen,
         config_write: trust_screen,
         config_reload: None,
+        snippet_ask: false,
+        uploads: Default::default(),
         web: None,
         knowledge: None,
         team: None,
@@ -538,6 +540,7 @@ async fn t42_006_shell_output_of_a_command_pulls_files_outside_the_project() {
     h.send(Op::RunCommand {
         name: "notes".into(),
         arguments: String::new(),
+        attachments: Vec::new(),
     })
     .await;
     h.collect(&mut |_| Vec::new()).await;
@@ -1126,6 +1129,15 @@ async fn a_server_rejected_mid_call_fails_the_call_in_flight() {
         "{events:?}"
     );
     assert!(started.elapsed().as_secs() < 15, "the call was waited out");
+    // The call can fail while the server is still being stopped: the engine says `Disabled` when
+    // the stop is over (T115-002).
+    let stopped = events.iter().any(|e| {
+        matches!(e, AgentEvent::McpStatusChanged { server, status: McpStatus::Disabled }
+            if server == "srv")
+    });
+    if !stopped {
+        wait_status(&mut h, "srv", |s| matches!(s, McpStatus::Disabled)).await;
+    }
     let pid = std::fs::read_to_string(root.join("grandchild.pid")).unwrap();
     let alive = std::process::Command::new("kill")
         .args(["-0", pid.trim()])

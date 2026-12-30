@@ -17,9 +17,10 @@ use super::serve::{STACK, serve};
 use super::sys::{self, Errno};
 use super::walk::Server;
 
-/// Runs `argv` under `policy`, in the caller's place: returns only when it could not start.
+/// Runs `argv` with the environment `env` under `policy`, in the caller's place: returns only when
+/// it could not start.
 /// Called by the launcher, a process with one thread.
-pub fn run(policy: Policy, argv: &[CString]) -> Result<Infallible, String> {
+pub fn run(policy: Policy, argv: &[CString], env: &[CString]) -> Result<Infallible, String> {
     let why = |what: &str, e: Errno| {
         let error = std::io::Error::from_raw_os_error(e);
         format!("{what}: {error}")
@@ -47,12 +48,15 @@ pub fn run(policy: Policy, argv: &[CString]) -> Result<Infallible, String> {
         }
         None => {
             drop(status);
-            supervise(policy, argv, &mask, tell)
+            supervise(policy, (argv, env), &mask, tell)
         }
     }
 }
 
-fn supervise(policy: Policy, argv: &[CString], mask: &libc::sigset_t, tell: OwnedFd) -> ! {
+/// A program with its arguments, and its environment.
+type Program<'a> = (&'a [CString], &'a [CString]);
+
+fn supervise(policy: Policy, what: Program, mask: &libc::sigset_t, tell: OwnedFd) -> ! {
     let failed = |what: &str, e: Errno| -> ! {
         let error = std::io::Error::from_raw_os_error(e);
         eprintln!("hae: isolation: {what}: {error}");
@@ -69,10 +73,11 @@ fn supervise(policy: Policy, argv: &[CString], mask: &libc::sigset_t, tell: Owne
         Ok(Some(pid)) => pid,
         Ok(None) => {
             drop((ours, tell));
-            start(argv, mask, &its)
+            start(what, mask, &its)
         }
         Err(e) => failed("fork", e),
     };
+    let held = its.as_raw_fd();
     drop(its);
     let listener = sys::receive_fd(ours.as_raw_fd());
     // The program is a copy of this process and waits: it has the same byte at the same address. A
@@ -82,6 +87,10 @@ fn supervise(policy: Policy, argv: &[CString], mask: &libc::sigset_t, tell: Owne
     if let (Some(_), Err(e)) = (&listener, read) {
         failed("seccomp user notification needs process_vm_readv", e);
     }
+    // Docker's default profile allows all of the above and refuses this one: `serve.rs`, `connect`.
+    let copy = sys::pidfd(program, 0).and_then(|program| sys::copy_fd(&program, held));
+    let copies = !matches!(copy, Err(libc::EPERM | libc::ENOSYS));
+    drop(copy);
     sys::setsid();
     sys::drop_stdio();
     sys::umask_none();
@@ -89,7 +98,7 @@ fn supervise(policy: Policy, argv: &[CString], mask: &libc::sigset_t, tell: Owne
     // thread that ended alone would leave its caller waiting for ever.
     std::panic::set_hook(Box::new(|_| sys::exit(NOT_DECIDED.into())));
     let _ = std::env::set_current_dir("/");
-    let server = listener.and_then(|listener| Server::new(policy, listener).ok());
+    let server = listener.and_then(|listener| Server::new(policy, listener, copies).ok());
     let Some(server) = server.map(Arc::new) else {
         // The program did not get its filter and said why; nothing was started.
         drop(ours);
@@ -117,7 +126,7 @@ fn supervise(policy: Policy, argv: &[CString], mask: &libc::sigset_t, tell: Owne
 const WORKERS: usize = 4;
 
 /// The program's process: its filter, its listener to the supervisor, then the program.
-fn start(argv: &[CString], mask: &libc::sigset_t, supervisor: &OwnedFd) -> ! {
+fn start((argv, env): Program, mask: &libc::sigset_t, supervisor: &OwnedFd) -> ! {
     let failed = |what: &str| -> ! {
         eprintln!("hae: isolation: {what}");
         sys::exit(NOT_DECIDED.into())
@@ -139,7 +148,7 @@ fn start(argv: &[CString], mask: &libc::sigset_t, supervisor: &OwnedFd) -> ! {
         failed("the supervisor did not start");
     }
     sys::restore_signals(mask);
-    let e = sys::exec(argv);
+    let e = sys::exec(argv, env);
     eprintln!(
         "hae: cannot start {}: {}",
         argv[0].to_string_lossy(),
@@ -176,6 +185,10 @@ fn watch(server: &Arc<Server>, program: i32, children: &OwnedFd, tell: OwnedFd) 
             }
         }
         if fds[2].revents & libc::POLLERR != 0 && tell.take().is_some() {
+            // T114: the program and what it started (this process adopts their orphans).
+            for pid in hae_config::tree::descendants(sys::pid()) {
+                sys::kill(pid, libc::SIGKILL);
+            }
             sys::kill(program, libc::SIGKILL);
         }
         if fds[0].revents & libc::POLLHUP != 0 && tell.is_none() {

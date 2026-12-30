@@ -161,6 +161,21 @@ pub trait Forge: Send + Sync {
         comment: Option<&str>,
     ) -> Result<(), ForgeError>;
     async fn comment(&self, slug: &RepoSlug, number: u64, text: &str) -> Result<(), ForgeError>;
+    /// Opens an issue (0.3.2 FI1), additive. Never tried twice, by the adapter or a caller: when
+    /// the forge may have opened it all the same the error is [`ForgeError::Unconfirmed`].
+    async fn create_item(
+        &self,
+        _slug: &RepoSlug,
+        _title: &str,
+        _body: &str,
+    ) -> Result<CreatedItem, ForgeError> {
+        Err(ForgeError::Unsupported)
+    }
+    /// [`Forge::whoami`] asked now, past the cached answer (0.3.2 FI1), additive: whom a write
+    /// that names its author would be sent as, also right after a sign-in as someone else.
+    async fn whoami_now(&self) -> Result<Account, ForgeError> {
+        self.whoami().await
+    }
     fn limits(&self) -> RateLimit;
     /// Drop the cached signing keys of `login`, so the next `public_keys` asks the forge: the
     /// one forced refresh after a failed signature (audit F4). TK6, additive: a forge without a
@@ -189,6 +204,14 @@ pub trait Forge: Send + Sync {
     ) -> Result<Page<Collaborator>, ForgeError> {
         Err(ForgeError::Unsupported)
     }
+}
+
+/// The issue a [`Forge::create_item`] opened.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CreatedItem {
+    pub number: u64,
+    /// Its page, on the adapter's own host; empty when the forge named another place.
+    pub url: String,
 }
 
 /// One collaborator of a repository (TS1). Both fields are the forge's words: hostile data.
@@ -231,9 +254,12 @@ pub(crate) fn collaborators_of(
         .collect()
 }
 
+/// The words of a [`ForgeError::Unconfirmed`] that is a time-out.
+pub const NO_ANSWER: &str = "the forge did not answer in time";
+
 #[derive(Debug, thiserror::Error)]
 pub enum ForgeError {
-    #[error("needs sign-in (run hae forge login <host> again)")]
+    #[error("needs sign-in (web page: Settings › Team and forges, or hae forge login <host>)")]
     NeedsLogin,
     #[error("forbidden")]
     Forbidden,
@@ -245,6 +271,10 @@ pub enum ForgeError {
     Offline,
     #[error("unsupported on this forge")]
     Unsupported,
+    /// The request to open an issue may have done it: no answer in time, one cut off, or one that
+    /// is no refusal (FI1). The text is ours, never the forge's words.
+    #[error("{0}")]
+    Unconfirmed(String),
     #[error("{0}")]
     Failed(String), // never carries a token or a URL with credentials
 }

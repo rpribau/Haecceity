@@ -5,6 +5,7 @@
 mod common;
 
 use std::collections::VecDeque;
+use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -48,6 +49,7 @@ fn usage() -> Usage {
         completion_tokens: 10,
         reasoning_tokens: 0,
         total_tokens: 20,
+        cached_tokens: 0,
     }
 }
 
@@ -87,8 +89,13 @@ struct Env {
 }
 
 fn env(replies: Vec<(Vec<ProviderEvent>, bool)>, config: SlotsConfig) -> Env {
+    env_in(PathBuf::from("project"), replies, config)
+}
+
+/// [`env`] in `project`, a folder of its own when it is relative.
+fn env_in(project: PathBuf, replies: Vec<(Vec<ProviderEvent>, bool)>, config: SlotsConfig) -> Env {
     let dir = tempfile::tempdir().unwrap();
-    let project = dir.path().join("project");
+    let project = dir.path().join(project);
     std::fs::create_dir_all(project.join(".git")).unwrap();
     std::fs::create_dir_all(dir.path().join("global")).unwrap();
     std::fs::write(
@@ -268,6 +275,22 @@ async fn every_method_over_stdio() {
     for name in ["help", "memory", "agent", "stop"] {
         assert!(names.contains(&name), "{name} in {names:?}");
     }
+    // 0.3.2: a snippet saved in a chat is in the next list, marked, and a deleted one is not.
+    let snippets = env._dir.path().join("global/snippets");
+    std::fs::create_dir(&snippets).unwrap();
+    std::fs::write(snippets.join("widths.md"), "Check the widths").unwrap();
+    std::fs::write(snippets.join("help.md"), "Never shown").unwrap();
+    let marked = |list: &Value| -> Vec<Value> {
+        let commands = list["result"]["commands"].as_array().unwrap();
+        let marked = commands.iter().filter(|c| c["snippet"] == true);
+        marked.map(|c| c["name"].clone()).collect()
+    };
+    let commands = c.call("commands/list", json!({})).await;
+    assert_eq!(marked(&commands), ["widths"]);
+    std::fs::remove_file(snippets.join("widths.md")).unwrap();
+    let commands = c.call("commands/list", json!({})).await;
+    assert!(marked(&commands).is_empty(), "{commands}");
+
     let models = c.call("models/list", json!({})).await;
     assert_eq!(models["result"]["models"][0]["provider"], "nvidia");
     assert_eq!(
@@ -291,6 +314,17 @@ async fn every_method_over_stdio() {
             .iter()
             .any(|a| a["name"] == "build")
     );
+    // SA7c: the page's `@` list; `file` follows the engine's rule for a typed `@name` (§8.2).
+    let list = agents["result"]["subagents"].as_array().unwrap();
+    assert_eq!(list.len(), 1, "{list:?}");
+    assert_eq!(list[0]["name"], "explore");
+    assert_eq!(list[0]["built_in"], true);
+    assert_eq!(list[0]["read_only"], true);
+    assert_eq!(list[0]["file"], false);
+    assert!(!list[0]["description"].as_str().unwrap().is_empty());
+    std::fs::create_dir(env._dir.path().join("project/explore")).unwrap();
+    let agents = c.call("agents/list", json!({})).await;
+    assert_eq!(agents["result"]["subagents"][0]["file"], true);
     let trust = c.call("trust/list", json!({"slot": slot})).await;
     assert_eq!(trust["result"]["items"], json!([]));
 
@@ -602,6 +636,8 @@ async fn browser(env: &Env) -> (Socket, common::Running) {
     socket.send(Message::text(init.to_string())).await.unwrap();
     let answer = next_text(&mut socket).await;
     assert_eq!(answer["result"]["paired"], true, "{answer}");
+    // This server has no terminals (`tests/term.rs` has one that does).
+    assert!(answer["result"].get("terminal").is_none(), "{answer}");
     (socket, running)
 }
 
@@ -630,6 +666,81 @@ async fn ws_call(socket: &mut Socket, id: u64, method: &str, params: Value) -> V
             return v;
         }
     }
+}
+
+/// 0.3.2 TM2: a server with no terminals (D2 not met) offers none, and a page a person drives is told
+/// `off` by every `terminal/*` verb, whatever its params (stdio: `not_a_person`, `tests/term.rs`).
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn every_terminal_method_answers_off() {
+    let verbs: Vec<&str> = (hae_protocol::wire::METHODS.iter())
+        .map(|(m, _, _)| *m)
+        .filter(|m| m.starts_with("terminal/"))
+        .collect();
+    assert_eq!(verbs.len(), 8, "{verbs:?}");
+    let env = env(vec![], SlotsConfig::default());
+    let (mut socket, _running) = browser(&env).await;
+    for (i, verb) in verbs.iter().enumerate() {
+        let answer = ws_call(&mut socket, 10 + i as u64, verb, json!({"id": "x"})).await;
+        let error = &answer["error"];
+        assert_eq!(error["code"], -32009, "{verb}: {answer}");
+        assert_eq!(error["data"], json!({"reason": "off"}), "{verb}");
+    }
+}
+
+/// An engine with a project has none of the methods of the sidebar's projects, and makes no list
+/// (SIDEBAR.md R12).
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_engine_with_a_project_has_no_places_methods() {
+    let env = env(vec![], SlotsConfig::default());
+    let (mut socket, _running) = browser(&env).await;
+    for (i, method) in PLACES.into_iter().enumerate() {
+        let answer = ws_call(&mut socket, 10 + i as u64, method, json!({"path": "/"})).await;
+        assert_eq!(answer["error"]["code"], -32601, "{method}: {answer}");
+    }
+    let state = env._dir.path().join("state/projects.json");
+    assert!(!state.exists());
+}
+
+const PLACES: [&str; 6] = [
+    "places/list",
+    "places/edit",
+    "session/move",
+    "places/open",
+    "places/found",
+    "folders/list",
+];
+
+/// SIDEBAR.md R12: the home engine has them, for a page a person drives alone.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_places_methods_refuse_stdio_and_auto() {
+    let data = hae_config::data_dir().unwrap();
+    let env = env_in(
+        hae_config::places::make_no_project(&data).unwrap(),
+        vec![],
+        SlotsConfig::default(),
+    );
+    for auto in [false, true] {
+        let mut c = Client::stdio(&env.server);
+        let init = c
+            .init(json!({"interactive": true, "auto_respond": auto}))
+            .await;
+        assert_eq!(init["result"]["no_project"], true, "{init}");
+        for method in PLACES {
+            let answer = c.call(method, json!({})).await;
+            let reason = &answer["error"]["data"]["reason"];
+            assert_eq!(reason, "not_a_person", "{method}, auto {auto}: {answer}");
+        }
+    }
+    let (mut socket, _running) = browser(&env).await;
+    let list = ws_call(&mut socket, 2, "places/list", json!({})).await;
+    assert_eq!(list["result"]["projects"], json!([]), "{list}");
+    assert_eq!(list["result"]["home"], "~");
+    let id = json!({"id": "../../x", "op": "off"});
+    let bad = ws_call(&mut socket, 3, "places/edit", id).await;
+    assert_eq!(bad["error"]["data"]["field"], "id", "{bad}");
+    let to = json!({"session": "ses_1", "to": "/etc"});
+    let bad = ws_call(&mut socket, 4, "session/move", to).await;
+    assert_eq!(bad["error"]["data"]["field"], "to", "{bad}");
 }
 
 /// A paired browser over the WebSocket: open, a turn, and the trust gate's refusals carried

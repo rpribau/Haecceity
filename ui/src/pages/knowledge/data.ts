@@ -71,8 +71,20 @@ export interface Opened {
   evidence: Evidence[];
   notes: Ref[];
   /** CH3: for a chat, the commits that hold its work, each with its word (`made`, `carried`, `probable`). */
-  commits: { commit: Ref; how: string }[];
+  commits: { commit: Ref; how: string; partly: Partly | null }[];
+  /** PG3: for a chat, the line ranges of each file it changed (none: changed by paths only). */
+  changed: { path: string; ranges: [number, number][] }[];
 }
+
+/** AR1: how much of a chat is proven in a commit it did not make: `runs` of `of` runs of lines, `lines` lines. */
+export interface Partly {
+  runs: number;
+  of: number;
+  lines: number;
+}
+
+export const partly = (v: unknown): Partly | null =>
+  obj(v) && num(v.runs) && num(v.of) && num(v.lines) && v.runs > 0 ? { runs: v.runs, of: v.of, lines: v.lines } : null;
 
 export type Answer =
   | Opened
@@ -212,9 +224,14 @@ export function parseAnswer(v: unknown): Answer | null {
       const ev = Array.isArray(v.evidence) ? v.evidence.filter(obj).map(evidence) : [];
       const commits = (Array.isArray(v.commits) ? v.commits : []).flatMap((c) => {
         const r = obj(c) ? ref(c.commit) : null;
-        return r && obj(c) && str(c.how) ? [{ commit: r, how: c.how }] : [];
+        return r && obj(c) && str(c.how) ? [{ commit: r, how: c.how, partly: partly(c.partly) }] : [];
       });
-      return { kind: "opened", node: n, parents: refs(v.parents), groups, evidence: ev, notes: refs(v.notes), commits };
+      const changed = (Array.isArray(v.changed) ? v.changed : []).flatMap((c) => {
+        if (!obj(c) || !str(c.path)) return [];
+        const ranges = (Array.isArray(c.ranges) ? c.ranges : []).filter((r): r is [number, number] => Array.isArray(r) && r.length === 2 && r.every(num));
+        return [{ path: c.path, ranges }];
+      });
+      return { kind: "opened", node: n, parents: refs(v.parents), groups, evidence: ev, notes: refs(v.notes), commits, changed };
     }
     case "found":
       return str(v.text) ? { kind: "found", text: v.text, hits: refs(v.hits), searched: orZero(v.searched) } : null;

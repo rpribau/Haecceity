@@ -4,31 +4,35 @@
 // never a modal, never focused by itself (Tab from the composer reaches it: Composer.tsx), no global key answers it,
 // and nothing but a person's trusted click or key on one of its controls answers it (gesture.ts `trustedOk`).
 // Every model or project string goes through `visible`; a plan the step list cannot hold whole is drawn as its text.
-import "./cards.css";
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import type { PermissionMode, PermissionReply, PermissionRequest } from "../gen";
 import { Diff } from "../render/Diff";
-import { app, cardWords, MODE_WORDS, modeCycle, toast } from "../state/app";
+import { Icon } from "../icons/Icon";
+import { app, cardWords, MODE_WORDS, toast } from "../state/app";
 import { askKind, askRuns, markMine, metaText, pages, questionOptions, refusalText } from "../state/dialogs";
-import type { CardProposed } from "../state/slot";
+import { fillEditor } from "../state/attach";
+import { commandPlace, folderWords, home, HOME_WORDS, notKept } from "../state/home";
+import { places } from "../state/places";
+import { SERVER_PROMPT, type CardProposed } from "../state/slot";
 import { slot, useStore } from "../state/store";
 import { controller } from "../start";
 import { visible, visibleLines } from "../text/visible";
 import type { AskSlotProps } from "../views/places";
-import { MODE_NAMES } from "../views/Composer";
+import { MODE_NAMES, modesHere } from "../views/Composer";
 import { trustedOk } from "./gesture";
 import { More, useBox, useWhole } from "./whole";
 
 /** Why the answers are disabled while the connection is down (Design §6.7). */
 export const OFFLINE_WORDS = "Answers wait until the connection is back";
 
-type Send = (choice: { reply: PermissionReply } | { mode: PermissionMode }) => void;
+/** `done`: once the engine took it. */
+type Send = (choice: { reply: PermissionReply } | { mode: PermissionMode }, done?: () => void) => void;
 
 /** Sends the person's choice for `request` once; a refusal stays on the ask in words. */
 function useAnswer(request: PermissionRequest): { send: Send; busy: boolean; error: string | null } {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const send: Send = (choice) => {
+  const send: Send = (choice, done) => {
     if (busy || !controller) return;
     setBusy(true);
     setError(null);
@@ -38,7 +42,10 @@ function useAnswer(request: PermissionRequest): { send: Send; busy: boolean; err
         ? ({ type: "permission_reply", request_id: request.id, reply: choice.reply } as const)
         : ({ type: "set_mode", mode: choice.mode, approve: request.id } as const);
     controller.send(op).then(
-      () => setBusy(false),
+      () => {
+        setBusy(false);
+        done?.();
+      },
       (e) => {
         setBusy(false);
         const text = refusalText(e);
@@ -196,6 +203,7 @@ const TITLE: Record<string, string> = {
   project_code: "Run project code?",
   mcp_project_server: "Start this project MCP server?",
   external_directory: "Work outside the project?",
+  snippet: "Save this as a prompt snippet?",
 };
 
 /** The consequence of the primary action, in the person's words (Design §10). */
@@ -214,13 +222,65 @@ const ONCE: Record<string, [string, string]> = {
 
 const waitingNote = (index: number, total: number) => `${index + 1} of ${total} waiting`;
 
+const QUOTE_LIKE =
+  /[\p{Pi}\p{Pf}"\u00a8\u02ba\u02dd\u02ee\u02f5\u02f6\u030b\u030e\u05f2-\u05f4\u1cd3\u201a\u201e\u2032-\u2037\u2057\u275b-\u2760\u2e42\u3003\u301d-\u301f\uff02\uff07\u{1f676}-\u{1f678}]/gu;
+
+/** The TUI's `single_quote_like`: the apostrophe, grave and acute accents, modifier letters prime, apostrophe and acute, saltillo. */
+const SINGLE_QUOTE_RUN = /['`\u00b4\u02b9\u02bc\u02ca\ua78c]{2,}/gu;
+
+/** A subagent's label as the ask shows it: model text, quoted, one line, cut at 60 (SUBAGENTS.md §7.2). */
+export function childLabel(label: string): string {
+  // T82-007, T87-010: a label cannot close its own quotes, with `"` or anything drawn as one (the TUI's
+  // `quote_like`: quotation marks, primes, ditto marks, gershayim, the double yod (T89-009), the Vedic nihshvasa, the double acute, ornament and CJK quotes).
+  // T90-007: two or more look-alikes of `'` in a row read as `"`: each run becomes one `'`.
+  const v = visible(label).replace(QUOTE_LIKE, "'").replace(SINGLE_QUOTE_RUN, "'");
+  return `“${v.length > 60 ? `${v.slice(0, 59)}…` : v}”`;
+}
+
+/** The ask names the child that asks (SUBAGENTS.md §7.2, S9): from the typed field the harness sets, never from tool
+ * metadata. The agent's name is in the chip, the label beside it in quotes. */
+function FromChild({ request }: { request: PermissionRequest }) {
+  if (!request.child) return null;
+  return (
+    <p className="ask-from">
+      <span className="chip">
+        <Icon name="git-fork" />
+        From subagent {visible(request.child.agent)}
+      </span>
+      <span className="ask-from-label">{childLabel(request.child.label)}</span>
+    </p>
+  );
+}
+
+/** T70-003: what the child is told, not only the label the model wrote for it (the TUI's `brief` quote). The engine
+ * sends the first 200 characters and the count of the rest; the cut here holds whatever a request carries. */
+const BRIEF_CHARS = 200;
+
+function Brief({ request }: { request: PermissionRequest }) {
+  const brief = request.permission === "task" ? metaText(request, "brief") : null;
+  if (brief === null) return null;
+  const chars = [...brief];
+  const sent = (request.metadata as { brief_more?: unknown }).brief_more;
+  const more = (typeof sent === "number" && Number.isSafeInteger(sent) && sent > 0 ? sent : 0) + Math.max(0, chars.length - BRIEF_CHARS);
+  return (
+    <>
+      <p className="ask-meta">brief</p>
+      <blockquote className="ask-ctx ask-quote ask-brief">{visible(chars.slice(0, BRIEF_CHARS).join(""))}</blockquote>
+      {more > 0 && <p className="ask-meta ask-cut">cut here: {more} more characters not shown</p>}
+    </>
+  );
+}
+
 function PermissionAsk({ request, total, reason, offline }: { request: PermissionRequest; total: number; reason: string; offline: boolean }) {
   const { send, busy, error } = useAnswer(request);
   const mode = useStore(slot, (s) => s.mode);
   const [denying, setDenying] = useState(false);
   const diff = metaText(request, "diff");
   const permission = visible(request.permission);
-  const patterns = request.patterns.map((p) => visible(p));
+  useStore(places, (s) => s.noFolder);
+  useStore(home, (s) => s.path);
+  const asked = folderWords(request);
+  const patterns = asked?.folder ? [visible(asked.folder)] : request.patterns.map((p) => visible(p));
   // T44-001: everything that runs is on the card, whole. A bash command its patterns do not cover (a heredoc, code
   // fed to an interpreter) replaces them in the box; any other ask draws the command or arguments under its own.
   const runs = askRuns(request);
@@ -235,7 +295,9 @@ function PermissionAsk({ request, total, reason, offline }: { request: Permissio
   // WE12 (WEB-ENGINE.md §1.5): the hosts a web search plan contacts, as the TUI's `contacts:` line.
   const listed = request.metadata && typeof request.metadata === "object" && !Array.isArray(request.metadata) ? request.metadata.hosts : null;
   const hosts = request.permission === "web_search" && Array.isArray(listed) ? listed.filter((h): h is string => typeof h === "string") : [];
+  const place = commandPlace(request);
   const facts = [
+    asked?.file && `For ${visible(asked.file)}`,
     cwd && `In ${visible(cwd)}`,
     hosts.length > 0 && `contacts: ${hosts.map(visible).join(", ")}`,
     ...(["url", "server", "source"] as const).map((k) => metaText(request, k)).filter((v): v is string => !!v).map(visible),
@@ -255,7 +317,8 @@ function PermissionAsk({ request, total, reason, offline }: { request: Permissio
   const held = whole.whole ? {} : { "aria-describedby": [cmdBox, runsBox, diffBox].some((b) => b.over) ? `${id}-held` : undefined };
   return (
     <Frame request={request}>
-      <Head id={id} title={TITLE[request.permission] ?? `Allow ${permission}?`} note={waitingNote(0, total)} />
+      <FromChild request={request} />
+      <Head id={id} title={asked?.title ?? TITLE[request.permission] ?? `Allow ${permission}?`} note={waitingNote(0, total)} />
       {/* T45-023: the agent's words are quoted (a ruled blockquote), so they cannot pass for the card's own lines. */}
       {reason && <blockquote className="ask-ctx ask-quote">{visible(reason)}</blockquote>}
       {shown.length > 0 && (
@@ -270,6 +333,7 @@ function PermissionAsk({ request, total, reason, offline }: { request: Permissio
         </pre>
       )}
       {more("cmd", cmdBox)}
+      <Brief request={request} />
       {extra && (
         <pre className="ask-cmd ask-runs" {...runsBox.props}>
           <span>{visibleLines(runs)}</span>
@@ -279,6 +343,9 @@ function PermissionAsk({ request, total, reason, offline }: { request: Permissio
       {more("runs", runsBox)}
       {diff && <Diff diff={diff} path={patterns[0]} full box={diffBox} />}
       {more("diff", diffBox)}
+      {notKept(request) && <p className="ask-meta">{HOME_WORDS.edit}</p>}
+      {place && <p className="ask-meta">{visible(place)}</p>}
+      {asked?.once && <p className="ask-meta">{asked.once}</p>}
       {because && <p className="ask-meta ask-because">{visibleLines(because)}</p>}
       {written && <p className="ask-meta ask-written">{visibleLines(written)}</p>}
       {facts.length > 0 && <p className="ask-meta">{facts.join(" · ")}</p>}
@@ -297,9 +364,10 @@ function PermissionAsk({ request, total, reason, offline }: { request: Permissio
             {once} opens once you have scrolled to the end of what runs.
           </span>
         )}
-        {request.always.length > 0 && (
+        {/* T146-003: where no copy is kept, every edit is asked, so no answer stands for the next. */}
+        {request.always.length > 0 && !notKept(request) && (
           <Act className="btn ask-btn secondary" disabled={busy || !whole.whole} offline={offline} {...held} onAct={() => send({ reply: { type: "always" } })}>
-            Allow <code>{request.always.map((a) => visible(a)).join(", ")}</code> for this chat
+            Allow <code>{asked?.folder ? visible(asked.folder) : request.always.map((a) => visible(a)).join(", ")}</code> {request.child ? "for this subagent" : "for this chat"}
           </Act>
         )}
         <Act className="btn ask-btn primary" disabled={busy || !whole.whole} offline={offline} aria-busy={busy} {...held} onAct={() => send({ reply: { type: "once" } })}>
@@ -309,8 +377,8 @@ function PermissionAsk({ request, total, reason, offline }: { request: Permissio
       {denying && (
         <Reason
           label={deny}
-          name="Why not? What should it do instead (optional; the model reads it)"
-          placeholder="What should it do instead? (optional; the model reads this)"
+          name={`Why not? What should it do instead (optional; the ${request.child ? "subagent" : "model"} reads it)`}
+          placeholder={`What should it do instead? (optional; the ${request.child ? "subagent" : "model"} reads this)`}
           busy={busy}
           offline={offline}
           close={() => setDenying(false)}
@@ -321,17 +389,116 @@ function PermissionAsk({ request, total, reason, offline }: { request: Permissio
   );
 }
 
+/** AT7w (ATTACH-STEER-IMAGES.md §8.3, R7): the snippet the agent proposes, whole and as text, beside the one it would
+ * replace. Two answers: it is never "always", and no reason is asked for. Save opens once every line was on screen. */
+function SnippetAsk({ request, text, total, offline }: { request: PermissionRequest; text: string; total: number; offline: boolean }) {
+  const { send, busy, error } = useAnswer(request);
+  const name = visible(metaText(request, "name") ?? request.patterns[0] ?? "");
+  const old = metaText(request, "old_text");
+  const oldDescription = metaText(request, "old_description");
+  const because = metaText(request, "because");
+  const id = `ask-${request.id}`;
+  const whole = useWhole(old === null ? ["new"] : ["old", "new"]);
+  const oldBox = useBox("old", whole.mark, "The text it has now", old ?? "");
+  const newBox = useBox("new", whole.mark, "The snippet’s text", text);
+  const [yes, then] = old === null ? ["Save snippet", "save it"] : ["Replace it", "replace it"];
+  const box = (key: string, b: ReturnType<typeof useBox>, value: string) => (
+    <>
+      <pre className="ask-cmd att-prose" {...b.props}>
+        <span>{visibleLines(value)}</span>
+        {b.endMark}
+      </pre>
+      {b.over && !whole.seen(key) && <More id={`${id}-more-${key}`} lines={b.lines} wide={b.wide} then={then} />}
+    </>
+  );
+  const held = [["old", oldBox], ["new", newBox]] as const;
+  return (
+    <Frame request={request}>
+      <Head id={id} title={old === null ? TITLE.snippet : `Replace the snippet /${name}?`} note={waitingNote(0, total)} />
+      <p className="att-snip-name">/{name}</p>
+      <p>{visible(metaText(request, "description") ?? "")}</p>
+      {old !== null && (
+        <>
+          <p className="ask-meta">Now{oldDescription !== null && `: ${visible(oldDescription)}`}</p>
+          {box("old", oldBox, old)}
+          <p className="ask-meta">New</p>
+        </>
+      )}
+      {box("new", newBox, text)}
+      {because && <p className="ask-meta ask-because">{visibleLines(because)}</p>}
+      {error && (
+        <p className="ask-error" role="alert">
+          {error}
+        </p>
+      )}
+      <div className="ask-actions">
+        <Act
+          className="btn ask-btn primary"
+          disabled={busy || !whole.whole}
+          offline={offline}
+          aria-busy={busy}
+          aria-describedby={held.filter(([k, b]) => b.over && !whole.seen(k)).map(([k]) => `${id}-more-${k}`).join(" ") || undefined}
+          onAct={() => send({ reply: { type: "once" } })}
+        >
+          {yes}
+        </Act>
+        <Act className="btn ask-btn secondary" disabled={busy} offline={offline} onAct={() => send({ reply: { type: "reject", feedback: null } })}>
+          Don't save
+        </Act>
+      </div>
+    </Frame>
+  );
+}
+
+const serverTitle = (request: PermissionRequest) => `The server "${visible(metaText(request, "server") ?? "")}" wants to send this as your message`;
+
+/** 0.3.2 MP1 (V0.3.2-PART-B.md §5.2): a server's prompt, whole and exactly as the agent would get it. Two answers, asked
+ * each time: never "always". Send opens once every line was on screen; Cancel gives the typed line back. */
+function ServerPromptAsk({ request, text, total, offline }: { request: PermissionRequest; text: string; total: number; offline: boolean }) {
+  const { send, busy, error } = useAnswer(request);
+  const id = `ask-${request.id}`;
+  const whole = useWhole(["text"]);
+  const box = useBox("text", whole.mark, "The server’s text", text);
+  const held = box.over && !whole.seen("text");
+  const cancelled = () => fillEditor({ text: metaText(request, "typed") ?? "", ifEmpty: true });
+  return (
+    <Frame request={request}>
+      <Head id={id} title={serverTitle(request)} note={waitingNote(0, total)} />
+      <pre className="ask-cmd att-prose" {...box.props}>
+        <span>{visibleLines(text)}</span>
+        {box.endMark}
+      </pre>
+      {held && <More id={`${id}-more`} lines={box.lines} wide={box.wide} then="send it" />}
+      {error && (
+        <p className="ask-error" role="alert">
+          {error}
+        </p>
+      )}
+      <div className="ask-actions">
+        <Act className="btn ask-btn primary" disabled={busy || !whole.whole} offline={offline} aria-busy={busy} aria-describedby={held ? `${id}-more` : undefined} onAct={() => send({ reply: { type: "once" } })}>
+          Send
+        </Act>
+        <Act className="btn ask-btn secondary" disabled={busy} offline={offline} onAct={() => send({ reply: { type: "reject", feedback: null } }, cancelled)}>
+          Cancel
+        </Act>
+      </div>
+    </Frame>
+  );
+}
+
 /** The plan's "Then:" choices, in the person's words; YOLO only when the server allows it. */
 const THEN: Partial<Record<PermissionMode, string>> = { manual: "Ask each time", "accept-edits": "Accept edits", auto: "Auto", yolo: "YOLO" };
 
 function PlanAsk({ request, total, offline }: { request: PermissionRequest; total: number; offline: boolean }) {
   const { send, busy, error } = useAnswer(request);
   const yolo = useStore(app, (s) => s.yoloAllowed);
-  const [then, setThen] = useState<PermissionMode>("accept-edits");
+  const noFolder = useStore(places, (s) => s.noFolder);
+  const [picked, setThen] = useState<PermissionMode>("accept-edits");
   const [feedback, setFeedback] = useState(false);
   const plan = metaText(request, "plan") ?? "";
   const steps = planSteps(plan);
-  const modes = modeCycle(yolo).filter((m) => THEN[m]);
+  const modes = modesHere(yolo, noFolder).filter((m) => THEN[m]);
+  const then = modes.includes(picked) ? picked : "manual";
   const id = `ask-${request.id}`;
   // T44-011: the step list only when it holds every word; otherwise the plan's own text, so nothing the model will
   // read is hidden (markdown renders comments, HTML and unused link definitions as nothing). T44-012: its box is read
@@ -379,28 +546,30 @@ function PlanAsk({ request, total, offline }: { request: PermissionRequest; tota
           {error}
         </p>
       )}
-      <div className="ask-actions">
-        <span className="ask-seg-label" id={`${id}-then`}>
-          Then
-        </span>
-        <div className="ask-seg" role="radiogroup" aria-labelledby={`${id}-then`}>
-          {modes.map((m, i) => (
-            <button
-              key={m}
-              type="button"
-              role="radio"
-              data-mode={m}
-              aria-checked={m === then}
-              tabIndex={m === then ? 0 : -1}
-              title={MODE_WORDS[m].line}
-              onClick={() => setThen(m)}
-              onKeyDown={(e) => move(e, i)}
-            >
-              {THEN[m]}
-            </button>
-          ))}
+      {modes.length > 1 && (
+        <div className="ask-actions">
+          <span className="ask-seg-label" id={`${id}-then`}>
+            Then
+          </span>
+          <div className="ask-seg" role="radiogroup" aria-labelledby={`${id}-then`}>
+            {modes.map((m, i) => (
+              <button
+                key={m}
+                type="button"
+                role="radio"
+                data-mode={m}
+                aria-checked={m === then}
+                tabIndex={m === then ? 0 : -1}
+                title={MODE_WORDS[m].line}
+                onClick={() => setThen(m)}
+                onKeyDown={(e) => move(e, i)}
+              >
+                {THEN[m]}
+              </button>
+            ))}
+          </div>
         </div>
-      </div>
+      )}
       <div className="ask-actions">
         <Act className="btn ask-btn quiet" disabled={busy} offline={offline} aria-expanded={feedback} onAct={() => setFeedback(true)}>
           Keep planning…
@@ -491,13 +660,15 @@ function Question({ request, total, offline }: { request: PermissionRequest; tot
   );
 }
 
-/** What waits, in a few words, for the queued line and the announcement. */
-function summary(request: PermissionRequest): string {
+/** What waits, in a few words, for the queued line, the announcement and a waiting child's line. */
+export function askSummary(request: PermissionRequest): string {
   const kind = askKind(request);
   if (kind === "question") return visible(metaText(request, "question") ?? "a question");
   if (kind === "plan") return "a plan to review";
-  const what = request.patterns[0] ?? request.permission;
-  return `${(TITLE[request.permission] ?? `allow ${request.permission}`).replace(/\?$/, "").replace(/^\w/, (c) => c.toLowerCase())}: ${visible(what).slice(0, 120)}`;
+  if (request.permission === SERVER_PROMPT) return serverTitle(request).replace(/^T/, "t");
+  const asked = folderWords(request);
+  const what = asked?.folder ?? request.patterns[0] ?? request.permission;
+  return `${(asked?.title ?? TITLE[request.permission] ?? `allow ${request.permission}`).replace(/\?$/, "").replace(/^\w/, (c) => c.toLowerCase())}: ${visible(what).slice(0, 120)}`;
 }
 
 // Asks already announced in this page: a remount (the transcript's window moving) does not say it again.
@@ -509,7 +680,7 @@ function Announce({ request }: { request: PermissionRequest }) {
   useEffect(() => {
     if (announced.has(request.id)) return;
     announced.add(request.id);
-    setSaid(`Haecceity waits for you: ${summary(request)}`);
+    setSaid(`Haecceity waits for you: ${askSummary(request)}`);
   }, [request]);
   return (
     <p className="visually-hidden" role="status">
@@ -525,7 +696,10 @@ export function AskSlot({ request, index, total, before, offline }: AskSlotProps
     return (
       <p className="ask-queued">
         <span className="verb">Waits</span>
-        <span className="obj">{summary(request)}</span>
+        <span className="obj">
+          {request.child && `from subagent ${visible(request.child.agent)} ${childLabel(request.child.label)}: `}
+          {askSummary(request)}
+        </span>
         <span className="res">{waitingNote(index, total)}</span>
       </p>
     );
@@ -533,6 +707,9 @@ export function AskSlot({ request, index, total, before, offline }: AskSlotProps
   const kind = askKind(request);
   if (kind === "plan") return <PlanAsk key={request.id} request={request} total={total} offline={offline} />;
   if (kind === "question") return <Question key={request.id} request={request} total={total} offline={offline} />;
+  if (request.permission === SERVER_PROMPT) return <ServerPromptAsk key={request.id} request={request} text={metaText(request, "text") ?? ""} total={total} offline={offline} />;
+  const text = request.permission === "snippet" ? metaText(request, "text") : null;
+  if (text !== null) return <SnippetAsk key={request.id} request={request} text={text} total={total} offline={offline} />;
   return <PermissionAsk key={request.id} request={request} total={total} reason={lastSentence(before)} offline={offline} />;
 }
 

@@ -1,0 +1,24 @@
+---
+source: crates/hae-tui/src/tests/rewind.rs
+expression: "frame(&mut s, 60, 20, true)"
+---
+  Go back to before one of your messages
+  5 turns in this chat
+
+> 5  Show the wait in ...   4 min ago    1 file
+  4  Read that limit f...   15 min ago   3 files
+  3  Never wait longer...   23 min ago   3 files
+  2  Respect Retry-Aft...   44 min ago   2 files - ran ...
+  1  Where does the up...   51 min ago
+
+  1 turn leaves this chat, and 1 file is put back.
+
+
+
+
+
+
+
+  type to find a message - enter shows what will change
+  esc chat
+  manual - sonnet-5.6 - high                           hae

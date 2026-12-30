@@ -1,0 +1,24 @@
+---
+source: crates/hae-tui/src/tests/attach.rs
+expression: "frame(&mut s, 60, 20, true)"
+---
+
+
+
+  The retry message is cut off at phone width. Fix it,   1
+  and check it with screenshots at 320 px.
+
+  * run      npm run shots -- --width 320              14s
+    read     8 files                          ctrl+o opens
+    picture  2 earlier
+    picture  panel/shots/2.png           640x1040 - 116 KB
+    picture  panel/shots/3.png           640x1040 - 116 KB
+    picture  panel/shots/4.png           640x1040 - 116 KB
+    picture  panel/shots/5.png           640x1040 - 116 KB
+    picture  panel/shots/6.png           640x1040 - 116 KB
+    picture  panel/shots/7.png           640x1040 - 116 KB
+             The model no longer has this picture. Attach
+             it again if it still matters.
+
+> enter queues - ctrl+s steers - esc stops
+  manual - npm run 14s - sonnet-5.6 - high             hae

@@ -2,7 +2,11 @@
 // are unit-tested: consecutive read-only calls fold into one line, and a call that failed, was refused, asked, or is
 // still running never folds (a group must never hide a failure).
 import type { Todo } from "../gen";
-import type { Block, ToolBlock } from "../state/slot";
+import { CUT, NOT_RUN, UNANSWERED, type Block, type ToolBlock } from "../state/slot";
+import { batchItems, isTask } from "./batch";
+import { pictureOf } from "./Picture";
+
+export { isTask };
 
 type Assistant = Extract<Block, { kind: "assistant" }>;
 type User = Extract<Block, { kind: "user" }>;
@@ -33,22 +37,28 @@ const LOOKS: Record<string, [one: string, many: (n: number) => string]> = {
   session_search: ["searched past chats once", (n) => `searched past chats ${times(n)}`],
 };
 
+const PICTURES: (typeof LOOKS)[string] = ["read 1 picture", (n) => `read ${n} pictures`];
+
 const times = (n: number) => (n === 1 ? "once" : n === 2 ? "twice" : `${n} times`);
 
 /** A call folds only when it looked, finished well, and nobody was asked about it. */
 export function foldable(t: ToolBlock): boolean {
-  return t.name in LOOKS && t.status === "done" && !t.isError && !t.waiting && t.decision === undefined && !t.subagent;
+  return t.name in LOOKS && t.status === "done" && !t.isError && !t.waiting && t.decision === undefined && !t.subagents;
 }
 
 /** "Read 2 files, searched once": the group line's words, in the order the kinds first appear. */
 export function groupWords(tools: ToolBlock[]): string {
   const counts = new Map<string, number>();
   for (const t of tools) {
-    // grep and glob are both "searched"
-    const kind = t.name === "glob" ? "grep" : t.name;
+    // grep and glob are both "searched"; a read of a picture says so, for the pictures stay in view
+    const kind = t.name === "glob" ? "grep" : t.name === "read" && pictureOf(t) ? "picture" : t.name;
     counts.set(kind, (counts.get(kind) ?? 0) + 1);
   }
-  const words = [...counts].map(([name, n]) => (n === 1 ? LOOKS[name]![0] : LOOKS[name]![1](n))).join(", ");
+  // "read 2 files, 2 pictures"
+  const words = [...counts].map(([name, n]) => {
+    const [one, many] = name === "picture" ? PICTURES : LOOKS[name]!;
+    return n === 1 ? one : many(n);
+  }).join(", ").replace(/(read \d+ \w+, )read /, "$1");
   return words.charAt(0).toUpperCase() + words.slice(1);
 }
 
@@ -69,13 +79,14 @@ const VERBS: Record<string, [string, string, string]> = {
   skill: ["Loaded the skill", "Loading the skill", "Did not load the skill"],
   memory: ["Asked to remember", "Asking to remember", "Did not remember"],
   ask_user: ["Asked you", "Asking you", "Asked you"],
+  snippet: ["Saved a snippet", "Proposing a snippet", "Did not save"],
   exit_plan: ["Proposed a plan", "Proposing a plan", "Proposed a plan"],
 };
 
 /** The verb of a work line, and whether the tool's own name must follow it (a tool the table does not know). */
 export function verb(t: ToolBlock): { word: string; named: boolean } {
-  const known = VERBS[t.name];
-  const i = refused(t) ? 2 : t.status === "running" ? 1 : 0;
+  const known = VERBS[isTask(t.name) ? "task" : t.name];
+  const i = refused(t) || notRun(t) || blindRead(t) || unsaved(t) ? 2 : t.status === "running" ? 1 : 0;
   if (known) return { word: known[i]!, named: false };
   return { word: ["Used", "Using", "Did not use"][i]!, named: true };
 }
@@ -85,11 +96,37 @@ export function refused(t: ToolBlock): boolean {
   return t.decision?.startsWith("rejected") ?? false;
 }
 
+/** The call never ran: the person steered before it started, or its ask closed with no answer. */
+const notRun = (t: ToolBlock): boolean => t.status === "error" && (t.output === NOT_RUN || (t.decision?.startsWith(UNANSWERED) ?? false));
+
+/** A `read` of a picture by a model that takes none (`hae-tools/src/builtin/read.rs`, `NotRead::NoImages`). */
+const blindRead = (t: ToolBlock): boolean => t.name === "read" && t.status === "error" && (t.output?.includes("(an image, and this session's model cannot read images)") ?? false);
+
+/** A `snippet` call's result (hae-core/src/snippets.rs): the snippet it saved, and whether one was replaced. */
+export function savedSnippet(t: ToolBlock): { name: string; replaced: boolean } | null {
+  const m = t.metadata as { snippet?: unknown; saved?: unknown; replaced?: unknown } | null | undefined;
+  return t.name === "snippet" && t.status === "done" && m?.saved === true && typeof m.snippet === "string" ? { name: m.snippet, replaced: m.replaced === true } : null;
+}
+const unsaved = (t: ToolBlock): boolean => t.name === "snippet" && t.status !== "running" && !savedSnippet(t);
+
+/** How a call the person's Steer or Stop ended says so (none of these failed): its word, and what its row opens to. In
+ * a subagent the cut may be the subagent's own limit, so the row does not say who. */
+export function cutWords(t: ToolBlock, child = false): { word: string; ran: boolean } | null {
+  if (notRun(t)) return { word: t.output === NOT_RUN ? "not run: you steered" : t.decision!, ran: false };
+  if (t.status !== "error" || t.output !== CUT) return null;
+  return { word: child || t.cut ? "stopped" : "stopped by you", ran: true };
+}
+
+/** What a failed row says instead of "failed". */
+export const failedWord = (t: ToolBlock): string => (blindRead(t) ? "this model cannot see pictures" : "failed");
+
 /** "Who decided", from the reply the slot recorded (`replyWords`). `byYou`: this window sent the reply; otherwise the
  * line says what was decided without claiming who (another window, or a reply not in this tab's memory). */
 export function whoDecided(t: ToolBlock, byYou: boolean): string | null {
   const d = t.decision;
   if (!d) return null;
+  const kept = d === "allowed once" ? savedSnippet(t) : null;
+  if (kept) return `${kept.replaced ? "replaced" : "saved"}${byYou ? " by you" : ""}`;
   if (d === "allowed once") return byYou ? "allowed once by you" : "allowed once";
   if (d === "allowed for this session") return byYou ? "allowed for this chat by you" : "allowed for this chat";
   if (d.startsWith("rejected")) {
@@ -123,7 +160,9 @@ export function turns(blocks: Block[]): Turn[] {
       out.push(turn);
       continue;
     }
-    if (!turn) {
+    // A line of the page stands outside the turn before it.
+    if (!turn || (b.kind === "line" && turn.request)) {
+      flush();
       turn = { key: `t-${b.id}`, items: [] };
       out.push(turn);
     }
@@ -133,7 +172,7 @@ export function turns(blocks: Block[]): Turn[] {
     }
     flush();
     if (b.kind === "tool") {
-      turn.items.push({ kind: "tool", key: b.id, tool: b });
+      for (const tool of batchItems(b) ?? [b]) turn.items.push({ kind: "tool", key: tool.id, tool });
       if (hasDiff(b)) turn.lastEdit = b.id;
     } else if (b.kind === "assistant") {
       if (b.reasoning) turn.items.push({ kind: "thinking", key: `${b.id}-r`, block: b });
@@ -164,7 +203,36 @@ export function toolIds(blocks: Block[], into = new Set<string>()): Set<string> 
   for (const b of blocks) {
     if (b.kind !== "tool") continue;
     into.add(b.id);
-    if (b.subagent) toolIds(b.subagent.blocks, into);
+    for (const c of b.subagents ?? []) toolIds(c.blocks, into);
   }
   return into;
+}
+
+/** A `task` call that waits in the gate (SA7a Q-A): it runs, has no child yet, and another call's child runs. The
+ * value says whether it is the first one waiting (that row says why). */
+export function queuedTasks(tools: ToolBlock[]): Map<string, boolean> {
+  const out = new Map<string, boolean>();
+  if (!tools.some((t) => t.subagents?.some((c) => c.running))) return out;
+  for (const t of tools) if (isTask(t.name) && t.status === "running" && !t.subagents?.length) out.set(t.id, out.size === 0);
+  return out;
+}
+
+/** Whether `t` is the call the engine made for the person's own `/task` or `@agent` (SA6): the first call of a turn they
+ * typed so, with the engine's id. Drawing only, while it runs; a finished call's record says who (`by`). */
+export function byPerson(turn: Turn, t: ToolBlock): boolean {
+  const first = turn.items.find((i) => i.kind === "tool" || i.kind === "group");
+  return isTask(t.name) && t.id.startsWith("call_person_") && first?.key === t.id && /^(\/task\s+\S|@\S)/.test(turn.request?.text.trim() ?? "");
+}
+
+/** The calls of the last turn (after the last user block), a batch as its items, for the status line. */
+export function lastTurnTools(blocks: Block[]): ToolBlock[] {
+  const from = blocks.findLastIndex((b) => b.kind === "user");
+  return blocks.slice(from + 1).filter((b): b is ToolBlock => b.kind === "tool").flatMap((t) => batchItems(t) ?? [t]);
+}
+
+/** Children running now, and calls waiting for a place (the status line's numbers). */
+export function childCounts(blocks: Block[]): { running: number; waiting: number } {
+  const tools = lastTurnTools(blocks);
+  const running = tools.reduce((n, t) => n + (t.status === "running" ? (t.subagents ?? []).filter((c) => c.running).length : 0), 0);
+  return { running, waiting: queuedTasks(tools).size };
 }

@@ -23,16 +23,20 @@ use std::sync::{Arc, Mutex};
 use hae_protocol::{ToolDefinition, keys};
 
 pub use bash::{
-    BashArgs, BashTool, INTERPRETER_INPUT as BASH_INTERPRETER_INPUT, UNPARSED as BASH_UNPARSED,
-    command_patterns as bash_command_patterns, shell_words, stop_background_jobs, without_messages,
-    without_text,
+    BackgroundJob, BashArgs, BashTool, FOLDER_ASKED, INTERPRETER_INPUT as BASH_INTERPRETER_INPUT,
+    UNPARSED as BASH_UNPARSED, adopt_background_jobs, background_jobs,
+    command_patterns as bash_command_patterns, shell_words, stop_background_job,
+    stop_background_jobs, without_messages, without_text,
 };
 pub use edit::{EditArgs, EditTool};
 pub use glob::{GlobArgs, GlobTool};
 pub use grep::{GrepArgs, GrepTool};
 pub use list::{ListArgs, ListTool};
-pub use opened::read_opened;
-pub use read::{ReadArgs, ReadTool, read_judged};
+pub use opened::{Restorer, read_opened, restore_opened};
+pub use read::{
+    ForPerson, NotRead, PersonFile, ReadArgs, ReadTool, is_picture, open_for_person, read_judged,
+    sniff_image,
+};
 pub use todo::{TodoWriteArgs, TodoWriteTool};
 pub use web_search::{WebCategory, WebRecency, WebSearchArgs, WebSearchTool};
 pub use webfetch::{WebFetchArgs, WebFetchFormat, WebFetchTool};
@@ -123,6 +127,10 @@ const SUGGEST_CAP: usize = 20_000;
 /// `\n\nDid you mean …?` for a missing `path` (`written` is the model's spelling), or "" when no
 /// readable candidate exists. Never corrects the path; see `suggestions` for the matching.
 async fn did_you_mean(ctx: &ToolContext, written: &str, path: &Path) -> String {
+    // [S103] The walk would be of the whole home.
+    if ctx.no_project {
+        return String::new();
+    }
     let named_parent = Path::new(written)
         .components()
         .filter(|c| matches!(c, Component::Normal(_)))
@@ -268,12 +276,22 @@ async fn ask(
 /// Ask `external_directory` (pattern `<dir>/*`) when `path` is outside the project root.
 /// `is_dir` says whether `path` itself is the directory to grant.
 async fn check_external(ctx: &ToolContext, path: &Path, is_dir: bool) -> Result<(), ToolError> {
-    // Compared on real paths: a symlink inside the project can point outside it.
+    match external_ask(ctx, path, is_dir) {
+        Some(ask) => ctx.permissions.ask(ask).await,
+        None => Ok(()),
+    }
+}
+
+/// The request of [`check_external`]; `None` inside the project.
+fn external_ask(ctx: &ToolContext, path: &Path, is_dir: bool) -> Option<PermissionAsk> {
+    // Compared on real paths: a symlink inside the project can point outside it. With no project
+    // nothing is inside, Haecceity's own empty folder neither.
     let real = real_path(path);
-    if let (Some(real), Some(root)) = (&real, real_path(&ctx.project_root))
+    if !ctx.no_project
+        && let (Some(real), Some(root)) = (&real, real_path(&ctx.project_root))
         && real.starts_with(root)
     {
-        return Ok(());
+        return None;
     }
     let path = real.as_deref().unwrap_or(path);
     let dir = if is_dir {
@@ -282,15 +300,35 @@ async fn check_external(ctx: &ToolContext, path: &Path, is_dir: bool) -> Result<
         path.parent().unwrap_or(path)
     };
     let pattern = format!("{}/*", dir.to_string_lossy().trim_end_matches('/'));
-    ask(
-        ctx,
-        keys::EXTERNAL_DIRECTORY,
-        vec![pattern.clone()],
-        vec![pattern],
-        serde_json::json!({ "filepath": path, "parentDir": dir }),
-    )
-    .await
+    let mut metadata = serde_json::json!({ "filepath": path, "parentDir": dir });
+    // SIDEBAR.md D9: a yes for the whole chat never covers the home or the person's keys.
+    // T148-001: nor a hidden folder of the home.
+    let once = (hae_config::places::once(dir).map(|o| o.as_str())).or_else(|| {
+        hae_config::places::reaches_hidden(&[dir.to_owned()], &ctx.project_root).then_some("hidden")
+    });
+    if let Some(once) = once {
+        metadata["once"] = once.into();
+    }
+    Some(PermissionAsk {
+        permission: keys::EXTERNAL_DIRECTORY.to_owned(),
+        always: if once.is_some() {
+            Vec::new()
+        } else {
+            vec![pattern.clone()]
+        },
+        patterns: vec![pattern],
+        metadata,
+    })
 }
+
+/// R24 ([S101]): in a chat with no folder, `real` is a folder no search goes through whole.
+fn not_searched(ctx: &ToolContext, real: &Path) -> bool {
+    ctx.no_project && hae_config::places::once(real).is_some_and(|once| once.is_private())
+}
+
+/// What `glob` and `grep` answer the model there, unasked.
+const NAME_A_FOLDER: &str =
+    "Name a folder: a chat with no folder does not search your whole home folder.";
 
 /// `path` with its symlinks resolved; a missing tail is kept as written. `None` when a link
 /// cannot be resolved (dangling or looping), so the caller must treat it as outside.
@@ -461,7 +499,7 @@ mod tests {
     /// T84-002: `write` and `edit` are the in-engine tools that change a file the model names, and
     /// both ask `edit` with it, which is where a protected place is judged (`hae-core`
     /// `permission::protected_edit`). A new tool here must be judged too, and tested in
-    /// `crates/hae/tests/isolation.rs` (the T84-002 tests) if it writes.
+    /// `crates/hae/tests/isolation.rs` `t84_every_file_tool_…` if it writes.
     #[test]
     fn the_built_in_tools_are_known() {
         let names: Vec<String> = super::all().iter().map(|t| t.name().to_owned()).collect();

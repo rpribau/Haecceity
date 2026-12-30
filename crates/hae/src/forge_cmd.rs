@@ -172,16 +172,15 @@ async fn check(loaded: &LoadedConfig, data_dir: &Path, host: &str, repo: Option<
             "config",
             "fail",
             format!(
-                "no forge.\"{shown_host}\" entry in your own config; for your own Gitea add \
-                 {{ \"kind\": \"gitea\", \"client_id\": \"…\", \"allow_private\": true, \
-                 \"ca_file\": \"…\" }} to it"
+                "{shown_host} is not in your forges; add your own Gitea in the web page (hae serve \
+                 --open): Settings › Team and forges › Add your own Gitea"
             ),
         )),
         _ if !matches!(kind.as_str(), "gitea" | "github") => rows.push(row(
             "config",
             "fail",
             format!(
-                "forge.\"{shown_host}\".kind is {}: Haecceity has no adapter for it (gitea or github)",
+                "{shown_host} is set as {}: Haecceity has no adapter for it (gitea or github)",
                 visible(&kind)
             ),
         )),
@@ -533,11 +532,11 @@ async fn gitea_login(
 
     let Some(client_id) = config.client_id.clone().filter(|c| !c.trim().is_empty()) else {
         bail!(
-            "no OAuth application is configured for {host} (forge.\"{host}\".client_id). An admin of \
-             that Gitea registers one once: Site administration › Applications, name \"Haecceity\", \
-             redirect URI http://127.0.0.1/callback, \"Confidential client\" off; then set \
-             forge.\"{host}\".client_id to its client id in your own config. Or sign in with a \
-             personal access token: hae forge login {host} --pat-env VAR",
+            "{host} has no sign-in app yet. An admin of that Gitea registers one once: Site \
+             administration › Applications, name \"Haecceity\", redirect URI \
+             http://127.0.0.1/callback, \"Confidential client\" off; then its client id goes in the \
+             web page (hae serve --open): Settings › Team and forges › {host} › Its sign-in app. Or \
+             sign in with a personal access token: hae forge login {host} --pat-env VAR",
             host = visible(host)
         );
     };
@@ -617,9 +616,10 @@ async fn login(
     // `adapter`'s kind rules; the sign-in itself uses no stored token and no cache.
     match hae_forge::adapter(host, Some(&plain), None) {
         Err(ForgeError::Unsupported) => bail!(
-            "{host} is not a forge Haecceity can sign in to yet: for your own Gitea set \
-             forge.\"{host}\".kind = \"gitea\" in your own config (hae forge check {host} says what \
-             else it needs); for GitHub Enterprise Server set it to \"github\"",
+            "{host} is not a forge Haecceity can sign in to yet: add your own Gitea in the web \
+             page (hae serve --open): Settings › Team and forges › Add your own Gitea (hae forge \
+             check {host} says what else it needs); for GitHub Enterprise Server \
+             set forge.\"{host}\".kind = \"github\" in your settings file",
             host = visible(host)
         ),
         other => drop(other.map_err(|e| anyhow::anyhow!(shown(&e)))?),
@@ -659,8 +659,8 @@ async fn login(
 
     let Some(client_id) = hae_forge::github::client_id(host, Some(&plain)) else {
         bail!(
-            "no OAuth app is configured for {host} (forge.{host}.client_id), so the device flow \
-             cannot start; sign in with a personal access token instead: \
+            "{host} has no sign-in app, so this sign-in cannot start; sign in with a personal \
+             access token instead: \
              hae forge login {host} --pat-env VAR",
             host = visible(host)
         );
@@ -793,7 +793,9 @@ fn status(loaded: &LoadedConfig, data_dir: &Path, json: bool) -> Result<ExitCode
             );
         } else {
             let state = if r["needs_sign_in"] == true {
-                format!("  needs sign-in (run hae forge login {host} again)")
+                format!(
+                    "  needs sign-in (web page: Settings › Team and forges › {host}, or hae forge login {host})"
+                )
             } else {
                 String::new()
             };

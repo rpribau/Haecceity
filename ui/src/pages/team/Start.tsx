@@ -4,8 +4,6 @@
 // (`/team people --forge`); nothing is written until the confirm (`--confirm <hash>`), which opens only after the plan
 // was drawn to its end and 300 ms passed, from the person's own pointer or key (Review's TrustGate). Every string the
 // engine sends (git author names, logins, a roster's names, a forge's words) is shown through `visible`, as text.
-import "../pages.css";
-import "./team.css";
 import { Fragment, useEffect, useRef, useState, type KeyboardEvent, type MouseEvent, type ReactNode } from "react";
 import { trustedOk } from "../../dialogs/gesture";
 import { Icon } from "../../icons/Icon";
@@ -15,6 +13,8 @@ import { controller } from "../../start";
 import { visible } from "../../text/visible";
 import { Gated } from "../Review";
 import { useAddGate } from "../settings/catalog/Recipe";
+import { SignIn } from "../settings/signin/SignIn";
+import { openAddGitea, openForge } from "../settings/team/Forges";
 import { parseCollaborators, parseDone, parsePlan, type Collaborators, type Refused, type TeamDone, type TeamPlan, type TeamStart, type Verb } from "./data";
 import { accountWords, addressProblem, confirmArgs, hostOf, planArgs, slugOf, W } from "./words";
 import { teamCommand } from "./state";
@@ -219,14 +219,11 @@ function Home({
           <Title>{W.unsupported.title(host)}</Title>
           {what}
           <p>{W.unsupported.body(host)}</p>
-          <p className="fine2">
-            {W.unsupported.gitea(host)}
-            <a href={W.unsupported.docs} target="_blank" rel="noreferrer">
-              {W.unsupported.giteaLink}
-            </a>
-            {W.unsupported.giteaEnd}
-          </p>
+          <p className="fine2">{W.unsupported.gitea(host)}</p>
           <div className="detail-actions">
+            <button type="button" className="btn btn-secondary btn-sm" onClick={openAddGitea}>
+              {W.unsupported.giteaAdd}
+            </button>
             <JoinLink onClick={toJoin} />
           </div>
           {people}
@@ -258,7 +255,7 @@ function Home({
           />
           <h3 className="team-sub">{W.signIn.title(host)}</h3>
           <p>{W.signIn.body}</p>
-          {s.sign_in && <Command text={s.sign_in} label={W.signIn.copy} />}
+          {s.forge && <SignIn what="forge" id={s.forge} onDone={reload} />}
           <div className="detail-actions">
             <button
               type="button"
@@ -270,6 +267,11 @@ function Home({
             >
               {W.signIn.again}
             </button>
+            {s.kind === "gitea" && s.forge && (
+              <button type="button" className="btn btn-ghost" onClick={() => openForge(s.forge!)}>
+                {W.signIn.settings}
+              </button>
+            )}
             <span className="grow" />
             <JoinLink onClick={toJoin} />
           </div>

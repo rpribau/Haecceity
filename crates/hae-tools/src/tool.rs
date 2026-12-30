@@ -7,7 +7,7 @@
 //! what Nemotron was tuned on; `tests/snapshots/registry__builtin_definitions.snap` pins them,
 //! so renaming one is a deliberate change.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
 use futures::future::BoxFuture;
@@ -76,6 +76,19 @@ pub struct PermissionAsk {
     pub metadata: serde_json::Value,
 }
 
+/// The file `write` or `edit` is about to replace, as it opened it (docs/design/REWIND.md §11.4).
+pub struct Replaced<'a> {
+    /// The real path of what was opened.
+    pub real: &'a Path,
+    pub existed: bool,
+    /// The file has more than one name (a hard link).
+    pub linked: bool,
+    /// Unix permission bits of the opened file.
+    pub mode: Option<u32>,
+    /// Its bytes, empty when it did not exist; `None`: it could not be read.
+    pub bytes: Option<&'a [u8]>,
+}
+
 /// Permission decision point, implemented by core.
 pub trait PermissionGate: Send + Sync {
     /// Resolve against the rules; may wait for the user. `Ok(())` = proceed; otherwise
@@ -90,10 +103,7 @@ pub trait PermissionGate: Send + Sync {
     /// Environment changes for a process the call starts in `dir` once its asks are through
     /// (`None`: removed): plan mode's git hardening, which pins git to the repository of that
     /// folder (T49-009, T108-001), and the session mark (T49-014).
-    fn child_env(
-        &self,
-        _dir: &std::path::Path,
-    ) -> Vec<(std::ffi::OsString, Option<std::ffi::OsString>)> {
+    fn child_env(&self, _dir: &Path) -> Vec<(std::ffi::OsString, Option<std::ffi::OsString>)> {
         Vec::new()
     }
 
@@ -103,11 +113,29 @@ pub trait PermissionGate: Send + Sync {
         hae_config::child::EnvReads::Allowed(Vec::new())
     }
 
+    /// Whether [`Self::ask`] would put this request to the person as the rules are now; `Err` where
+    /// they deny it. Nothing is asked. A gate without rules says no, so nothing is left unasked for
+    /// its sake.
+    fn would_ask(&self, _request: &PermissionAsk) -> Result<bool, ToolError> {
+        Ok(false)
+    }
+
     /// Asked with [`Self::ask`]'s `read` request before an error quotes a file the call opened
     /// for something else (T95-001); an ordinary file raises no question. The engine's gate judges
     /// it; a gate without rules has nothing to say.
     fn ask_quote(&self, _read: PermissionAsk) -> BoxFuture<'_, Result<(), ToolError>> {
         Box::pin(async { Ok(()) })
+    }
+
+    /// `write` and `edit` call this after their asks passed and before they write, with the file
+    /// as they opened it (REWIND.md D6). A gate that keeps nothing does nothing.
+    fn before_write<'a>(&'a self, _file: Replaced<'a>) -> BoxFuture<'a, ()> {
+        Box::pin(async {})
+    }
+
+    /// After the write: what was written. Not called when the write failed or was cut.
+    fn after_write<'a>(&'a self, _real: &'a Path, _bytes: &'a [u8]) -> BoxFuture<'a, ()> {
+        Box::pin(async {})
     }
 }
 
@@ -120,6 +148,9 @@ pub struct ToolContext {
     pub project_root: PathBuf,
     /// Base for relative paths and the default `bash` workdir.
     pub cwd: PathBuf,
+    /// A chat with no folder (SIDEBAR.md §3): `project_root` is Haecceity's own empty folder, `cwd`
+    /// the home. Every folder is outside, and nothing walks the whole home.
+    pub no_project: bool,
     pub cancel: CancellationToken,
     pub permissions: Arc<dyn PermissionGate>,
     /// The session todo list (`todowrite` replaces it; core emits `TodosUpdated`).

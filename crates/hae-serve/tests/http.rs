@@ -118,6 +118,108 @@ async fn row_sec_fetch_site_when_present() {
     }
 }
 
+/// T113-002: `--open` hands the browser a local file, from which the page's address is cross-site.
+/// Of every cross-site request only a tab's own visit to the bare page is answered, with what
+/// anybody on this machine gets.
+#[tokio::test]
+async fn a_cross_site_navigation_gets_the_page_only_at_the_bare_root() {
+    let s = start().await;
+    let page = s.get("/", "").await;
+    let mut served = 0;
+    for site in ["cross-site", "same-site", "weird"] {
+        for method in ["GET", "HEAD", "POST"] {
+            for path in [
+                "/",
+                "/?",
+                "/?session=x",
+                "/index.html",
+                "/licenses.txt",
+                "/pair",
+                "/ws",
+            ] {
+                for mode in ["navigate", "no-cors", "cors", "websocket", ""] {
+                    for dest in ["document", "iframe", "empty", "script", ""] {
+                        let line = |name: &str, value: &str| match value {
+                            "" => String::new(),
+                            _ => format!("Sec-Fetch-{name}: {value}\r\n"),
+                        };
+                        let what = format!("{method} {path} {site} {mode:?} {dest:?}");
+                        let r = s
+                            .send(&format!(
+                                "{method} {path} HTTP/1.1\r\nHost: {}\r\n{}{}{}\
+                                 Connection: close\r\n\r\n",
+                                s.host(),
+                                line("Site", site),
+                                line("Mode", mode),
+                                line("Dest", dest),
+                            ))
+                            .await;
+                        let the_one = (site, method, path, mode, dest)
+                            == ("cross-site", "GET", "/", "navigate", "document");
+                        assert_eq!(r.status, if the_one { 200 } else { 403 }, "{what}");
+                        if the_one {
+                            assert_eq!(r.body, page.body);
+                            assert_eq!(r.header("x-frame-options"), Some("DENY"));
+                            assert_eq!(r.header("cross-origin-opener-policy"), Some("same-origin"));
+                            served += 1;
+                        }
+                    }
+                }
+            }
+        }
+    }
+    assert_eq!(served, 1);
+    // The other checks come first, whatever it says of itself.
+    let visit =
+        "Sec-Fetch-Site: cross-site\r\nSec-Fetch-Mode: navigate\r\nSec-Fetch-Dest: document\r\n";
+    for origin in ["http://evil.example", "null"] {
+        let r = s.get("/", &format!("{visit}Origin: {origin}\r\n")).await;
+        assert_eq!(r.status, 403, "{origin}");
+    }
+    let r = s
+        .send(&format!(
+            "GET / HTTP/1.1\r\nHost: evil.example:{}\r\n{visit}Connection: close\r\n\r\n",
+            s.port
+        ))
+        .await;
+    assert_eq!(r.status, 421);
+}
+
+/// T113-002: the new case is not theirs, also with everything else right: the live secret, the
+/// exact origin, a navigation's headers.
+#[tokio::test]
+async fn pair_and_ws_still_refuse_cross_site() {
+    let s = start().await;
+    let link = s.server.new_link();
+    let secret = link.split("#pair=").nth(1).unwrap();
+    let body = serde_json::json!({ "secret": secret }).to_string();
+    let visit = "Sec-Fetch-Mode: navigate\r\nSec-Fetch-Dest: document\r\n";
+    for site in ["cross-site", "same-site", "none"] {
+        let r = s
+            .send(&format!(
+                "POST /pair HTTP/1.1\r\nHost: {}\r\nOrigin: {}\r\nSec-Fetch-Site: {site}\r\n{visit}\
+                 Content-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                s.host(),
+                s.origin(),
+                body.len()
+            ))
+            .await;
+        assert_eq!(r.status, 403, "/pair with {site}");
+        let r = s
+            .send(&format!(
+                "GET /ws HTTP/1.1\r\nHost: {}\r\nOrigin: {}\r\nSec-Fetch-Site: {site}\r\n{visit}\
+                 Connection: Upgrade\r\nUpgrade: websocket\r\nSec-WebSocket-Version: 13\r\n\
+                 Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n\r\n",
+                s.host(),
+                s.origin()
+            ))
+            .await;
+        assert_eq!(r.status, 403, "/ws with {site}");
+    }
+    // None of them used the secret up.
+    assert_eq!(s.pair(secret).await.status, 200);
+}
+
 #[tokio::test]
 async fn row_cors_never_sent_and_options_is_405() {
     let s = start().await;
@@ -174,6 +276,7 @@ async fn row_static_files_only_index_and_assets() {
     );
     for path in [
         "/index.html",
+        "/terminal.html",
         "/BUILD.json",
         "/THIRD-PARTY.json",
         "/THIRD-PARTY-NOTICES.txt",
@@ -245,7 +348,7 @@ async fn row_headers_on_every_response() {
     let csp = format!(
         "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:; \
          font-src 'self'; connect-src 'self' ws://127.0.0.1:{}; base-uri 'none'; form-action 'none'; \
-         frame-ancestors 'none'; require-trusted-types-for 'script'",
+         frame-ancestors 'none'; require-trusted-types-for 'script'; frame-src 'self'",
         s.port
     );
     let replies = [
@@ -271,6 +374,75 @@ async fn row_headers_on_every_response() {
         assert_eq!(r.header("referrer-policy"), Some("no-referrer"));
         assert!(r.header("set-cookie").is_none());
     }
+}
+
+/// TERMINAL-PANE.md §12.2, R4: one response of the server lets itself be framed, by this origin.
+#[tokio::test]
+async fn the_frame_has_its_own_policy_and_every_other_response_keeps_deny() {
+    let s = start().await;
+    let frame = s
+        .get("/terminal-frame", "Sec-Fetch-Site: same-origin\r\n")
+        .await;
+    assert_eq!(frame.status, 200);
+    assert_eq!(
+        frame.header("content-type"),
+        Some("text/html; charset=utf-8")
+    );
+    assert_eq!(frame.header("cache-control"), Some("no-cache"));
+    assert_eq!(
+        frame.header("content-security-policy"),
+        Some(
+            "default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; \
+             font-src 'self'; connect-src 'none'; base-uri 'none'; form-action 'none'; \
+             frame-ancestors 'self'; require-trusted-types-for 'script'"
+        )
+    );
+    assert_eq!(frame.header("x-frame-options"), Some("SAMEORIGIN"));
+    // the rest is what every response has
+    let page = s.get("/", "").await;
+    for name in &HEADERS[2..] {
+        assert!(frame.header(name).is_some(), "{name}");
+        assert_eq!(frame.header(name), page.header(name), "{name}");
+    }
+    let refused = |head: &str| format!("GET /terminal-frame HTTP/1.1\r\n{head}\r\n");
+    let others = [
+        page,
+        s.get("/licenses.txt", "").await,
+        s.get("/missing", "").await,
+        s.get("/terminal-frame/", "").await,
+        s.get("/terminal.html", "").await,
+        s.pair("wrong").await,
+        // refusals at the frame's own path
+        s.send(&refused("Host: evil.example\r\nConnection: close\r\n"))
+            .await,
+        s.get("/terminal-frame", "Origin: http://evil.example\r\n")
+            .await,
+        s.get("/terminal-frame", "Sec-Fetch-Site: cross-site\r\n")
+            .await,
+        s.send(&format!(
+            "POST /terminal-frame HTTP/1.1\r\nHost: {}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+            s.host()
+        ))
+        .await,
+    ];
+    for (i, r) in others.iter().enumerate() {
+        assert!(i < 2 || r.status >= 400, "{i}: {}", r.status);
+        assert_eq!(r.header("x-frame-options"), Some("DENY"), "{i}");
+        let csp = r.header("content-security-policy").unwrap();
+        assert!(csp.contains("frame-ancestors 'none'"), "{i}: {csp}");
+        assert!(!csp.contains("unsafe-inline"), "{i}: {csp}");
+    }
+}
+
+#[tokio::test]
+async fn the_page_may_frame_only_itself() {
+    let s = start().await;
+    let page = s.get("/", "").await;
+    let csp = page.header("content-security-policy").unwrap();
+    let framed: Vec<&str> = (csp.split(';').map(str::trim))
+        .filter(|d| d.starts_with("frame-src") || d.starts_with("child-src"))
+        .collect();
+    assert_eq!(framed, ["frame-src 'self'"], "{csp}");
 }
 
 #[tokio::test]

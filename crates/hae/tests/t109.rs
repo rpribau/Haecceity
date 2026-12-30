@@ -104,12 +104,24 @@ async fn t109_001_mcp_add_and_errors_print_no_secret() {
         (
             add(&[
                 "m",
+                "--literal",
                 "--",
                 "srv-made-up",
                 "-H",
                 "Authorization: Bearer madeupD",
             ]),
             0,
+        ),
+        // T85-005: a program's header with a token is refused without `--literal`.
+        (
+            add(&[
+                "n",
+                "--",
+                "srv-made-up",
+                "-H",
+                "Authorization: Bearer madeupI",
+            ]),
+            1,
         ),
         (
             add(&[

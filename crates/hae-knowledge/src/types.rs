@@ -882,6 +882,9 @@ pub struct Hunk {
 /// read by `made`): its value is the [`ChangeKind`] name; the edge's evidence `start`/`end` are
 /// the hunk's lines. A read's `touches` edge has no such key.
 pub const CHANGE_KEY: &str = "change";
+/// T133-003: the `extra` key of a git `Commit` that lists the changed files with no `touches` edge
+/// (hidden, ignored or deleted ones).
+pub const OTHER_FILES_KEY: &str = "other_files";
 /// What the engine's trace writes for a path outside the project: no file has it (T98-005).
 pub const OUTSIDE: &str = "<outside>";
 
@@ -903,7 +906,7 @@ pub mod unknown {
     pub const NOT_AMONG_READ: &str = "not among the commits read (the last 500, at the last build)";
     pub const CHATS_OFF: &str = concat!(
         crate::chat_word!(chats),
-        " are off (knowledge.chats.enabled)"
+        " are off (web page: Settings, Knowledge and chats)"
     );
     pub const JOURNAL_FULL: &str =
         concat!("the journal of that ", crate::chat_word!(chat), " is full");
@@ -965,6 +968,18 @@ pub struct MadeHunk {
 pub struct MadeCommit {
     pub commit: crate::query::NodeRef,
     pub how: How,
+    /// AR1: a `probable` commit that holds some of the chat's lines, proven by their fingerprints.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub partly: Option<Partly>,
+}
+
+/// AR1 (V0.3.2-PART-B.md §7.3): `runs` of the chat's `of` runs of lines are among the lines the
+/// commit added, `lines` in all.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Partly {
+    pub runs: u32,
+    pub of: u32,
+    pub lines: u32,
 }
 
 /// What [`crate::Store::forget_session`] deleted (§9.4 step 2).

@@ -14,6 +14,8 @@ serde.workspace = true
 serde_json = { workspace = true, features = ["preserve_order"] }
 jsonc-parser.workspace = true
 thiserror.workspace = true
+# ST1: `write::h` and `write::rev`
+sha2.workspace = true
 toml_edit.workspace = true
 url.workspace = true
 # T56-011: the key echoed in base64 (keys::echoes)
@@ -25,9 +27,11 @@ process-wrap.workspace = true
 
 # T60-002: `access(2)` to see what the person's own commands could replace
 [target.'cfg(unix)'.dependencies]
-nix = { version = "0.31", features = ["fs", "user"] }
+nix = { version = "0.31", features = ["fs", "hostname", "process", "signal", "user"] }
 
 [dev-dependencies]
+# T139-001: the one way the tests write a program and start it
+hae-testkit = { path = "../hae-testkit" }
 tempfile.workspace = true
 
 [lints]

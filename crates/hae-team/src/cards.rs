@@ -155,43 +155,14 @@ pub struct CardView {
 /// cut to [`CARD_BODY_MAX`]), the repository in the roster's scope, and a **refusal** when the
 /// text holds a credential shape (`hide_credentials(text) != text`): nothing is masked and sent.
 pub fn build_card(draft: &CardDraft<'_>, id: &str, created: &str) -> Result<CardView, String> {
-    let res = (draft.redact_labels.iter())
-        .map(|r| regex::Regex::new(r).map_err(|e| format!("team.redact_labels {r:?}: {e}")))
-        .collect::<Result<Vec<_>, _>>()?;
-    let clean = |text: &str| {
-        let mut t = hae_protocol::text::scrub(text, draft.secrets);
-        for re in &res {
-            t = re.replace_all(&t, "").into_owned();
-        }
-        t
-    };
-    let title = clean(draft.title)
-        .split_whitespace()
-        .collect::<Vec<_>>()
-        .join(" ");
-    if title.is_empty() {
-        return Err("a card needs a title".into());
-    }
-    if title.chars().count() > CARD_TITLE_MAX {
-        return Err(format!(
-            "a card's title is at most {CARD_TITLE_MAX} characters"
-        ));
-    }
-    let whole = clean(draft.body);
-    let mut body: String = whole.trim().chars().take(CARD_BODY_MAX).collect();
-    // T100-005: a cut is said to be one, within the cap every reader checks.
-    if whole.trim().chars().count() > CARD_BODY_MAX {
-        body.pop();
-        body.push('…');
-    }
-    for (what, text) in [("title", &title), ("body", &body)] {
-        if hae_protocol::text::hide_credentials(text) != *text {
-            return Err(format!(
-                "the card's {what} holds something shaped like a credential (a token, a key, a \
-                 password in a URL); take it out and try again"
-            ));
-        }
-    }
+    let (title, body) = clean(
+        "a card",
+        draft.title,
+        draft.body,
+        CARD_BODY_MAX,
+        draft.secrets,
+        draft.redact_labels,
+    )?;
     if let Some(repo) = draft.repository
         && !draft.scope.contains(repo)
     {
@@ -226,6 +197,59 @@ pub fn build_card(draft: &CardDraft<'_>, id: &str, created: &str) -> Result<Card
     })
 }
 
+/// `[A15]`, `[B7]` The title and the body as they may leave, of a card or of an issue on the
+/// forge (`what`: "a card", "an issue"): one line of at most [`CARD_TITLE_MAX`] characters and
+/// at most `body_max`, through `scrub` with `secrets` and through `redact_labels`. Refused, and
+/// nothing masked and sent, when either holds a credential shape.
+pub fn clean(
+    what: &str,
+    title: &str,
+    body: &str,
+    body_max: usize,
+    secrets: &[String],
+    redact_labels: &[String],
+) -> Result<(String, String), String> {
+    let res = (redact_labels.iter())
+        .map(|r| regex::Regex::new(r).map_err(|e| format!("{} {r:?}: {e}", crate::NEVER_WORDS)))
+        .collect::<Result<Vec<_>, _>>()?;
+    let clean = |text: &str| {
+        let mut t = hae_protocol::text::scrub(text, secrets);
+        for re in &res {
+            t = re.replace_all(&t, "").into_owned();
+        }
+        t
+    };
+    let title = clean(title)
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ");
+    if title.is_empty() {
+        return Err(format!("{what} needs a title"));
+    }
+    if title.chars().count() > CARD_TITLE_MAX {
+        return Err(format!(
+            "{what}'s title is at most {CARD_TITLE_MAX} characters"
+        ));
+    }
+    let whole = clean(body);
+    let mut body: String = whole.trim().chars().take(body_max).collect();
+    // T100-005: a cut is said to be one, within the cap every reader checks.
+    if whole.trim().chars().count() > body_max {
+        body.pop();
+        body.push('…');
+    }
+    let noun = what.rsplit(' ').next().unwrap_or(what);
+    for (field, text) in [("title", &title), ("body", &body)] {
+        if hae_protocol::text::hide_credentials(text) != *text {
+            return Err(format!(
+                "the {noun}'s {field} holds something shaped like a credential (a token, a key, a \
+                 password in a URL); take it out and try again"
+            ));
+        }
+    }
+    Ok((title, body))
+}
+
 /// `[A15]` The names of variables and the hosts a text holds, as lines shown under its box
 /// ("names the variable …", "names the host …"): the skill scanner's two findings, refusing
 /// nothing. A card's and a piece's (CH8).
@@ -251,21 +275,26 @@ pub fn named_lines(text: &str) -> Vec<String> {
     lines
 }
 
-/// What a confirm of `/card new` names: the card less its id and its time.
-fn card_hash(card: &CardFile) -> String {
+/// 12 hex of SHA-256 over `parts`: what a confirm sends back of what was shown.
+pub fn confirm_hash(parts: &[&str]) -> String {
     use sha2::{Digest, Sha256};
     let mut h = Sha256::new();
-    for part in [
-        card.title.as_str(),
-        card.body.as_str(),
-        card.author.as_str(),
-        card.repository.as_deref().unwrap_or(""),
-        card.from_session.as_deref().unwrap_or(""),
-    ] {
+    for part in parts {
         h.update(part.as_bytes());
         h.update([0]);
     }
     format!("{:x}", h.finalize())[..12].to_owned()
+}
+
+/// What a confirm of `/card new` names: the card less its id and its time.
+fn card_hash(card: &CardFile) -> String {
+    confirm_hash(&[
+        &card.title,
+        &card.body,
+        &card.author,
+        card.repository.as_deref().unwrap_or(""),
+        card.from_session.as_deref().unwrap_or(""),
+    ])
 }
 
 #[cfg(test)]

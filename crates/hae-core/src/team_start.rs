@@ -187,13 +187,17 @@ fn role_name(role: ForgeRole) -> &'static str {
     }
 }
 
+/// Where a person signs in to `host` (as shown): the page's place first.
+fn sign_in_first(host: &str) -> String {
+    format!(
+        "Sign in to {host} first: web page, Settings › Team and forges › Sign in, or hae forge login {host}"
+    )
+}
+
 /// The sentence for a forge failure: the product's, never the forge's words (T58-010).
 fn forge_refusal(e: &ForgeError, host: &str) -> Refused {
     match e {
-        ForgeError::NeedsLogin => Refused::new(
-            Reason::NotSignedIn,
-            format!("Sign in to {host} first, in a terminal: hae forge login {host}"),
-        ),
+        ForgeError::NeedsLogin => Refused::new(Reason::NotSignedIn, sign_in_first(host)),
         ForgeError::Unsupported => Refused::new(
             Reason::UnsupportedForge,
             format!("Teams work on GitHub and on your own Gitea; {host} is neither here"),
@@ -221,7 +225,7 @@ fn address(env: &Env, remote: &str) -> Result<Address, Refused> {
         return Err(Refused::new(
             Reason::UnsupportedForge,
             format!(
-                "{shown} must be the plain address: no user name, token, query or fragment in it (sign in with hae forge login instead)"
+                "{shown} must be the plain address: no user name, token, query or fragment in it (you sign in to a forge in Settings › Team and forges, or with hae forge login)"
             ),
         ));
     }
@@ -243,7 +247,7 @@ fn address(env: &Env, remote: &str) -> Result<Address, Refused> {
         Host::Unknown => Err(Refused::new(
             Reason::UnsupportedForge,
             format!(
-                "Teams work on GitHub and on your own Gitea. This repository is on {}; if it is a Gitea, it needs an entry in your config first (docs/TEAM.md, On your own Gitea)",
+                "Teams work on GitHub and on your own Gitea. This repository is on {}; if it is your own Gitea, add it first in the web page: Settings › Team and forges › Add your own Gitea",
                 visible(&slug.host)
             ),
         )),
@@ -298,10 +302,7 @@ pub fn plan(env: &Env, verb: Verb, remote: &str, lead_keys: &[String]) -> TeamPl
         None => {
             return bare(Refused::new(
                 Reason::NotSignedIn,
-                format!(
-                    "Sign in to {0} first, in a terminal: hae forge login {0}",
-                    visible(&a.entry)
-                ),
+                sign_in_first(&visible(&a.entry)),
             ));
         }
     };
@@ -384,10 +385,15 @@ pub fn plan(env: &Env, verb: Verb, remote: &str, lead_keys: &[String]) -> TeamPl
     if found == Found::Empty {
         branch = None;
     }
-    let scope = (verb == Verb::Start)
-        .then(|| hae_knowledge::extract::git::identity(env.project_root))
-        .flatten()
-        .and_then(|i| i.remote.map(|_| i.repository));
+    let scope = match (verb == Verb::Start).then(|| identity_now(env)) {
+        Some(Ok(id)) => id.and_then(|i| i.remote.map(|_| i.repository)),
+        // T134-009: not a plan with no scope, as if the project had no repository.
+        Some(Err(slow)) => {
+            blocked.get_or_insert(slow);
+            None
+        }
+        None => None,
+    };
     let configured = env.config.team.repository.as_deref();
     let same =
         |r: &str| hae_knowledge::normalize_remote(r) == hae_knowledge::normalize_remote(remote);
@@ -469,7 +475,7 @@ pub fn confirm(env: &Env, verb: Verb, remote: &str, lead_keys: &[String], hash: 
         Refused::new(
             Reason::PushRefused,
             format!(
-                "On {host}: nothing was written · On this machine: {machine} · Your config: unchanged"
+                "On {host}: nothing was written · On this machine: {machine} · Your settings: unchanged"
             ),
         )
     };
@@ -530,7 +536,7 @@ pub fn confirm(env: &Env, verb: Verb, remote: &str, lead_keys: &[String], hash: 
             let r = Refused::new(
                 Reason::ConfigFailed,
                 visible(&format!(
-                    "The team exists on {host} · {why} · Your config: unchanged"
+                    "The team exists on {host} · {why} · Your settings: unchanged"
                 )),
             );
             return Confirmed::DoneWithoutConfig(done, r);
@@ -603,7 +609,7 @@ pub fn confirm(env: &Env, verb: Verb, remote: &str, lead_keys: &[String], hash: 
                 0,
                 Next {
                     what: format!(
-                        "The team exists on {host}, and your config could not be written: add this line to {} by hand",
+                        "The team exists on {host}, and your settings file {} could not be written: add this line to it by hand",
                         done.config_file
                     ),
                     text: None,
@@ -614,7 +620,7 @@ pub fn confirm(env: &Env, verb: Verb, remote: &str, lead_keys: &[String], hash: 
             let r = Refused::new(
                 Reason::ConfigFailed,
                 format!(
-                    "The team exists on {host}; your config {} could not be written. Add {line} by hand",
+                    "The team exists on {host}; your settings file {} could not be written. Add {line} by hand",
                     done.config_file
                 ),
             );
@@ -623,26 +629,29 @@ pub fn confirm(env: &Env, verb: Verb, remote: &str, lead_keys: &[String], hash: 
     }
 }
 
+/// The project's identity; a slow git is said as one (T132-002, T134-009).
+fn identity_now(env: &Env) -> Result<Option<hae_knowledge::extract::git::Identity>, Refused> {
+    hae_knowledge::extract::git::identity_or_slow(env.project_root).map_err(|_| {
+        let why = hae_team::packet::Refusal::GitSlow.to_string();
+        Refused::new(Reason::Offline, why)
+    })
+}
+
 /// `/team people --forge`: the working repository's collaborators, asked on the click only,
 /// as the signed-in account; two pages at most, never kept.
 pub fn collaborators(env: &Env) -> Result<Collaborators, Refused> {
-    let id = hae_knowledge::extract::git::identity(env.project_root)
-        .and_then(|i| i.remote)
-        .ok_or_else(|| {
-            Refused::new(
-                Reason::UnsupportedForge,
-                "This folder's repository has no remote on a forge",
-            )
-        })?;
+    let id = identity_now(env)?.and_then(|i| i.remote).ok_or_else(|| {
+        Refused::new(
+            Reason::UnsupportedForge,
+            "This folder's repository has no remote on a forge",
+        )
+    })?;
     let a = address(env, &format!("https://{id}"))?;
     let host = visible(&a.slug.host);
     if signed_in(env.config, env.data_dir, &a.entry, &a.slug.host).is_none() {
         return Err(Refused::new(
             Reason::NotSignedIn,
-            format!(
-                "Sign in to {0} first, in a terminal: hae forge login {0}",
-                visible(&a.entry)
-            ),
+            sign_in_first(&visible(&a.entry)),
         ));
     }
     let adapter: std::sync::Arc<dyn Forge> =

@@ -1,0 +1,29 @@
+{"snapshot":{"seq":6,"slot":"s1","session_id":"ses_01","protocol":5,"settings":{"agent":"build","model":"nvidia/nemotron-3-ultra","thinking":true,"reasoning_budget":null},"mode":"manual","busy":true,"auto":false,"history":[],"turn":[{"seq":2,"event":{"type":"turn_started"}},{"seq":3,"event":{"type":"step_started","step":1}},{"seq":4,"event":{"type":"text_delta","text":"I'll run them."}},{"seq":5,"event":{"type":"tool_call_started","call":{"id":"call-1","name":"bash","arguments":"{\"command\":\"cargo test -p parser\"}"}}},{"seq":6,"event":{"type":"permission_requested","request":{"id":"perm-1","session_id":"ses_01","tool_call_id":"call-1","permission":"bash","patterns":["cargo test -p parser"],"always":["cargo test *"],"metadata":{"command":"cargo test -p parser"}}}}],"pending":[{"id":"perm-1","session_id":"ses_01","tool_call_id":"call-1","permission":"bash","patterns":["cargo test -p parser"],"always":["cargo test *"],"metadata":{"command":"cargo test -p parser"}}],"trust":[],"mcp":{},"todos":[]}}
+{"op":{"type":"permission_reply","request_id":"perm-1","reply":{"type":"reject","feedback":"use cargo nextest instead"}}}
+{"event":{"type":"permission_resolved","request_id":"perm-1","reply":{"type":"reject","feedback":"use cargo nextest instead"}}}
+{"event":{"type":"step_started","step":2}}
+{"event":{"type":"text_delta","text":"Switching to nextest."}}
+{"op":{"type":"command","name":"version","args":""}}
+{"event":{"type":"command_reply","name":"version","format":"plain","text":"hae 0.3.0\nprotocol 5","is_error":false}}
+{"event":{"type":"command_reply","name":"resume","format":"plain","text":"saved sessions, newest first:\n  1. Parser fix  (ses_00)\nresume one with /resume <n|id|title>","is_error":false,"data":{"sessions":[{"id":"ses_00","title":"Parser fix","updated_at":1765000000}]}}}
+{"op":{"type":"shutdown"}}
+{"snapshot":{"seq":2,"slot":"s1","session_id":"ses_00","protocol":5,"settings":{"agent":"build","model":"nvidia/nemotron-3-ultra","thinking":true,"reasoning_budget":null},"mode":"plan","busy":false,"auto":false,"history":[{"role":"user","content":"fix the parser"},{"role":"assistant","content":"Done."}],"turn":[],"pending":[],"trust":[],"mcp":{},"todos":[{"content":"fix the parser","status":"completed","priority":"high"}],"title":"Parser fix","usage":{"usage":{"prompt_tokens":100,"completion_tokens":5,"reasoning_tokens":0,"total_tokens":105},"context_window":131072}}}
+{"op":{"type":"user_input","text":"<b>run</b> the parser tests"}}
+{"event":{"type":"turn_started"}}
+{"snapshot":{"seq":40,"slot":"s1","session_id":"ses_01","protocol":5,"settings":{"agent":"build","model":"nvidia/nemotron-3-ultra","thinking":true,"reasoning_budget":null},"mode":"manual","busy":true,"auto":false,"history":[],"turn":[{"seq":31,"event":{"type":"turn_started"}},{"seq":40,"event":{"type":"text_delta","text":"Reading the files…"}}],"pending":[],"trust":[],"mcp":{},"todos":[]}}
+{"event":{"type":"turn_finished","reason":{"type":"completed"}}}
+{"op":{"type":"trust_decide","kind":"mcp","id":"docs","hash":"3f9a…c21","decision":"remember"}}
+{"event":{"type":"trust_resolved","kind":"mcp","id":"docs","decision":"remember"}}
+{"event":{"type":"trust_state","items":[{"item":{"id":"docs","sources":["hae.json"],"env_reads":[],"files":{},"cwd_resolved":null,"kind":"mcp","server":{"type":"local","command":["npx","docs-server"],"cwd":null,"environment":{},"timeout_ms":null,"enabled":true,"include":[],"exclude":[],"max_output_chars":null,"required":false}},"hash":"3f9a…c21","status":"remembered","changed":[],"content_not_bound":false,"request":{"id":"trust:mcp:docs","session_id":"ses_01","tool_call_id":null,"permission":"mcp_project_server","patterns":["docs"],"always":[],"metadata":{"kind":"mcp"}}}]}}
+{"event":{"type":"mcp_status_changed","server":"docs","status":{"type":"connected","tool_count":3}}}
+{"snapshot":{"seq":1,"slot":"s1","session_id":"ses_01","protocol":5,"settings":{"agent":"build","model":"nvidia/nemotron-3-ultra","thinking":true,"reasoning_budget":null},"mode":"manual","busy":false,"auto":false,"history":[],"turn":[],"pending":[],"trust":[],"mcp":{},"todos":[]}}
+{"event":{"type":"tool_call_started","call":{"id":"call-1","name":"bash","arguments":"{\"command\":\"cargo test -p parser\"}"}}}
+{"event":{"type":"permission_requested","request":{"id":"perm-1","session_id":"ses_01","tool_call_id":"call-1","permission":"bash","patterns":["cargo test -p parser"],"always":["cargo test *"],"metadata":{"command":"cargo test -p parser"}}}}
+{"event":{"type":"tool_call_finished","call_id":"call-1","title":"cargo test -p parser","output":"test result: ok. 12 passed; 0 failed","is_error":false}}
+{"event":{"type":"usage_updated","usage":{"prompt_tokens":5210,"completion_tokens":61,"reasoning_tokens":20,"total_tokens":5271},"context_window":131072}}
+{"event":{"type":"turn_verdict","verdict":{"evidence":"no_change","flags":[],"gaps":[],"last_change":null,"last_run":{"seq":1,"step":1,"path":null,"program":"cargo","exit":{"code":0}},"check":null,"changed_files":0,"flagged_paths":[],"backoff_ms":0,"tool_timeout_ms":0,"wall_ms":4210,"summary":"answered, nothing changed; ran cargo (exit 0)"}}}
+{"event":{"type":"session_started","protocol_version":5,"session_id":"ses_01","agent":"build","model":"nvidia/nemotron-3-ultra-550b-a55b","thinking":true,"reasoning_budget":null}}
+{"event":{"type":"mode_changed","mode":"auto"}}
+{"event":{"type":"tool_call_finished","call_id":"c1","title":"1 todos","output":"[\n  {\n    \"content\": \"check\",\n    \"status\": \"pending\",\n    \"priority\": \"high\"\n  }\n]","is_error":false,"metadata":{"todos":[{"content":"check","status":"pending","priority":"high"}]}}}
+{"event":{"type":"todos_updated","todos":[{"content":"check","status":"pending","priority":"high"}]}}
+{"event":{"type":"reasoning_delta","text":"Let me "}}

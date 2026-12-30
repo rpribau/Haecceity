@@ -1,17 +1,23 @@
 //! `/permissions`: the permission mode, the built-in asks every mode keeps (the floor) and the
-//! configured rules, project-layer rules marked `project`. Show only: no command adds a rule.
+//! configured rules, project-layer rules marked `project`, and what was answered "always".
+//! `/permissions revoke` takes such an answer back (docs/design/V0.3.2-PART-B.md §3.2): it only
+//! tightens, so it needs no person's gate. No command adds a rule.
+
+use std::sync::Arc;
 
 use hae_protocol::commands::{Busy, CommandDef, Group};
-use hae_protocol::{PermissionMode, PermissionRule, Ruleset};
+use hae_protocol::{PermissionMode, PermissionRule, Ruleset, visible};
 
 use super::{Builtin, CommandCtx, Reply};
-use crate::permission::default_ruleset;
+use crate::PermissionManager;
+use crate::permission::{Always, TakenBack, default_ruleset};
 use crate::run::lock;
 
 pub(super) const COMMAND: Builtin = Builtin {
     def: CommandDef {
         name: "permissions",
-        summary: "show the permission mode and rules",
+        summary: "show the permission mode and rules, and take back an \"always\"",
+        args: "[revoke <n>|all]",
         group: Group::Modes,
         busy: Busy::Now,
         ..CommandDef::DEFAULT
@@ -19,7 +25,91 @@ pub(super) const COMMAND: Builtin = Builtin {
     run: Some(run),
 };
 
-fn run(ctx: &CommandCtx, _: &str) -> Result<Reply, String> {
+const NONE: &str = "nothing is allowed for this chat beyond the rules";
+const CHAT: &str = "allowed for this chat (you answered \"always\")";
+const TRUST: &str = "allowed until Haecceity closes (you answered \"always\" to a trust question)";
+
+/// Every manager of the engine with its answers (`[B9]`): the chat's, then the one of the trust
+/// questions. A subagent's lives for one run and is left out.
+fn answers(ctx: &CommandCtx) -> Vec<(Arc<PermissionManager>, Vec<Always>)> {
+    let mut managers = lock(&ctx.permissions).clone();
+    managers.retain(|m| !m.is_child());
+    let mut last = managers.iter().map(|m| m.last_answer()).max().unwrap_or(0);
+    (managers.into_iter())
+        .map(|m| {
+            let list = m.approved_list(&mut last);
+            (m, list)
+        })
+        .collect()
+}
+
+fn run(ctx: &CommandCtx, args: &str) -> Result<Reply, String> {
+    match args.split_whitespace().collect::<Vec<_>>()[..] {
+        [] => show(ctx),
+        ["revoke", which] => revoke(ctx, which),
+        _ => Err("usage: /permissions [revoke <n>|all]".to_owned()),
+    }
+}
+
+fn revoke(ctx: &CommandCtx, which: &str) -> Result<Reply, String> {
+    let one = match which {
+        "all" => None,
+        n => Some(
+            n.parse::<u64>()
+                .map_err(|_| "usage: /permissions revoke <n>|all".to_owned())?,
+        ),
+    };
+    let mut revoked = Vec::new();
+    for (manager, list) in answers(ctx) {
+        for a in list.into_iter().filter(|a| one.is_none_or(|n| n == a.n)) {
+            let words = visible(&a.words);
+            let text = match manager.revoke(a.n) {
+                Some(TakenBack::Call { still: false }) => {
+                    format!("revoked: {words}; the next such call asks again")
+                }
+                Some(TakenBack::Call { still: true }) => format!(
+                    "revoked: {words}; a rule, the mode or another answer still allows such a call"
+                ),
+                Some(TakenBack::Trust) => format!(
+                    "revoked: {words}; its next start asks again. It is not stopped if it runs \
+                     now: /trust does that"
+                ),
+                None => continue,
+            };
+            revoked.push(serde_json::json!({ "n": a.n, "text": text }));
+        }
+    }
+    let texts: Vec<&str> = revoked.iter().filter_map(|r| r["text"].as_str()).collect();
+    match (texts.is_empty(), one) {
+        (true, Some(n)) => Err(format!(
+            "no answer {n} to take back; /permissions lists them"
+        )),
+        (true, None) => Ok(Reply::plain(NONE)),
+        _ => {
+            Ok(Reply::plain(texts.join("\n")).with_data(serde_json::json!({ "revoked": revoked })))
+        }
+    }
+}
+
+/// The answers under their two headings, as `/permissions` prints them.
+fn listed(always: &[Always]) -> String {
+    if always.is_empty() {
+        return NONE.to_owned();
+    }
+    let mut text = String::new();
+    for (title, trust) in [(CHAT, false), (TRUST, true)] {
+        let rows: Vec<&Always> = always.iter().filter(|a| a.trust == trust).collect();
+        if !rows.is_empty() {
+            text.push_str(&format!("{title}:\n"));
+        }
+        for a in rows {
+            text.push_str(&format!("  {}  {}\n", a.n, visible(&a.words)));
+        }
+    }
+    text + "take one back with /permissions revoke <n>, or all of them with /permissions revoke all"
+}
+
+fn show(ctx: &CommandCtx) -> Result<Reply, String> {
     let config = &ctx.loaded.config;
     let agent = ctx.live.agent.as_str();
     let agent_rules = config.agent.get(agent).map(|a| &a.permission.0);
@@ -61,7 +151,18 @@ fn run(ctx: &CommandCtx, _: &str) -> Result<Reply, String> {
             .collect::<Vec<_>>()
     };
     let start_mode = config.tui.permission_mode.unwrap_or(PermissionMode::Manual);
-    Ok(Reply::plain(text).with_data(serde_json::json!({
+    let always: Vec<Always> = answers(ctx)
+        .into_iter()
+        .flat_map(|(_, list)| list)
+        .collect();
+    let rows: Vec<_> = (always.iter())
+        .map(|a| serde_json::json!({ "n": a.n, "trust": a.trust, "what": visible(&a.words) }))
+        .collect();
+    let reply = format!("{text}\n{}", listed(&always));
+    Ok(Reply::plain(reply).with_data(serde_json::json!({
+        // The page shows this folded, and `always` as rows with a button.
+        "text": text,
+        "always": rows,
         "mode": lock(&ctx.mode).as_str(),
         "start_mode": start_mode.as_str(),
         "floor": floor.0,

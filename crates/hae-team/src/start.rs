@@ -54,6 +54,9 @@ pub struct TeamStart {
     pub signed_in: Option<SignedIn>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sign_in: Option<String>,
+    /// ST7c: the forge `sign_in` names, as the page signs in to it (`signin/start`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub forge: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub configured: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -103,6 +106,7 @@ pub fn start(r: &Reading) -> TeamStart {
         kind: None,
         signed_in: None,
         sign_in: None,
+        forge: None,
         configured: r.configured.as_deref().map(visible),
         suggested: None,
         new_repository: None,
@@ -141,6 +145,7 @@ pub fn start(r: &Reading) -> TeamStart {
     };
     out.kind = Some(kind);
     out.sign_in = Some(format!("hae forge login {}", visible(&web)));
+    out.forge = Some(visible(&web));
     out.suggested = Some(format!(
         "https://{}/{}/team-knowledge",
         visible(&web),
@@ -507,15 +512,10 @@ pub fn plan(l: &Looked) -> TeamPlan {
             place: Where::Config,
             what: match &l.configured_other {
                 Some(old) => format!(
-                    "In your config {}: \"team\": {{ \"repository\": \"{}\" }}; it replaces {} (one team per person).",
-                    l.config_file,
-                    l.repository,
+                    "Your settings will name this team, in place of {} (one team per person).",
                     visible(old)
                 ),
-                None => format!(
-                    "In your config {}: \"team\": {{ \"repository\": \"{}\" }}.",
-                    l.config_file, l.repository
-                ),
+                None => "Your settings will name this team.".to_owned(),
             },
             files: vec![l.config_file.clone()],
         });

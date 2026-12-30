@@ -3,7 +3,7 @@ mod common;
 use common::{Fixture, read};
 use hae_protocol::keys;
 use hae_tools::ToolError;
-use hae_tools::builtin::WriteTool;
+use hae_tools::builtin::{EditTool, WriteTool};
 use serde_json::json;
 
 #[tokio::test]
@@ -86,4 +86,120 @@ async fn write_outside_project_asks_external_directory_first() {
     );
     assert_eq!(fx.gate.permissions(), [keys::EXTERNAL_DIRECTORY]);
     assert!(!outside.exists());
+}
+
+/// RW1 (REWIND.md §11.4): the raw bytes, BOM and line endings as they were.
+#[tokio::test]
+async fn write_and_edit_hand_over_the_bytes_they_replace_after_the_ask_and_before_the_write() {
+    use std::os::unix::fs::PermissionsExt;
+    let fx = Fixture::new();
+    let path = fx.write("w.txt", "\u{feff}old\r\n");
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o640)).unwrap();
+    let edit = json!({"filePath": path, "oldString": "new", "newString": "newer"});
+    fx.run(&WriteTool, json!({"filePath": path, "content": "new\n"}))
+        .await
+        .unwrap();
+    fx.run(&EditTool, edit).await.unwrap();
+    fx.run(
+        &WriteTool,
+        json!({"filePath": "made/x.txt", "content": "x"}),
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        *fx.gate.writes.lock().unwrap(),
+        [
+            "before w.txt existed=true mode=640 linked=false asks=1 \"\\u{feff}old\\r\\n\" disk=\"\\u{feff}old\\r\\n\"",
+            "after w.txt \"\\u{feff}new\\r\\n\" disk=\"\\u{feff}new\\r\\n\"",
+            "before w.txt existed=true mode=640 linked=false asks=2 \"\\u{feff}new\\r\\n\" disk=\"\\u{feff}new\\r\\n\"",
+            "after w.txt \"\\u{feff}newer\\r\\n\" disk=\"\\u{feff}newer\\r\\n\"",
+            "before x.txt existed=false mode=0 linked=false asks=3 \"\" disk=\"\"",
+            "after x.txt \"x\" disk=\"x\"",
+        ]
+    );
+}
+
+#[tokio::test]
+async fn a_rejected_ask_hands_over_nothing() {
+    let fx = Fixture::new();
+    let path = fx.write("a.txt", "old");
+    fx.gate.reject.lock().unwrap().push(keys::EDIT.into());
+    let write = json!({"filePath": path, "content": "new"});
+    let edit = json!({"filePath": path, "oldString": "old", "newString": "new"});
+    assert!(fx.run(&WriteTool, write).await.is_err());
+    assert!(fx.run(&EditTool, edit).await.is_err());
+    assert_eq!(fx.gate.writes.lock().unwrap().len(), 0);
+}
+
+/// REWIND.md R2 (a): what was opened is written, wherever its name leads later.
+#[test]
+fn restore_opened_writes_through_what_was_opened() {
+    use hae_tools::builtin::restore_opened;
+    use std::os::unix::fs::{PermissionsExt, symlink};
+    let dir = tempfile::tempdir().unwrap();
+    let base = dir.path().canonicalize().unwrap();
+    let (file, other) = (base.join("a.txt"), base.join("other.txt"));
+    std::fs::write(&file, "two").unwrap();
+    std::fs::write(&other, "theirs").unwrap();
+    let at = restore_opened(&file).unwrap();
+    assert_eq!((at.real(), at.exists(), at.linked()), (&*file, true, false));
+    assert_eq!(at.read(2).unwrap(), b"tw");
+    std::fs::rename(&file, base.join("moved.txt")).unwrap();
+    symlink(&other, &file).unwrap();
+    at.write(b"one", Some(0o600)).unwrap();
+    assert_eq!(std::fs::read(base.join("moved.txt")).unwrap(), b"one");
+    assert_eq!(std::fs::read(&other).unwrap(), b"theirs");
+    // One replaced by a safe save is not written.
+    let at = restore_opened(&other).unwrap();
+    std::fs::rename(base.join("moved.txt"), &other).unwrap();
+    assert!(at.write(b"x", None).is_err());
+    assert_eq!(std::fs::read(&other).unwrap(), b"one");
+    // One that is made has the recorded bits, never set-user-id; a name that appeared is left.
+    let new = base.join("sub/new.sh");
+    let (first, second) = (restore_opened(&new).unwrap(), restore_opened(&new).unwrap());
+    assert!(!first.exists());
+    first.write(b"new", Some(0o4711)).unwrap();
+    assert_eq!(new.metadata().unwrap().permissions().mode() & 0o7777, 0o711);
+    assert!(second.write(b"x", None).is_err());
+    // Another name of the file is said.
+    std::fs::hard_link(&new, base.join("link")).unwrap();
+    assert!(restore_opened(&new).unwrap().linked());
+    assert!(restore_opened(&base).is_err(), "a folder");
+}
+
+#[test]
+fn restore_opened_removes_only_the_file_it_opened() {
+    use hae_tools::builtin::restore_opened;
+    use std::os::unix::fs::symlink;
+    let dir = tempfile::tempdir().unwrap();
+    let base = dir.path().canonicalize().unwrap();
+    let sub = base.join("sub");
+    std::fs::create_dir(&sub).unwrap();
+    let file = sub.join("a.txt");
+    std::fs::write(&file, "mine").unwrap();
+    restore_opened(&file).unwrap().remove().unwrap();
+    assert!(!file.exists());
+    assert!(restore_opened(&file).unwrap().remove().is_err(), "no file");
+    // Another file has the name now.
+    std::fs::write(&file, "mine").unwrap();
+    let at = restore_opened(&file).unwrap();
+    std::fs::rename(&file, sub.join("moved.txt")).unwrap();
+    std::fs::write(&file, "theirs").unwrap();
+    assert!(at.remove().is_err());
+    assert_eq!(std::fs::read(&file).unwrap(), b"theirs");
+    // A link has it, to the file itself.
+    let at = restore_opened(&file).unwrap();
+    std::fs::rename(&file, sub.join("moved.txt")).unwrap();
+    symlink(sub.join("moved.txt"), &file).unwrap();
+    assert!(at.remove().is_err());
+    assert!(file.is_symlink());
+    // The folder is another one now, reached through a link.
+    std::fs::remove_file(&file).unwrap();
+    std::fs::rename(sub.join("moved.txt"), &file).unwrap();
+    let at = restore_opened(&file).unwrap();
+    std::fs::rename(&sub, base.join("away")).unwrap();
+    symlink(base.join("away"), &sub).unwrap();
+    // The kernel says where the opened file is only when it is opened.
+    assert!(at.remove().is_err());
+    assert_eq!(std::fs::read(base.join("away/a.txt")).unwrap(), b"theirs");
 }

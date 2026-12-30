@@ -7,6 +7,7 @@ import { useStore } from "../state/store";
 import { slot } from "../state/store";
 import { controller } from "../start";
 import { visible } from "../text/visible";
+import { useWhose } from "./ChatPlace";
 
 function MenuButton() {
   return (
@@ -38,10 +39,14 @@ export function IsolationChip() {
 
 /** A place's header: its title (Review, Settings, Knowledge). */
 export function PlaceHeader({ title }: { title: string }) {
+  const whose = useWhose(title);
   return (
     <header className="band">
       <MenuButton />
-      <h1 className="band-title">{title}</h1>
+      <h1 className="band-title">
+        {title}
+        {whose}
+      </h1>
       <IsolationChip />
     </header>
   );

@@ -674,7 +674,12 @@ fn git_commits_touch_files() {
         .collect();
     let mut touches = touches;
     touches.sort();
-    // `gone.rs` no longer exists: no edge to it.
+    // `gone.rs` no longer exists: no edge to it, and the commit says its path (T133-003).
+    let added = commits.iter().find(|c| c.label == "change a, add gone");
+    assert_eq!(
+        added.unwrap().extra[hae_knowledge::OTHER_FILES_KEY],
+        serde_json::json!(["gone.rs"])
+    );
     assert_eq!(
         touches,
         [
@@ -834,6 +839,14 @@ fn languages_by_extension_and_config() {
         ("a.cc", Some(Language::Cpp)),
         ("a.HPP", Some(Language::Cpp)),
         ("a.cs", Some(Language::CSharp)),
+        ("a.java", Some(Language::Java)),
+        ("a.kt", Some(Language::Kotlin)),
+        ("build.gradle.kts", Some(Language::Kotlin)),
+        ("a.rb", Some(Language::Ruby)),
+        ("sub/Rakefile", Some(Language::Ruby)),
+        ("Gemfile", Some(Language::Ruby)),
+        ("a.php", Some(Language::Php)),
+        ("a.gradle", None),
         ("a.m", None),
         ("Makefile", None),
     ] {

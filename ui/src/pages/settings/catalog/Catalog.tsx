@@ -7,7 +7,6 @@ import { useEffect, useRef, useState, type FormEvent, type MouseEvent } from "re
 import type { CatalogEntry, CatalogSearchResult } from "../../../gen";
 import { trustedOk } from "../../../dialogs/gesture";
 import { Icon } from "../../../icons/Icon";
-import { CopyButton } from "../../../render/Code";
 import { toast } from "../../../state/app";
 import { ago, catalogView, DEFAULT_SOURCE, ownerOf, queryProblem, refusalWords, search, showScreen } from "../../../state/catalog";
 import { openPage } from "../../../state/dialogs";
@@ -15,9 +14,11 @@ import { useStore } from "../../../state/store";
 import { controller } from "../../../start";
 import { catalogRemove } from "../../../wire/client";
 import { visible, visibleLines } from "../../../text/visible";
-import { loadSettings } from "../data";
+import { loadSettings, settingsData } from "../data";
+import { SignIn } from "../signin/SignIn";
+import { Secrets } from "../tools/Secrets";
+import { fieldRow } from "../tools/servers";
 import { Recipe } from "./Recipe";
-import "./catalog.css";
 
 /** "‹ Connections", "‹ Results": back one step. */
 export function Back({ word, onBack }: { word: string; onBack: () => void }) {
@@ -111,7 +112,7 @@ function Search() {
       </form>
       <p className="fine2 cat-standing">
         Searching sends your search words to {source}
-        {v.source === DEFAULT_SOURCE ? ", unless mcp_catalog.url in your config names another registry" : ""}. Nothing is asked until you search.
+        {v.source === DEFAULT_SOURCE ? ", unless your settings name another registry" : ""}. Nothing is asked until you search.
       </p>
       <div className="cat-results" aria-live="polite" aria-busy={v.searching || undefined}>
         {v.searching ? (
@@ -151,7 +152,7 @@ function Search() {
 
 const LocalOnly = ({ count }: { count: number }) => (
   <p className="fine2">
-    {count} more need a program on this machine (npm, PyPI or a container). Add those in a terminal: <code>hae mcp add &lt;name&gt; -- &lt;command&gt;</code>.
+    {count} more need a program on this computer (npm, PyPI or a container). Install it, then add it with Add a server › A program on this computer.
   </p>
 );
 
@@ -247,6 +248,7 @@ export async function removeAdded(localName: string, e: MouseEvent): Promise<boo
 /** After an add: where it went, what it means for chats, the entry as written, Undo and New chat. */
 function Done() {
   const a = useStore(catalogView, (s) => s.added);
+  const needs = useStore(settingsData, (s) => (a ? fieldRow(s, a.local_name, "headers") : undefined));
   if (!a) return null;
   const local = visible(a.local_name);
   const undo = async (e: MouseEvent) => {
@@ -264,23 +266,17 @@ function Done() {
         It is in your MCP list, {visible(a.file)}. New chats can use it; this chat goes on without it.
       </p>
       {a.unset.length > 0 && (
-        <p className="note">
-          <b>{a.unset.map((u) => visible(u)).join(", ")} {a.unset.length === 1 ? "is" : "are"} not set. </b>
-          Set {a.unset.length === 1 ? "it" : "them"} where hae serve runs and restart hae serve; until then the server cannot connect.
-        </p>
+        <>
+          <h3>What it needs to sign in</h3>
+          <p className="fine2">Until its value is typed, the server cannot connect.</p>
+          {needs && <Secrets row={needs} server={a.local_name} blocked={null} />}
+        </>
       )}
       {a.signIn && (
         <>
-          <p className="panel-note">If it asks you to sign in, do it from a terminal:</p>
-          <div className="turn-error-cmd">
-            <pre>
-              <span className="prompt" aria-hidden="true">
-                ${" "}
-              </span>
-              hae mcp login {local}
-            </pre>
-            <CopyButton text={`hae mcp login ${a.local_name}`} label="Copy the sign-in command" />
-          </div>
+          <h3>Sign in</h3>
+          <p className="fine2">If this server asks you to sign in to the service behind it, do it here.</p>
+          <SignIn what="mcp" id={local} />
         </>
       )}
       <div className="code-block cat-entry">

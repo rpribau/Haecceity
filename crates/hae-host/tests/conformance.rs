@@ -42,7 +42,7 @@ impl View {
         for m in messages {
             match m {
                 Message::System { .. } => {}
-                Message::User { content } => view.rows.push(Row::User(content.clone())),
+                Message::User { content, .. } => view.rows.push(Row::User(content.clone())),
                 Message::Assistant {
                     content,
                     reasoning,
@@ -77,6 +77,7 @@ impl View {
                 self.queued.push_back(text.clone());
                 return;
             }
+            Notice::QueueChanged { .. } => unreachable!("no scenario changes the queue"),
             Notice::Event { event, .. } => event,
         };
         match event {
@@ -148,6 +149,8 @@ impl View {
                 seq: p.seq,
                 text: p.text.clone(),
                 queued: false,
+                steer: false,
+                attachments: Vec::new(),
             }))
             .collect();
         items.sort_by_key(Notice::seq);
@@ -242,7 +245,7 @@ async fn a_slot_numbers_the_engines_events_unchanged() {
                 normalize(&mut v, &rec.env.project().display().to_string());
                 Some(v)
             }
-            Notice::Prompt { .. } => None,
+            Notice::Prompt { .. } | Notice::QueueChanged { .. } => None,
         })
         .collect();
     let seqs: Vec<u64> = rec.notices.iter().map(Notice::seq).collect();
@@ -266,6 +269,8 @@ async fn a_slot_numbers_the_engines_events_unchanged() {
         headless: false,
         person: true,
         questions: true,
+        snippet_ask: false,
+        uploads: Default::default(),
     });
     let mut direct = Vec::new();
     let mut prompted = false;
@@ -294,6 +299,7 @@ async fn a_slot_numbers_the_engines_events_unchanged() {
                 .ops
                 .send(Op::UserInput {
                     text: "read notes".into(),
+                    attachments: Vec::new(),
                 })
                 .await
                 .unwrap();

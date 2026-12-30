@@ -87,7 +87,6 @@ async fn t48_016_the_models_tools_reach_the_forge_sign_in_token() {
 /// lands in the `store` file).
 #[tokio::test(flavor = "multi_thread")]
 async fn t48_020_the_team_clone_gives_the_forge_token_to_the_persons_credential_helper() {
-    use std::os::unix::fs::PermissionsExt;
     let p = Project::new();
     let forge = hae_fixture_forge::FakeForge::start().await;
     let token = hae_fixture_forge::ALICE_TOKEN;
@@ -137,8 +136,7 @@ async fn t48_020_the_team_clone_gives_the_forge_token_to_the_persons_credential_
          exit 128\n"
     );
     let git = bin.join("git");
-    std::fs::write(&git, script).unwrap();
-    std::fs::set_permissions(&git, std::fs::Permissions::from_mode(0o755)).unwrap();
+    hae_testkit::write_program(&git, script).unwrap();
     let path = format!("{}:{}", bin.display(), std::env::var("PATH").unwrap());
     let url = forge.url();
     let run = hae_env(

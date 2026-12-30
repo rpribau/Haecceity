@@ -1,0 +1,28 @@
+---
+source: crates/hae-tui/src/map_chat_tests.rs
+expression: "frame(&mut s, 80, 24, false)"
+---
+  Share with the team                              nothing is sent until enter
+
+  This piece would go to the team repository, signed as you:
+
+  {
+    "v": 1,
+    "author": "acct:git.acme.test/alice",
+    "kind": "note",
+    "text": "Retry three times before failing"
+  }
+  Everyone who can read git.acme.test/acme/team-knowledge will read it. A
+  withdrawn piece stays in that repository's history and in every clone
+  already made.
+
+
+
+
+
+
+
+
+
+▌ enter sign and share · esc cancel
+  manual · high                                                            hae

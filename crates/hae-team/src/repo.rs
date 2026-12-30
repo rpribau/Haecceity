@@ -4,9 +4,12 @@
 //!
 //! Every command here, like every read of the **code** repository, is built by
 //! `hae_knowledge::safe_git` (T49-001). The team clone's commands need the person's own
-//! credentials, so they run in its team scope (the person's global git config and environment,
-//! no system config, no repository key that names a program), plus the flags below; readers take
+//! credentials, so they run in its team scope (the person's environment, of their global git config
+//! the network settings only, no system config, no repository key that names a program; T134-005),
+//! plus the flags below; readers take
 //! file contents from the object store (`git show HEAD:<path>`), never from the working tree.
+
+use hae_knowledge::safe_git::Scope;
 
 /// Before the subcommand on every team-clone call. `file` is allowed besides `https` and `ssh`
 /// (TK0 amendment: a remote the person names may be a local path, and every test uses `file://`
@@ -28,6 +31,8 @@ pub const GIT_FLAGS: &[&str] = &[
 ];
 /// Set on every team-clone call (the rest of the environment is the user's).
 pub const GIT_ENV: &[(&str, &str)] = &[("GIT_TERMINAL_PROMPT", "0")];
+/// How long a finished git's output may stay open (T88-001): see [`run`].
+const PIPE_DRAIN: std::time::Duration = std::time::Duration::from_secs(10);
 /// The fetch's deadline (§5.5): offline is not an error.
 pub const FETCH_DEADLINE_SECS: u64 = 5;
 /// A sync's time budget (T10); the rest waits for the next sync.
@@ -247,12 +252,28 @@ impl Git {
 /// repository would undo the email hash pseudonym of §3.5. Git's commit time is still stamped.
 pub const COMMIT_AUTHOR: (&str, &str) = ("hae", "hae@users.noreply.invalid");
 
-/// Every team-clone command starts here: `hae_knowledge::safe_git` in its team scope (the
-/// person's global config and credentials, no system config, refused when the clone's own config
-/// names a program, every fixed-name program key overridden; T49-001).
-fn git_command(dir: &std::path::Path) -> crate::Result<std::process::Command> {
-    use hae_knowledge::safe_git;
-    safe_git::command(dir, safe_git::Scope::Team, &[]).map_err(|e| refuse(&e))
+/// Every team-clone command starts here: `hae_knowledge::safe_git` in a team scope (of the
+/// person's global config the network settings only, no system config, refused when the clone's own
+/// config names a program, every fixed-name program key overridden; T49-001, T134-005).
+fn git_command(dir: &std::path::Path, scope: Scope) -> crate::Result<std::process::Command> {
+    hae_knowledge::safe_git::command(dir, scope, &[]).map_err(|e| refuse(&e))
+}
+
+/// T134-005: whether `git` talks to its remote over `https`, the person's `url.<base>.insteadOf`
+/// applied, as git itself says. Only then is there a prompt for the sign-in to answer; over `ssh`
+/// or to a local repository git runs programs that hae did not choose, so it runs without it.
+fn over_https(cwd: &std::path::Path, git: &Git) -> crate::Result<bool> {
+    let ask: &[&str] = match git {
+        Git::Clone { remote, .. } | Git::ProbeClone { remote, .. } | Git::LsRemote { remote } => {
+            &["ls-remote", "--get-url", "--", remote]
+        }
+        Git::Fetch => &["ls-remote", "--get-url", REMOTE],
+        Git::Push { .. } => &["remote", "get-url", "--push", REMOTE],
+        _ => return Ok(false),
+    };
+    let out = (git_command(cwd, Scope::TeamRemote)?.args(ask).output())
+        .map_err(|e| crate::TeamError::Git(format!("cannot run git: {e}")))?;
+    Ok(out.stdout.starts_with(b"https://"))
 }
 
 /// Haecceity as its own `GIT_ASKPASS` for the team clone's network commands (§5.2, audit F13):
@@ -393,20 +414,28 @@ pub fn run(dir: Option<&std::path::Path>, git: &Git, deadline_secs: u64) -> crat
             .ok_or_else(|| refuse("a clone needs a folder"))?,
         (None, _) => return Err(refuse("git needs the team clone")),
     };
-    let mut command = git_command(&cwd)?;
-    // Held until git exits: the ticket's file goes with it.
-    let mut _ticket = None;
-    let mut host = None;
-    if matches!(
+    let askpass = ASKPASS.read().ok().and_then(|a| a.clone());
+    let network = matches!(
         git,
         Git::Clone { .. }
             | Git::Fetch
             | Git::Push { .. }
             | Git::LsRemote { .. }
             | Git::ProbeClone { .. }
-    ) && let Some(a) = ASKPASS.read().ok().and_then(|a| a.clone())
-    {
-        if let (Some(program), Some(tickets)) = (&a.program, &a.tickets) {
+    );
+    let askpass = askpass.filter(|_| network);
+    let signed_in = askpass.as_ref().is_some_and(|a| a.program.is_some()) && over_https(&cwd, git)?;
+    let scope = match signed_in {
+        true => Scope::TeamSignedIn,
+        false if network => Scope::TeamRemote,
+        false => Scope::Team,
+    };
+    let mut command = git_command(&cwd, scope)?;
+    // Held until git exits: the ticket's file goes with it.
+    let mut _ticket = None;
+    let mut host = None;
+    if let Some(a) = askpass {
+        if signed_in && let (Some(program), Some(tickets)) = (&a.program, &a.tickets) {
             let ticket = issue_ticket(tickets, &a.host)
                 .map_err(|e| crate::TeamError::Git(format!("cannot prepare git's sign-in: {e}")))?;
             command
@@ -438,13 +467,15 @@ pub fn run(dir: Option<&std::path::Path>, git: &Git, deadline_secs: u64) -> crat
         .spawn()
         .map_err(|e| crate::TeamError::Git(format!("cannot run git: {e}")))?;
     let pipe = |p: Option<Box<dyn Read + Send>>| {
+        let (tx, rx) = std::sync::mpsc::channel();
         std::thread::spawn(move || {
             let mut buf = Vec::new();
             if let Some(mut p) = p {
                 let _ = p.read_to_end(&mut buf);
             }
-            buf
-        })
+            let _ = tx.send(buf);
+        });
+        rx
     };
     let stdout = pipe(child.stdout.take().map(|p| Box::new(p) as _));
     let stderr = pipe(child.stderr.take().map(|p| Box::new(p) as _));
@@ -476,10 +507,17 @@ pub fn run(dir: Option<&std::path::Path>, git: &Git, deadline_secs: u64) -> crat
             Err(e) => return Err(crate::TeamError::Git(format!("cannot run git: {e}"))),
         }
     };
-    let (stdout, stderr) = (
-        stdout.join().unwrap_or_default(),
-        stderr.join().unwrap_or_default(),
-    );
+    // T88-001: git has exited, but a helper it started may still hold its output open; that
+    // wait is bounded too.
+    let drained = |rx: std::sync::mpsc::Receiver<Vec<u8>>| {
+        rx.recv_timeout(PIPE_DRAIN).map_err(|_| {
+            crate::TeamError::Git(format!(
+                "{} left its output open {PIPE_DRAIN:?} after it finished",
+                git.name()
+            ))
+        })
+    };
+    let (stdout, stderr) = (drained(stdout)?, drained(stderr)?);
     if !status.success() {
         let stderr = String::from_utf8_lossy(&stderr);
         // The line that says why (`! [rejected]`, `fatal:`, `error:`), else the first.
@@ -537,11 +575,12 @@ impl std::fmt::Display for Why {
         match self {
             Self::Certificate(Some(host)) => write!(
                 f,
-                "git does not trust {host}'s certificate: set forge.\"{host}\".ca_file, or git config \
-                 --global http.https://{host}/.sslCAInfo <root.pem>"
+                "git does not trust {host}'s certificate: choose its certificate in the web page \
+                 (Settings › Team and forges › {host}), or git config --global \
+                 http.https://{host}/.sslCAInfo <root.pem>"
             ),
             Self::Certificate(None) => f.write_str(
-                "git does not trust the forge's certificate: set ca_file in its forge entry",
+                "git does not trust the forge's certificate: choose it in the web page (Settings › Team and forges)",
             ),
             Self::Redirect(Some(host)) => {
                 write!(f, "{host} answered a redirect; redirects are not followed")
@@ -550,9 +589,12 @@ impl std::fmt::Display for Why {
                 f.write_str("the forge answered a redirect; redirects are not followed")
             }
             Self::SignIn(Some(host)) => {
-                write!(f, "needs sign-in (run hae forge login {host} again)")
+                write!(
+                    f,
+                    "needs sign-in (web page: Settings › Team and forges › {host}, or hae forge login {host})"
+                )
             }
-            Self::SignIn(None) => f.write_str("needs sign-in (run hae forge login again)"),
+            Self::SignIn(None) => f.write_str("needs sign-in (web page: Settings › Team and forges, or hae forge login)"),
             Self::NotFound => f.write_str("not found"),
             Self::Scope(scope) => write!(
                 f,
@@ -595,7 +637,7 @@ fn network_failure(stderr: &str, host: Option<&str>) -> Option<Why> {
 /// The host of the clone's `origin` when it is `https`: the host a certificate or sign-in advice
 /// names when the askpass does not carry one (T58-013).
 fn remote_host(dir: &std::path::Path) -> Option<String> {
-    let out = git_command(dir)
+    let out = git_command(dir, Scope::Team)
         .ok()?
         .args(["config", "--get", "remote.origin.url"])
         .output()
@@ -730,7 +772,7 @@ pub(crate) fn cat_many_ids(
     if paths.is_empty() {
         return Ok(out);
     }
-    let mut command = git_command(clone)?;
+    let mut command = git_command(clone, Scope::Team)?;
     let mut child = command
         .args(Git::CatFileBatch.args())
         .envs(GIT_ENV.iter().copied())
@@ -752,10 +794,11 @@ pub(crate) fn cat_many_ids(
         let _ = stdin.write_all(input.as_bytes());
     });
     let mut stdout = child.stdout.take().expect("piped");
-    let reader = std::thread::spawn(move || {
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
         let mut buf = Vec::new();
         let _ = stdout.read_to_end(&mut buf);
-        buf
+        let _ = tx.send(buf);
     });
     let start = std::time::Instant::now();
     loop {
@@ -771,8 +814,12 @@ pub(crate) fn cat_many_ids(
             }
         }
     }
+    // The writer ends at once: cat-file has exited, so its stdin has no reader left. T88-001: the
+    // output is bounded the same way as in [`run`].
     let _ = writer.join();
-    let buf = reader.join().unwrap_or_default();
+    let buf = rx.recv_timeout(PIPE_DRAIN).map_err(|_| {
+        crate::TeamError::Git("git cat-file left its output open after it finished".into())
+    })?;
     let mut at = 0;
     for p in paths.iter().filter(|p| !p.contains('\n')) {
         let Some(end) = buf[at..].iter().position(|b| *b == b'\n') else {
@@ -883,19 +930,25 @@ fn ensure_clone(team: &crate::TeamPaths) -> crate::Result<()> {
     if clone.join(".git").is_dir() {
         return Ok(());
     }
-    std::fs::create_dir_all(&team.dir).map_err(|source| crate::TeamError::Io {
-        path: team.dir.clone(),
+    // The clone folder itself, empty, before git (SANDBOX-CHILDREN.md §4.1 `writable`): git may
+    // write inside it, not make it in the read-only data folder.
+    std::fs::create_dir_all(&clone).map_err(|source| crate::TeamError::Io {
+        path: clone.clone(),
         source,
     })?;
-    run(
+    let cloned = run(
         None,
         &Git::Clone {
             remote: team.remote.clone(),
             dir: clone.to_string_lossy().into_owned(),
         },
         SYNC_BUDGET_SECS,
-    )?;
-    Ok(())
+    );
+    if cloned.is_err() {
+        // Nothing cloned leaves nothing (only an empty folder is removed).
+        let _ = std::fs::remove_dir(&clone);
+    }
+    cloned.map(drop)
 }
 
 /// This machine's publishing key, made (0600) when it has none. `true` when it was new.
@@ -1611,7 +1664,7 @@ mod tests {
         let text = said(cert, Some("git.home.arpa:3000")).unwrap();
         assert_eq!(
             text,
-            "git does not trust git.home.arpa:3000's certificate: set forge.\"git.home.arpa:3000\".ca_file, or git config --global http.https://git.home.arpa:3000/.sslCAInfo <root.pem>"
+            "git does not trust git.home.arpa:3000's certificate: choose its certificate in the web page (Settings › Team and forges › git.home.arpa:3000), or git config --global http.https://git.home.arpa:3000/.sslCAInfo <root.pem>"
         );
         assert!(!text.contains("sslVerify"));
         let gnutls = "fatal: unable to access 'https://git.home.arpa:3000/a/b.git/': server certificate verification failed. CAfile: none CRLfile: none";
@@ -1634,7 +1687,7 @@ mod tests {
                 Some("h")
             )
             .as_deref(),
-            Some("needs sign-in (run hae forge login h again)")
+            Some("needs sign-in (web page: Settings › Team and forges › h, or hae forge login h)")
         );
     }
 

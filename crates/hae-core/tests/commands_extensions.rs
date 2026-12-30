@@ -81,11 +81,16 @@ async fn lists_show_origins_and_mark_project_items() {
     let (text, data) = ask(&mut h, "agents").await;
     let lines: Vec<&str> = text.lines().collect();
     assert!(lines[0].starts_with("* build  primary  built-in"), "{text}");
+    // SUBAGENTS SA1: the built-in `explore` is listed like any subagent.
+    assert!(
+        lines[1].starts_with("  explore  subagent  built-in"),
+        "{text}"
+    );
     assert_eq!(
-        lines[1],
+        lines[2],
         "  fixer  primary  project [project]  a project agent"
     );
-    assert_eq!(lines[2], "  scout  subagent  user  reads code");
+    assert_eq!(lines[3], "  scout  subagent  user  reads code");
     assert_eq!(data["agents"][0]["current"], true);
 
     let (text, _) = ask(&mut h, "hooks").await;

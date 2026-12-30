@@ -1,0 +1,28 @@
+---
+source: crates/hae-tui/src/tests/rewind.rs
+expression: "frame(&mut s, 40, 24, false)"
+---
+  Answer 1.
+
+  Went back to before turn 2. 3 turns
+  are out of the chat; 5 files put
+  back, 4 not.
+    stays
+      CHANGELOG.md
+        changed since by you or a
+        command
+      crates/tamarind-cli/src/
+      upload.rs
+        changed since by you or a
+        command
+      .env.example
+        a .env file holds secrets, so
+        no copy of it is kept
+      .git/hooks/pre-commit
+        inside .git, which Haecceity
+        never changes
+  ctrl+z or /redo brings them back
+  until you send a message.
+
+▌ changelog and commit it.
+  manual · sonnet-5.6 · high       hae

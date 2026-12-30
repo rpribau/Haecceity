@@ -37,16 +37,11 @@ impl Fake {
             env!("CARGO_MANIFEST_DIR")
         );
         let claude = bin.join("claude");
-        std::fs::write(
+        hae_testkit::write_program(
             &claude,
             format!("#!/bin/sh\nexec python3 -I '{script}' \"$@\"\n"),
         )
         .unwrap();
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            std::fs::set_permissions(&claude, std::fs::Permissions::from_mode(0o755)).unwrap();
-        }
         let path = home.path().to_owned();
         // The fake is pinned and first on PATH: a test must never reach a real Claude Code (the
         // resolver also probes /opt/homebrew/bin and /usr/local/bin, as the original does).
@@ -206,9 +201,7 @@ async fn a_text_turn_runs_native_once_with_the_original_argv_and_env() {
             Message::System {
                 content: "You are Haecceity.".into(),
             },
-            Message::User {
-                content: "hi".into(),
-            },
+            Message::user("hi"),
         ]),
     )
     .await
@@ -217,7 +210,7 @@ async fn a_text_turn_runs_native_once_with_the_original_argv_and_env() {
     assert_eq!(events[1], ProviderEvent::TextDelta("He".into()));
     assert_eq!(events[2], ProviderEvent::TextDelta("llo".into()));
     assert!(
-        matches!(events[3], ProviderEvent::Usage(u) if u.prompt_tokens == 115 && u.completion_tokens == 7)
+        matches!(events[3], ProviderEvent::Usage(u) if u.prompt_tokens == 115 && u.cached_tokens == 100 && u.completion_tokens == 7)
     );
     assert_eq!(events[4], ProviderEvent::Finish(FinishReason::Stop));
 
@@ -291,9 +284,7 @@ async fn the_folder_native_names_is_one_the_agent_may_use() {
         .insert("TMPDIR".into(), temp.path().display().to_string());
     let server = upstream(ok(text_reply("Hello"))).await;
     for _ in 0..2 {
-        let user = Message::User {
-            content: "hi".into(),
-        };
+        let user = Message::user("hi");
         collect(&fake.provider(settings(&server)), request(vec![user]))
             .await
             .unwrap();
@@ -326,9 +317,7 @@ async fn the_folder_native_names_is_the_chats_own() {
     let server = upstream(ok(text_reply("Hello"))).await;
     let provider = fake.provider(settings(&server));
     for chat in ["ses_a", "ses_a", "ses_b", "../ses_c"] {
-        let mut request = request(vec![Message::User {
-            content: "hi".into(),
-        }]);
+        let mut request = request(vec![Message::user("hi")]);
         request.chat = chat.into();
         collect(&provider, request).await.unwrap();
     }
@@ -356,14 +345,9 @@ async fn a_tool_turn_is_admitted_once_and_native_recovery_is_denied() {
     fake.env.insert("FAKE_SECOND_REQUEST".into(), "1".into());
     let server = upstream(ok(tool_reply())).await;
     let p = fake.provider(settings(&server));
-    let events = collect(
-        &p,
-        request(vec![Message::User {
-            content: "read a.txt".into(),
-        }]),
-    )
-    .await
-    .unwrap();
+    let events = collect(&p, request(vec![Message::user("read a.txt")]))
+        .await
+        .unwrap();
     assert_eq!(
         events[0],
         ProviderEvent::ToolCall(ToolCall {
@@ -390,9 +374,7 @@ async fn a_tool_turn_is_admitted_once_and_native_recovery_is_denied() {
     // The next request replays the history: earlier frames are acknowledged without a query,
     // the tool_use goes back under its native name with Haecceity's result.
     let next = request(vec![
-        Message::User {
-            content: "read a.txt".into(),
-        },
+        Message::user("read a.txt"),
         Message::Assistant {
             content: None,
             reasoning: None,
@@ -428,6 +410,70 @@ async fn a_tool_turn_is_admitted_once_and_native_recovery_is_denied() {
     assert_eq!(body["messages"][2]["content"][0]["content"], "contents");
 }
 
+/// SUBAGENTS SA6 (`[B19]`, audit-2 row 13): a `/task` turn's history holds the harness's own
+/// `task` call with no thinking block, and the request may define no `task` tool (a small
+/// profile, `subagents.explore: "off"`). The fake CLI replays it as any tool turn: the call
+/// under its native name, Haecceity's result answering it by id.
+#[tokio::test]
+async fn a_harness_made_task_call_replays_through_the_cli() {
+    let _one = ONE_AT_A_TIME.lock().await;
+    let fake = Fake::new();
+    let id = "call_person_00112233aabbccdd";
+    let next = request(vec![
+        Message::user("Run this in the subagent explore and answer from its report:\nwhere is it?"),
+        Message::Assistant {
+            content: None,
+            reasoning: None,
+            tool_calls: vec![ToolCall {
+                id: id.into(),
+                name: "task".into(),
+                arguments: r#"{"prompt":"where is it?","subagent_type":"explore"}"#.into(),
+            }],
+        },
+        Message::Tool {
+            tool_call_id: id.into(),
+            content: "<task agent=\"explore\" status=\"completed\">src/a.rs:1</task>".into(),
+            is_error: false,
+            metadata: Value::Null,
+        },
+    ]);
+    assert!(next.tools.iter().all(|t| t.name != "task"));
+    let server = upstream(ok(text_reply("Done"))).await;
+    let p = fake.provider(settings(&server));
+    let events = collect(&p, next).await.unwrap();
+    assert_eq!(
+        events.last(),
+        Some(&ProviderEvent::Finish(FinishReason::Stop))
+    );
+    let run = fake.log().pop().unwrap();
+    assert_eq!(run["frames"][0]["shouldQuery"], false);
+    let call = &run["frames"][1]["message"]["content"][0];
+    assert_eq!(call["type"], "tool_use");
+    // Not offered in this request, so not mapped to a native `mcp__hae__` name: it goes back
+    // under its own (pinned here; see docs/design/notes/SUB-SA6.md, Known limits).
+    assert_eq!(call["name"], "task");
+    let answer = &run["frames"][2]["message"]["content"][0];
+    assert_eq!(answer["type"], "tool_result");
+    assert_eq!(answer["tool_use_id"], call["id"]);
+    let body: Value =
+        serde_json::from_slice(&server.received_requests().await.unwrap()[0].body).unwrap();
+    let sent = &body["messages"];
+    assert_eq!(sent[1]["content"][0]["type"], "tool_use");
+    assert!(
+        (sent[1]["content"].as_array().unwrap().iter()).all(|b| b["type"] != "thinking"),
+        "no thinking block to give back"
+    );
+    assert_eq!(
+        sent[2]["content"][0]["tool_use_id"],
+        sent[1]["content"][0]["id"]
+    );
+    assert!(
+        sent[2]["content"][0]["content"]
+            .to_string()
+            .contains("src/a.rs:1")
+    );
+}
+
 #[tokio::test]
 async fn a_native_sign_in_error_names_the_next_step() {
     let _one = ONE_AT_A_TIME.lock().await;
@@ -438,14 +484,9 @@ async fn a_native_sign_in_error_names_the_next_step() {
     );
     let server = upstream(ok(text_reply("Hello"))).await;
     let p = fake.provider(settings(&server));
-    let error = collect(
-        &p,
-        request(vec![Message::User {
-            content: "hi".into(),
-        }]),
-    )
-    .await
-    .unwrap_err();
+    let error = collect(&p, request(vec![Message::user("hi")]))
+        .await
+        .unwrap_err();
     let ProviderError::ModelUnavailable {
         status: 401,
         message,
@@ -475,9 +516,7 @@ async fn a_spent_plan_window_falls_back_and_a_throttle_retries() {
     let server = upstream(spent).await;
     let error = collect(
         &fake.provider(settings(&server)),
-        request(vec![Message::User {
-            content: "hi".into(),
-        }]),
+        request(vec![Message::user("hi")]),
     )
     .await
     .unwrap_err();
@@ -490,9 +529,7 @@ async fn a_spent_plan_window_falls_back_and_a_throttle_retries() {
     let server = upstream(throttle).await;
     let error = collect(
         &fake.provider(settings(&server)),
-        request(vec![Message::User {
-            content: "hi".into(),
-        }]),
+        request(vec![Message::user("hi")]),
     )
     .await
     .unwrap_err();
@@ -508,9 +545,7 @@ async fn refusals_before_spawn() {
     let fake = Fake::new();
     let server = upstream(ok(text_reply("Hello"))).await;
     let p = fake.provider(settings(&server));
-    let mut req = request(vec![Message::User {
-        content: "hi".into(),
-    }]);
+    let mut req = request(vec![Message::user("hi")]);
     req.model = "gpt-5.1".into();
     let error = collect(&p, req).await.unwrap_err();
     assert!(
@@ -526,9 +561,7 @@ async fn refusals_before_spawn() {
     );
     let error = collect(
         &fake.provider(settings(&server)),
-        request(vec![Message::User {
-            content: "hi".into(),
-        }]),
+        request(vec![Message::user("hi")]),
     )
     .await
     .unwrap_err();
@@ -539,9 +572,7 @@ async fn refusals_before_spawn() {
     let fake = Fake::new();
     let error = collect(
         &fake.provider(json!({"upstream_url": "http://not-loopback.example"})),
-        request(vec![Message::User {
-            content: "hi".into(),
-        }]),
+        request(vec![Message::user("hi")]),
     )
     .await
     .unwrap_err();
@@ -624,14 +655,9 @@ async fn ask_mode_refuses_while_the_account_spills() {
     );
     let server = upstream(ok(text_reply("Hello"))).await;
     let p = fake.provider(json!({"upstream_url": server.uri(), "extra_usage": "ask"}));
-    let error = collect(
-        &p,
-        request(vec![Message::User {
-            content: "hi".into(),
-        }]),
-    )
-    .await
-    .unwrap_err();
+    let error = collect(&p, request(vec![Message::user("hi")]))
+        .await
+        .unwrap_err();
     assert!(
         matches!(&error, ProviderError::ModelUnavailable { status: 429, message, .. }
             if message.starts_with("Claude plan limit reached (resets at 2099-01-01T00:00:00Z)")
@@ -663,14 +689,9 @@ async fn ask_mode_waits_for_a_slow_claude_code_before_refusing() {
     );
     let server = upstream(ok(text_reply("Hello"))).await;
     let p = fake.provider(json!({"upstream_url": server.uri(), "extra_usage": "ask"}));
-    let error = collect(
-        &p,
-        request(vec![Message::User {
-            content: "hi".into(),
-        }]),
-    )
-    .await
-    .unwrap_err();
+    let error = collect(&p, request(vec![Message::user("hi")]))
+        .await
+        .unwrap_err();
     assert!(
         matches!(&error, ProviderError::ModelUnavailable { status: 429, message, .. }
             if message.starts_with("Claude plan limit reached (resets at 2099-01-01T00:00:00Z)")),
@@ -691,9 +712,7 @@ async fn dropping_the_stream_kills_native() {
     let server = upstream(ok(text_reply("Hello"))).await;
     let p = fake.provider(settings(&server));
     let mut stream = p
-        .stream_chat(request(vec![Message::User {
-            content: "hi".into(),
-        }]))
+        .stream_chat(request(vec![Message::user("hi")]))
         .await
         .unwrap();
     assert_eq!(
@@ -751,9 +770,7 @@ async fn the_request_matches_the_original_and_a_parent_session_does_not_leak() {
             Message::System {
                 content: "You are Haecceity.".into(),
             },
-            Message::User {
-                content: "di hola".into(),
-            },
+            Message::user("di hola"),
         ]),
     )
     .await
@@ -956,13 +973,7 @@ async fn the_caller_setting_has_two_values_and_refuses_any_other() {
         let mut settings = settings;
         settings["upstream_url"] = json!(server.uri());
         let p = fake.provider(settings);
-        collect(
-            &p,
-            request(vec![Message::User {
-                content: "di hola".into(),
-            }]),
-        )
-        .await?;
+        collect(&p, request(vec![Message::user("di hola")])).await?;
         let run = fake.log().pop().unwrap();
         let sent = server.received_requests().await.unwrap();
         let body: Value = serde_json::from_slice(&sent[0].body).unwrap();
@@ -1070,9 +1081,7 @@ async fn xhigh_and_max_reach_the_cli_flag_and_the_body() {
         let fake = Fake::new();
         let server = upstream(ok(text_reply("Hello"))).await;
         let p = fake.provider(settings(&server));
-        let mut req = request(vec![Message::User {
-            content: "hi".into(),
-        }]);
+        let mut req = request(vec![Message::user("hi")]);
         req.model = "opus".into();
         req.reasoning.effort = Some(effort);
         collect(&p, req).await.unwrap();
@@ -1091,9 +1100,7 @@ async fn xhigh_and_max_reach_the_cli_flag_and_the_body() {
 async fn thinking_off_per_model_and_the_named_refusal() {
     let _one = ONE_AT_A_TIME.lock().await;
     let off = |model: &str| {
-        let mut req = request(vec![Message::User {
-            content: "summarise".into(),
-        }]);
+        let mut req = request(vec![Message::user("summarise")]);
         req.model = model.into();
         req.reasoning.effort = Some(hae_provider::Effort::None);
         req
@@ -1133,9 +1140,7 @@ async fn thinking_off_per_model_and_the_named_refusal() {
 async fn the_window_and_the_overflow_claude_code_reports() {
     let _one = ONE_AT_A_TIME.lock().await;
     let ask = || {
-        let mut req = request(vec![Message::User {
-            content: "hi".into(),
-        }]);
+        let mut req = request(vec![Message::user("hi")]);
         req.model = "claude-sonnet-5-6".into();
         req
     };
@@ -1159,4 +1164,35 @@ async fn the_window_and_the_overflow_claude_code_reports() {
         matches!(error, ProviderError::ContextOverflow { .. }),
         "{error:?}"
     );
+}
+
+/// 0.3.2 AT3a: the subscription path carries a person's picture in the frame it gives the CLI, and
+/// the diagnostic of the request says only how long it is.
+#[tokio::test]
+async fn the_frames_carry_the_picture_and_the_shape_log_does_not() {
+    let _one = ONE_AT_A_TIME.lock().await;
+    let mut fake = Fake::new();
+    let shape = fake.home.join("shape.jsonl");
+    fake.env
+        .insert("HAE_CLAUDE_SHAPE".into(), shape.display().to_string());
+    let server = upstream(ok(text_reply("Hello"))).await;
+    let data = "UElDVFVSRS1CWVRFUw==";
+    let picture = json!({"kind": "image", "name": "a.png", "picture": {
+        "media_type": "image/png", "width": 1, "height": 1, "bytes": 13,
+        "sha256": "00", "data": data }});
+    let message = Message::User {
+        content: "look\n\n[picture 1: \"a.png\"]".into(),
+        attachments: vec![serde_json::from_value(picture).unwrap()],
+        steer: false,
+        typed: None,
+    };
+    collect(&fake.provider(settings(&server)), request(vec![message]))
+        .await
+        .unwrap();
+    let frames = fake.log()[0]["frames"].to_string();
+    assert!(frames.contains(data), "{frames}");
+    assert!(frames.contains("\"type\":\"image\""), "{frames}");
+    let shape = std::fs::read_to_string(shape).unwrap();
+    assert!(shape.contains("\"image\""), "{shape}");
+    assert!(!shape.contains(data), "{shape}");
 }

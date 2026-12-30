@@ -18,8 +18,8 @@ use sha2::{Digest, Sha256};
 use crate::auth::{self, StoredToken};
 use crate::host::HostRule;
 use crate::{
-    BODY_HEAD_MAX, BODY_MAX, CACHE_DIR, ForgeError, ItemState, REFERENCES_MAX, RateLimit,
-    Reference, RepoSlug, WorkItem,
+    BODY_HEAD_MAX, BODY_MAX, CACHE_DIR, CreatedItem, ForgeError, ItemState, REFERENCES_MAX,
+    RateLimit, Reference, RepoSlug, WorkItem,
 };
 
 /// A 403/429 without a usable reset time blocks the host this long (seconds;
@@ -234,6 +234,21 @@ impl Rest {
         etag: Option<&str>,
         anonymous_ok: bool,
     ) -> Result<reqwest::Response, ForgeError> {
+        self.exchange(method, url, body, etag, anonymous_ok, false)
+            .await
+    }
+
+    /// [`Rest::send`]; with `creates`, a failure after which the forge may have done the work is
+    /// [`ForgeError::Unconfirmed`] (a request that never reached it is not).
+    async fn exchange(
+        &self,
+        method: reqwest::Method,
+        url: &str,
+        body: Option<&Value>,
+        etag: Option<&str>,
+        anonymous_ok: bool,
+        creates: bool,
+    ) -> Result<reqwest::Response, ForgeError> {
         let parsed = crate::host::check_url(url, &self.rule)?;
         if let Some(until) = self.blocked() {
             return Err(ForgeError::RateLimited(until));
@@ -262,7 +277,15 @@ impl Rest {
         if let Some(body) = body {
             request = request.json(body);
         }
-        let response = request.send().await.map_err(auth::transport)?;
+        let response = request.send().await.map_err(|e| {
+            if !creates || e.is_connect() {
+                return auth::transport(e);
+            }
+            ForgeError::Unconfirmed(match e.is_timeout() {
+                true => crate::NO_ANSWER.to_owned(),
+                false => "the connection to the forge ended before its answer".to_owned(),
+            })
+        })?;
         self.note_limits(response.headers());
         let status = response.status().as_u16();
         let safe = hae_protocol::text::safe_url(url);
@@ -293,6 +316,10 @@ impl Rest {
                 }
             }
             404 | 410 => Err(ForgeError::NotFound),
+            // A proxy's 502 or 504 says nothing of what the forge behind it did.
+            408 | 500..=599 if creates => Err(ForgeError::Unconfirmed(format!(
+                "the forge answered HTTP {status}"
+            ))),
             other => {
                 let text = String::from_utf8_lossy(&auth::capped(response, auth::BODY_MAX).await?)
                     .into_owned();
@@ -393,6 +420,30 @@ impl Rest {
             .map(drop)
     }
 
+    /// `POST …/issues` (GitHub and Gitea take and answer the same shape): one request, never
+    /// repeated. The answer is hostile: its number, and its page when that is on this host.
+    pub async fn create_issue(
+        &self,
+        url: &str,
+        title: &str,
+        body: &str,
+    ) -> Result<CreatedItem, ForgeError> {
+        let sent = serde_json::json!({"title": title, "body": body});
+        let response = self
+            .exchange(reqwest::Method::POST, url, Some(&sent), None, false, true)
+            .await?;
+        let answer = auth::capped(response, PAGE_MAX).await.unwrap_or_default();
+        let v: Value = serde_json::from_slice(&answer).unwrap_or_default();
+        let number = v["number"].as_u64().filter(|n| *n > 0).ok_or_else(|| {
+            ForgeError::Unconfirmed("the forge's answer names no issue".to_owned())
+        })?;
+        let url = v["html_url"].as_str().and_then(|u| own_page(&self.host, u));
+        Ok(CreatedItem {
+            number,
+            url: url.unwrap_or_default(),
+        })
+    }
+
     /// `/repos/<owner>/<name>` of a repository on this adapter's host; a slug on any other
     /// host is refused, so no read or write meant for one forge reaches another (T48-011). A
     /// repository key never carries a port (\[A11\]): the slug's host may be the forge host
@@ -450,6 +501,14 @@ fn prune(dir: &std::path::Path) {
             let _ = std::fs::remove_file(path);
         }
     }
+}
+
+/// `url` when it is a page on `host` itself (HTTPS, the same port), without what a URL hides.
+fn own_page(host: &str, url: &str) -> Option<String> {
+    let want = url::Url::parse(&format!("https://{host}/")).ok()?;
+    let got = url::Url::parse(url).ok()?;
+    let page = hae_protocol::text::safe_url(got.as_str());
+    (got.origin() == want.origin() && page.len() <= BODY_HEAD_MAX).then_some(page)
 }
 
 fn number(headers: &reqwest::header::HeaderMap, name: &str) -> Option<u64> {

@@ -1,0 +1,21 @@
+/* An unset wait says what it takes instead, so its field is as wide as those words. */
+.st-provsheet .st-num {
+  width: 176px;
+}
+
+/* Add a provider's three steps, the current one marked (not by colour alone). */
+.st-add-steps {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-1) var(--space-4);
+  margin: 0 0 var(--space-5);
+  padding: 0;
+  list-style: none;
+  color: var(--ink-3);
+  font-size: var(--t-meta);
+}
+
+.st-add-steps .st-step-on {
+  color: var(--ink);
+  font-weight: 500;
+}

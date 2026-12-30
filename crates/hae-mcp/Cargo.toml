@@ -35,6 +35,8 @@ rmcp = { workspace = true, features = [
 ] }
 
 [dev-dependencies]
+# T139-001: the one way the tests write a program and start it
+hae-testkit = { path = "../hae-testkit" }
 # 0.3.1 MC1 (coordinator-approved): the catalog tests run on the fixture registry through `Net::for_tests`
 hae-fixture-web = { path = "../hae-fixture-web" }
 hae-net = { workspace = true, features = ["test-support"] }

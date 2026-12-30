@@ -1,7 +1,7 @@
 # The web engine
 
-Haecceity has its own web search engine (alpha in 0.3.0). The model gets two tools, `web_search` and `webfetch`; you get
-`/web` in a chat and `hae web` in a terminal. Design: `design/WEB-ENGINE.md`. What the
+Haecceity has its own web search engine (alpha). The model gets two tools, `web_search` and `webfetch`; you get
+`/web` in a chat and `hae web` in a terminal. What the
 crawler's user agent promises to site owners: [`BOT.md`](BOT.md), published at <https://rpribau.github.io/haecceity-bot/> (its three files are in `docs/bot-page/`).
 
 ## What it is
@@ -25,7 +25,7 @@ run`'s stderr; in the web UI it shows as a "config:" line in the first chat):
 ```
 Web tools are on. A search sends your query to the public sites chosen for it (each result lists them) and keeps
 the pages it reads in a local index (<data_dir>/web/index). Nothing goes to Haecceity's authors or to a search
-company. /web for settings · "web": {"index": {"record": false}} stops recording · "web": {"enabled": false} turns it off.
+company. /web says how it is set · Settings › Web in the web page stops the recording or turns it off.
 ```
 
 It is shown once per data directory (the marker is `<data_dir>/web/notice-shown`).
@@ -77,11 +77,12 @@ toward its caller. Per search: at most 6 sources, 12 discovery requests, 8 page 
 | `redirected to <url>; call webfetch again with that URL to follow` | A URL the model typed went to another host; it must ask again, and the target is judged like any URL the model types (a redirect never makes it seen) |
 | `blocked by the site's bot protection; not retried. Open it in a browser.` | A challenge page, a CAPTCHA, a 403 or 418: never solved, never retried with another identity |
 | `rate-limited by <host>; try again after <n> s` | The site said too many requests |
+| `<host> asks for <n> s between requests (Crawl-delay); only one page of it was read` | In a search's `Skipped:` line: the site wants a longer wait than one read may take, so its other pages were left out |
 | `no network: <host> is unreachable (DNS or connect failed)` | Offline, a captive portal or a DNS outage: a network state, not "no source found" |
 | `this page needs JavaScript; see docs/MCP.md for the browser preset` | A JavaScript-only page and no fallback (`.md` twin, `<noscript>`, embedded data) worked: add the browser MCP preset |
 | `<host> is on your deny list` / `<host> is not on the allow list` | Your `web.deny_domains` / `web.allow_domains` |
 | `not a text page (<content-type>)` | Images, archives, binaries are not read |
-| `web is off (/web on, or "web": {"enabled": true})` | `web.enabled: false` or `/web off` |
+| `web is off (/web on for this chat, or Settings › Web in the web page)` | turned off in Settings › Web (`web.enabled: false`) or with `/web off` |
 | `limit reached: 8 web searches this turn; answer with what you have` | `web.limits` |
 
 Stack Exchange: without a key the API allows 300 requests per day **per IP address**, shared with everyone behind the
@@ -113,7 +114,7 @@ No model and no API key; the same engine, rules, cache, log and index as a chat.
 
 | Command | Does |
 |---|---|
-| `hae web search <query> [--category C] [--sources a,b] [--site H] [--recency R] [--no-read] [--json]` | As `/web search`; `--json` prints the result in the `/v1/search` schema (url, title, host, date, fetched, source, licence, passages) |
+| `hae web search <query> [--category C] [--sources a,b] [--site H] [--recency R] [--no-read] [--json]` | As `/web search`; `--json` prints the result in the `/v1/search` schema (url, title, host, date, fetched, source, licence, passages; `crates/hae-search/schema/search-v1.schema.json`) |
 | `hae web fetch <url> [--query Q] [--format markdown\|text\|html]` | As `/web fetch`; `html` is the sanitised DOM, never the raw bytes |
 | `hae web sources [--check]` | The source table; `--check` sends one request to each usable source (its `robots.txt` first), with that source's own probe input (a package name, an RFC number, a URL or a CVE id where its rule needs one, else the text `hae`), and prints per source: `ok`; `fail (why)` for a refused probe, a failed answer or a broken mapping; `slow (no answer within 6 s)` for a timeout, which is not a failure; or `skipped (why)` for a source that is off, unkeyed, in backoff, refused by your lists, or answered from the local index (nothing is sent). Exit 1 when any failed |
 | `hae web log [--last N] [--clear]` | The request log file (below), the last N records (default 50); `--clear` deletes it and its rotated copy |
@@ -136,6 +137,20 @@ No model and no API key; the same engine, rules, cache, log and index as a chat.
 
 ## Config
 
+**In the page:** `hae serve --open`, then **Settings › Web**. A change that lets the agent read more asks first.
+
+| In the page | In the settings file (`web.…`) |
+|---|---|
+| Search the web and read pages | `enabled` |
+| Only these sites, Never these sites | `allow_domains`, `deny_domains` |
+| Searches in one turn, Searches in one chat, Pages read in one turn | `limits.*` |
+| Where it searches | `sources.<id>.enabled` |
+| Remember the pages it read | `index.record` |
+| Not in the page yet: the longest wait, the space used, the background reader, your own server, the request list, the language | `fetch`, `cache`, `index.max_gb`, `crawl`, `server`, `log`, `lang` |
+| Never in the page: a source's key variable | `sources.<id>.key_env` |
+
+**In the file instead**, your own `~/.config/hae/hae.jsonc`:
+
 ```jsonc
 "web": {
   "enabled": true,
@@ -153,7 +168,7 @@ No model and no API key; the same engine, rules, cache, log and index as a chat.
 }
 ```
 
-**A change to `web` in a config file applies at the next start of Haecceity** (the TUI, `hae serve`, `hae
+**A change to the web settings, in the page or the file, applies at the next start of Haecceity** (the TUI, `hae serve`, `hae
 run`): one engine is built per process, so every chat shares one per-host rate limit. `/web on|off` is the live switch,
 per session.
 
@@ -179,9 +194,12 @@ sent only to that source's own host, dropped on any redirect to another host, an
 | A page or file URL | That page's host (and the Wayback Machine's API for a dead link) |
 | Feed requests | The feed hosts of the chosen groups (no query is sent; matching is done on your machine) |
 | Host names | Your DNS resolver; your network provider sees which hosts were contacted |
-| With `web.server.url` | Every query also goes to that server (`/web` says so). It must be `https` or loopback |
+| With `web.server.url` | Every query also goes to that server (`/web` says so). It must be `https` or loopback; any other address is not used, and the start and `/web` say so |
 | The MCP registry (0.3.1, the web UI's **Add a server** only) | `registry.modelcontextprotocol.io` (or `mcp_catalog.url`), only when you submit a search or open a server: your search words or the server's name and version, the time, your IP address and the client's name and version (`Haecceity-Fetch/<version>`). Never in the background; nothing the registry lists is fetched |
 | Never | Telemetry, Haecceity's authors, any search company, any e-mail address |
+
+This table is the web engine's. Outside it, Haecceity asks github.com once a day whether a new version is out
+([Privacy](site/en/privacy.md#the-question-about-new-versions)).
 
 Requests come from **your own IP address**. Sites see a declared bot from an ordinary connection: one that verifies
 bots by IP may block or challenge it, and Haecceity's answer is to tell you, never to hide. Per-IP quotas (Stack
@@ -203,6 +221,10 @@ Off by default. It only follows what your own sessions read: those pages, their 
 their hosts; never a downloaded list, never a feed list shipped in the binary. It runs under `HaecceityBot`, records
 into your local index and needs `index.record: true`. Start it by hand (`hae web crawl --for 30m`, `/web crawl
 30`) or set `"crawl": {"background": true}`. Budgets: 2,000 requests a day, 200 per host.
+Two crawlers on one list (two processes) never ask for the same page twice, but each keeps its own waits per site.
+
+One process at a time writes the local index. A second Haecceity searches it, and records its own pages again from the next
+page it reads after the first one's end.
 
 ## Running a server
 
@@ -257,18 +279,20 @@ logged with its key's name). Haecceity does not make these decisions for them. T
 - **"blocked by the site's bot protection"**: a challenge or CAPTCHA. Never solved, never retried as a browser. The
   host is left alone for an hour.
 - **JavaScript-only pages**: add the browser preset of [`MCP.md`](MCP.md) ("Presets: web search and a browser").
-- **"rate-limited" or a source `skipped`**: wait; `/web sources` says until when.
+- **"rate-limited" or a source `skipped`**: wait; `/web sources` says until when. Sources on one host share its slowest
+  rate. These waits, failures and quotas are kept per process: a second Haecceity beside this one does not know them.
 - **Stack Exchange `today's API quota is used up`**: the 300-per-IP daily quota is spent (maybe by someone else on
   your network); it resets at 00:00 UTC.
 - **"no network"**: check the connection; it is not "nothing found".
-- **The web tools are missing**: `/web` says whether they are off for the session or in the config; a project's
+- **The web tools are missing**: `/web` says whether they are off for the session or in your settings (Settings › Web
+  turns them on); a project's
   `"web": {"enabled": false}` turns them off and you cannot turn them on from that project's config (`/web on` can,
   for the session).
 - **What did it send?** `/web log` (this process) and `hae web log` (the file).
 
 ## Quality: expected, not measured
 
-No live run was allowed before 0.3.0; 0.3.1 measures this table. Until then these are expectations.
+This table has not been measured with a real model yet: these are expectations.
 
 | Query type (example) | Expected against Claude Code's search (unmeasured) | Why |
 |---|---|---|

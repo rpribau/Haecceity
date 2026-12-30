@@ -214,7 +214,7 @@ Counts are over all 26 runs. Quotes come from `eval/results/<run>/<task>/events.
    `<total_lines>N</total_lines>`, so models don't take it for file text. *Evidence:* Bolt py-feature steps 16-18.
 
 8. **Cap reasoning for Lightning.** Set a per-model `reasoning_budget` (e.g. 2048, honoured per
-   docs/research/nemotron.md §4) or enable thinking only on the first step and after tool errors. *Evidence:* mode 8
+   the Nemotron research note, §4) or enable thinking only on the first step and after tool errors. *Evidence:* mode 8
    (14k-character single-step reasoning, 2× Ultra's wall time).
 
 9. **Tighten the stop condition in the prompt.** Add: "When the verify command passes, reply with a short summary. Do
@@ -232,9 +232,9 @@ Bolt). A temperature/thinking sweep on a harder suite is the next experiment.
 
 | ID | Severity | Summary | Failing test |
 |---|---|---|---|
-| T2-001 (`docs/bugs/T2-001.md`) | high | fuzzy `edit` fallback drops the matched lines' indentation | `crates/nemo-tools/tests/eval_bugs.rs::fuzzy_edit_keeps_indentation_of_matched_lines` |
-| T2-002 (`docs/bugs/T2-002.md`) | medium | max-steps step returns raw `<tool_call>` markup instead of a summary | repro via `eval/run.sh --steps 3 rust-fix` (needs API) |
-| T2-003 (`docs/bugs/T2-003.md`) | low | "newString is already in the file" hint fires on unrelated substrings | `crates/nemo-tools/tests/eval_bugs.rs::not_found_hint_ignores_unrelated_occurrence_of_new_string` |
+| T2-001 | high | fuzzy `edit` fallback drops the matched lines' indentation | `crates/nemo-tools/tests/eval_bugs.rs::fuzzy_edit_keeps_indentation_of_matched_lines` |
+| T2-002 | medium | max-steps step returns raw `<tool_call>` markup instead of a summary | repro via `eval/run.sh --steps 3 rust-fix` (needs API) |
+| T2-003 | low | "newString is already in the file" hint fires on unrelated substrings | `crates/nemo-tools/tests/eval_bugs.rs::not_found_hint_ignores_unrelated_occurrence_of_new_string` |
 
 ## Reproduce
 

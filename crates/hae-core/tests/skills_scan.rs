@@ -138,7 +138,11 @@ async fn turn(
     reply: PermissionReply,
     asked: &mut Vec<PermissionRequest>,
 ) -> Vec<AgentEvent> {
-    h.send(Op::UserInput { text: "go".into() }).await;
+    h.send(Op::UserInput {
+        text: "go".into(),
+        attachments: Vec::new(),
+    })
+    .await;
     tokio::time::timeout(
         Duration::from_secs(20),
         h.collect(&mut |e| match e {
@@ -247,6 +251,7 @@ async fn findings_on_the_trust_screen_then_approval_then_a_changed_script_asks_a
     h.send(Op::RunCommand {
         name: "quotes".into(),
         arguments: "AAPL".into(),
+        attachments: Vec::new(),
     })
     .await;
     let events = h.collect(&mut |_| Vec::new()).await;

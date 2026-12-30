@@ -1,0 +1,4 @@
+# T112: no test reads or writes the person's HOME. cargo runs every program it starts through this
+# script, which gives a test program an empty HOME of its own and leaves `cargo run` as it is.
+[target.'cfg(unix)']
+runner = "scripts/test-home.sh"

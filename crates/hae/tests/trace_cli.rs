@@ -56,6 +56,47 @@ turn step class  exit       command or path
     );
 }
 
+/// SUBAGENTS §9.3: a `subagent` record is one row, `[sub explore ro 7 steps 41 s]`; an older
+/// record without the fields still reads.
+#[test]
+fn show_prints_a_row_per_subagent() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("t.jsonl");
+    let trace = r#"{"v":1,"session":"ses_t","model":"m","agent":"build","protocol_version":5,"started_at":0}
+{"kind":"subagent","turn":1,"step":2,"call_id":"t","session":"ses_c","end":"completed","evidence":"no_change","agent":"explore","read_only":true,"steps":7,"prompt_tokens":1,"completion_tokens":1,"seconds":41}
+{"kind":"subagent","turn":1,"step":3,"call_id":"u","session":"ses_d","end":"max_steps","evidence":null,"agent":"re\u001b[31mview"}
+{"kind":"subagent","turn":2,"step":1,"call_id":"v","session":"ses_e","end":"completed","evidence":null}
+"#;
+    std::fs::write(&path, trace).unwrap();
+    let table = stdout(hae(&["trace", "show", path.to_str().unwrap()], dir.path()));
+    assert_eq!(
+        table,
+        "\
+turn step class  exit       command or path
+1    2    task   completed  [sub explore ro 7 steps 41 s]
+1    3    task   max_steps  [sub re\\u{1b}[31mview 0 steps 0 s]
+2    1    task   completed  [sub subagent 0 steps 0 s]
+"
+    );
+}
+
+/// 0.3.2 RW2 (REWIND.md §6.2): a turn the person went back over is marked and its rows stay.
+#[test]
+fn show_marks_a_turn_that_left_the_chat() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("t.jsonl");
+    let rewind = r#"{"kind":"rewind","turn":1,"from":2,"cut":2,"what":"chat","turns":1,"back":0,"left":0,"ts":1}"#;
+    let show = |trace: String| {
+        std::fs::write(&path, trace).unwrap();
+        stdout(hae(&["trace", "show", path.to_str().unwrap()], dir.path()))
+    };
+    let whole = show(TRACE.to_owned());
+    let table = show(format!("{TRACE}{rewind}\n"));
+    assert!(!whole.contains("left the chat"), "{whole}");
+    assert_eq!(table.replace("2    left the chat\n", ""), whole);
+    assert_eq!(table.matches("left the chat").count(), 1, "{table}");
+}
+
 #[test]
 fn replay_recomputes_each_turn_from_a_trace_file_or_an_event_stream() {
     let dir = tempfile::tempdir().unwrap();

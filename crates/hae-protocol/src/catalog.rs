@@ -30,6 +30,9 @@ pub struct ModelChoice {
     /// names an alias still finds its row.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub aliases: Vec<String>,
+    /// 0.3.2: whether the model reads pictures. Absent: not known.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub images: Option<bool>,
 }
 
 impl ModelChoice {
@@ -77,6 +80,9 @@ pub struct CommandInfo {
     pub busy: Busy,
     #[serde(default)]
     pub hidden: bool,
+    /// 0.3.2: a prompt snippet of the person (`snippets/<name>.md`): text only, no program.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub snippet: bool,
 }
 
 impl CommandInfo {
@@ -94,6 +100,7 @@ impl CommandInfo {
             project: false,
             busy: def.busy,
             hidden: def.hidden,
+            snippet: false,
         }
     }
 }
@@ -108,6 +115,27 @@ pub struct AgentInfo {
     pub model: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub description: Option<String>,
+}
+
+/// A subagent the person can start with `/task @name` or `@name` (SA7c, the `@` list).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+pub struct SubagentInfo {
+    pub name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
+    /// The model it pins, if any.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
+    /// One of the harness's own agents (`explore`), not the person's or a project's.
+    #[serde(default)]
+    pub built_in: bool,
+    #[serde(default)]
+    pub read_only: bool,
+    /// The project folder has a file or folder of this name: a typed `@name` refers to it and only
+    /// `/task @name` runs the subagent (SUBAGENTS §8.2).
+    #[serde(default)]
+    pub file: bool,
 }
 
 /// A saved session as the wire lists it (`session/list`).
@@ -127,6 +155,21 @@ pub struct SessionSummary {
     /// The slot that has this session open, if any.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub live_slot: Option<String>,
+    /// 0.3.2: what a live chat does now. Absent: at rest, not live, or an older host.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub state: Option<ChatState>,
+}
+
+/// The dot beside a chat in the sidebar (SIDEBAR.md §5.3).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+#[serde(rename_all = "snake_case")]
+pub enum ChatState {
+    /// An ask waits for the person.
+    Waiting,
+    Running,
+    /// Its last turn failed; gone once the chat closes.
+    Failed,
 }
 
 #[cfg(test)]
@@ -163,6 +206,7 @@ mod tests {
             model: "m".into(),
             first_prompt: None,
             live_slot: None,
+            state: None,
         };
         let value = serde_json::to_value(&session).unwrap();
         assert_eq!(

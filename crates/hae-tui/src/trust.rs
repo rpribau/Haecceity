@@ -711,7 +711,7 @@ fn state(status: TrustStatus) -> (Span<'static>, &'static str, Role) {
         TrustStatus::Pending => (mark(theme::WAIT, Role::Attn), "not run yet", Role::Attn),
         TrustStatus::Session => (pad(1), "runs this session", Role::Ink),
         TrustStatus::Remembered => (pad(1), "runs, remembered", Role::Ink),
-        TrustStatus::Rule => (pad(1), "runs by your config", Role::Ink),
+        TrustStatus::Rule => (pad(1), "runs by your settings", Role::Ink),
         TrustStatus::Rejected => (mark(theme::FAIL, Role::Fail), "you said no", Role::Fail),
     }
 }

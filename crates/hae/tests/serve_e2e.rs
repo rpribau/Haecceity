@@ -23,14 +23,11 @@ fn serve(project: &Project, config: &Value, args: &[&str], env: &[(&str, &str)])
     let bin = project.home.path().join("bin");
     std::fs::create_dir_all(&bin).unwrap();
     let cargo = bin.join("cargo");
-    std::fs::write(
+    hae_testkit::write_program(
         &cargo,
         "#!/bin/sh\nprintf 'test result: ok. 12 passed; 0 failed'\n",
     )
     .unwrap();
-    let mut perms = std::fs::metadata(&cargo).unwrap().permissions();
-    std::os::unix::fs::PermissionsExt::set_mode(&mut perms, 0o755);
-    std::fs::set_permissions(&cargo, perms).unwrap();
     let path = format!(
         "{}:{}",
         bin.display(),
@@ -267,6 +264,76 @@ async fn pairing_link(child: &mut Child) -> (u16, String, Vec<String>) {
             tokio::spawn(async move { while let Ok(Some(_)) = lines.next_line().await {} });
             return (port.parse().unwrap(), secret.to_owned(), seen);
         }
+    }
+}
+
+/// Rule N (T67-002): with no `--port` the server takes a port the agent's commands cannot connect
+/// to, and says nothing; with another it says that they can, as long as the isolation is on.
+#[tokio::test(flavor = "multi_thread")]
+async fn serve_binds_one_of_the_sixteen_and_says_so_when_told_another() {
+    use hae_config::child::{Policy, SERVE_PORTS, encode};
+    const SAID: &str = "is not one the agent's commands are kept from: terminals are off, and a \
+                        command that reads your browser's files can act as the page. The page shows \
+                        this place alone.";
+    let isolated = mechanism();
+    let server = MockNvidia::start(vec![]).await;
+    for (args, iso) in [
+        (&[][..], ""),
+        (&["--port", "0"], ""),
+        (&["--port", "0"], "off"),
+    ] {
+        let p = Project::new();
+        let env = [("HAE_ISOLATION", iso)];
+        let env = if iso.is_empty() { &[][..] } else { &env };
+        let mut child = serve(&p, &config(&server, json!({})), args, env);
+        let (port, _, seen) = pairing_link(&mut child).await;
+        assert_eq!(SERVE_PORTS.contains(&port), args.is_empty(), "{seen:#?}");
+        let line = format!("port {port} {SAID}");
+        let expected = usize::from(isolated && !args.is_empty() && iso.is_empty());
+        assert_eq!(
+            seen.iter().filter(|l| **l == line).count(),
+            expected,
+            "{seen:#?}"
+        );
+        if isolated {
+            // A child under the policy, on the very server.
+            let iso = format!("--iso={}", encode(&Policy::default()).unwrap());
+            let connect = "import socket, sys; \
+                           print(socket.socket().connect_ex((\"127.0.0.1\", int(sys.argv[1]))))";
+            let out = Command::new(BIN)
+                .args([
+                    "__session",
+                    &iso,
+                    "python3",
+                    "-c",
+                    connect,
+                    &port.to_string(),
+                ])
+                .output()
+                .await
+                .unwrap();
+            let errno = if args.is_empty() { "1\n" } else { "0\n" };
+            assert_eq!(String::from_utf8_lossy(&out.stdout), errno, "{out:?}");
+        }
+        child.kill().await.unwrap();
+    }
+}
+
+/// D2: a paired page is offered terminals where no command of the agent can be that page, or
+/// where the isolation is off. The rest of the table is in `hae-serve` `term::tests`.
+#[tokio::test(flavor = "multi_thread")]
+async fn terminals_are_off_when_the_policy_lacks_either_rule() {
+    let isolated = mechanism();
+    let server = MockNvidia::start(vec![]).await;
+    for args in [&[][..], &["--port", "0"]] {
+        let p = Project::new();
+        let mut child = serve(&p, &config(&server, json!({})), args, &[]);
+        let (port, secret, _) = pairing_link(&mut child).await;
+        let token = pair(port, &secret).await;
+        let (init, _) = initialized(port, &token, None).await;
+        let offered = init["result"]["terminal"].is_object();
+        assert_eq!(offered, args.is_empty() || !isolated, "{args:?} {init}");
+        child.kill().await.unwrap();
     }
 }
 
@@ -598,6 +665,15 @@ async fn config_set_from_a_paired_browser_only() {
             "team",
             "join https://github.com/acme/team-knowledge --confirm sha256:00",
         ),
+        // RW1: going back, the bare forms too.
+        ("undo", ""),
+        ("redo", ""),
+        ("retry", ""),
+        ("rewind", ""),
+        ("rewind", "1 --files"),
+        // B0: a side question and a stopped command.
+        ("btw", "what is this?"),
+        ("tasks", "stop 1"),
     ]
     .into_iter()
     .enumerate()
@@ -1296,6 +1372,121 @@ async fn stdio_reads_a_past_chat_in_the_framed_form() {
     }
 }
 
+/// SK5 through `hae serve --stdio` (the web page's path): a skill installed with `hae skills
+/// install` and a project skill written after the chat opened are seen after `/skills reload`
+/// (or the `reload_skills` op) without a restart. The installed one stays pending: announced,
+/// listed as waiting for approval, never approved by the reload. Under a session's mark (a model
+/// running `hae serve --stdio`) the reload is refused and nothing is loaded.
+#[tokio::test(flavor = "multi_thread")]
+async fn skills_reload_sees_new_skills_and_approves_nothing() {
+    const SKILL: &str = "---\nname: NAME\ndescription: Use when testing NAME.\n---\nBody.\n";
+    let p = Project::new();
+    let server = MockNvidia::start(Vec::new()).await;
+    let cfg = config(&server, json!({}));
+    let open = async |c: &mut Stdio2| -> Value {
+        c.send(&json!({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"wire": 1, "client": {"name": "t", "version": "1"}, "capabilities": {"interactive": true, "trust_screen": true}}})).await;
+        c.until(|v| v["id"] == 1).await;
+        c.send(&json!({"jsonrpc": "2.0", "id": 2, "method": "session/open", "params": {}}))
+            .await;
+        c.until(|v| v["id"] == 2).await["result"]["slot"].clone()
+    };
+    let reload = async |c: &mut Stdio2, slot: &Value, id: u64, op: Value| -> Value {
+        c.send(&json!({"jsonrpc": "2.0", "id": id, "method": "session/op", "params": {"slot": slot, "op": op}}))
+            .await;
+        c.until(|v| event_type(v) == "command_reply" && v["params"]["event"]["name"] == "skills")
+            .await["params"]["event"]
+            .clone()
+    };
+    let command = json!({"type": "command", "name": "skills", "args": "reload"});
+
+    let mut c = Stdio2::new(serve(&p, &cfg, &["--stdio"], &[]));
+    let slot = open(&mut c).await;
+    p.write(".hae/skills/fresh/SKILL.md", SKILL.replace("NAME", "fresh"));
+    p.write("src/quotes/SKILL.md", SKILL.replace("NAME", "quotes"));
+    let run = hae(&p, &json!({}), &["skills", "install", "./src/quotes"]).await;
+    assert!(run.success, "{run:?}");
+    let reply = reload(&mut c, &slot, 3, command.clone()).await;
+    let text = reply["text"].as_str().unwrap();
+    assert_eq!(reply["is_error"], false, "{reply}");
+    assert!(
+        text.contains("skills reloaded: 2")
+            && text.contains("added: fresh, quotes")
+            && text.contains("waiting for your approval (/trust): quotes"),
+        "{text}"
+    );
+    let rows = reply["data"]["skills"].as_array().unwrap();
+    let status = |name: &str| {
+        rows.iter()
+            .find(|r| r["name"] == name)
+            .map(|r| r["status"].clone())
+    };
+    assert_eq!(status("fresh"), Some(json!("ready")), "{rows:?}");
+    assert_eq!(
+        status("quotes"),
+        Some(json!("installed: approve it with /trust"))
+    );
+    assert!(
+        c.received
+            .iter()
+            .any(|v| event_type(v) == "trust_pending"
+                && v["params"]["event"]["item"]["id"] == "quotes"),
+        "the installed skill is announced as pending"
+    );
+    // The op itself; nothing new, still pending, nothing remembered.
+    let reply = reload(&mut c, &slot, 4, json!({"type": "reload_skills"})).await;
+    let text = reply["text"].as_str().unwrap();
+    assert!(
+        text.starts_with("skills reloaded: 2\nwaiting for your approval (/trust): quotes"),
+        "{text}"
+    );
+    std::fs::remove_dir_all(p.path(".hae/skills/fresh")).unwrap();
+    let reply = reload(&mut c, &slot, 5, command.clone()).await;
+    assert!(
+        reply["text"].as_str().unwrap().contains("removed: fresh"),
+        "{reply}"
+    );
+    drop(c);
+    let trust = p.home.path().join("state/hae/trust");
+    let remembered = walk(&trust);
+    assert!(
+        !remembered.iter().any(|f| f.contains("quotes")),
+        "{remembered:?}"
+    );
+
+    // A session's child: refused, before anything is loaded.
+    p.write(".hae/skills/later/SKILL.md", SKILL.replace("NAME", "later"));
+    let mut c = Stdio2::new(serve(
+        &p,
+        &cfg,
+        &["--stdio"],
+        &[("HAE_UNDER_SESSION", "1"), ("NVIDIA_API_KEY", "test-key")],
+    ));
+    let slot = open(&mut c).await;
+    for (id, op) in [(3, command), (4, json!({"type": "reload_skills"}))] {
+        let reply = reload(&mut c, &slot, id, op).await;
+        let text = reply["text"].as_str().unwrap();
+        assert!(
+            reply["is_error"] == true && text.contains("acts for you"),
+            "{text}"
+        );
+    }
+}
+
+/// Every file under `dir` with its content, as `path: content`.
+fn walk(dir: &std::path::Path) -> Vec<String> {
+    let mut out = Vec::new();
+    for entry in std::fs::read_dir(dir).into_iter().flatten().flatten() {
+        let path = entry.path();
+        if path.is_dir() {
+            out.extend(walk(&path));
+        } else {
+            let content = std::fs::read_to_string(&path).unwrap_or_default();
+            out.push(format!("{}: {content}", path.display()));
+        }
+    }
+    out
+}
+
 /// T74-001: the page's Settings reads `/config`, `/permissions`, `/mcp`, `/skills`, `/memory` and
 /// `/knowledge status` as commands of the open chat. While a turn runs (here the mock holds it
 /// open for 120 s) every one of them answers at once, not when the turn ends.
@@ -1399,7 +1590,6 @@ async fn settings_commands_answer_while_a_turn_runs() {
 /// handshake of the fake CLI answered.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_second_models_list_on_one_connection_has_the_live_claude_rows() {
-    use std::os::unix::fs::PermissionsExt;
     let p = Project::new();
     let server = MockNvidia::start(Vec::new()).await;
     let cfg = config(&server, json!({"knowledge": {"model": {"mode": "off"}}}));
@@ -1408,12 +1598,11 @@ async fn a_second_models_list_on_one_connection_has_the_live_claude_rows() {
         "{}/../hae-provider/tests/fixtures/claude_code/fake_claude.py",
         env!("CARGO_MANIFEST_DIR")
     );
-    std::fs::write(
+    hae_testkit::write_program(
         &claude,
         format!("#!/bin/sh\nexec python3 -I '{script}' \"$@\"\n"),
     )
     .unwrap();
-    std::fs::set_permissions(&claude, std::fs::Permissions::from_mode(0o755)).unwrap();
     let claude = claude.display().to_string();
     let env = [
         ("CLAUDE_SUBSCRIPTION_DIRECTSDK_COMMAND", claude.as_str()),
@@ -1519,4 +1708,195 @@ async fn compact_over_the_wire_works_on_a_claude_model_that_always_thinks() {
     let sent = bodies(&server).await;
     assert_eq!(sent.len(), 2, "{sent:#?}");
     assert!(is_compaction(&sent[1]), "{sent:#?}");
+}
+
+/// AT5a (`docs/design/ATTACH-STEER-IMAGES.md` §13): a picture sent as bytes by a paired page is
+/// staged, taken by its message, and its bytes are an image block of the request; `blob/get`
+/// gives the page the same bytes back.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_picture_put_through_the_socket_reaches_the_provider_request() {
+    // base64 of the head of a 2x3 PNG: all that is ever read of one.
+    const PICTURE: &str = "iVBORw0KGgoAAAANSUhEUgAAAAIAAAAD";
+    let p = Project::new();
+    let server = claude_api(|_| claude_answer("A picture.", None, 5)).await;
+    let cfg = claude_config(&server, "anthropic/claude-sonnet-5-6");
+    let mut child = serve(&p, &cfg, &["--port", "0"], &[]);
+    let (port, secret, _) = pairing_link(&mut child).await;
+    let token = pair(port, &secret).await;
+    let mut request = format!("ws://127.0.0.1:{port}/ws")
+        .into_client_request()
+        .unwrap();
+    request.headers_mut().insert(
+        "origin",
+        format!("http://127.0.0.1:{port}").parse().unwrap(),
+    );
+    let (mut ws, _) = tokio_tungstenite::connect_async(request).await.unwrap();
+    let mut id = 0;
+    // The answer to one request, or the first event of the type `end`.
+    let mut ask = async |method: &str, params: Value, end: &str| {
+        id += 1;
+        let line = json!({"jsonrpc": "2.0", "id": id, "method": method, "params": params});
+        ws.send(Message::text(line.to_string())).await.unwrap();
+        loop {
+            let frame = tokio::time::timeout(Duration::from_secs(30), ws.next())
+                .await
+                .unwrap_or_else(|_| panic!("no {method} {end} within 30 s"))
+                .unwrap()
+                .unwrap();
+            let Message::Text(t) = frame else { continue };
+            let v: Value = serde_json::from_str(t.as_str()).unwrap();
+            assert!(v["error"].is_null(), "{v}");
+            if match end {
+                "" => v["id"] == json!(id),
+                _ => event_type(&v) == end,
+            } {
+                return v;
+            }
+        }
+    };
+    let init = ask(
+        "initialize",
+        json!({"wire": 1, "token": token, "client": {"name": "e2e", "version": "1"}, "capabilities": {"interactive": true, "trust_screen": true}}),
+        "",
+    )
+    .await;
+    assert_eq!(init["result"]["attach"]["max_attachments"], 10, "{init}");
+    let slot = ask("session/open", json!({}), "").await["result"]["slot"].clone();
+    let put = ask(
+        "attach/put",
+        json!({"slot": slot, "name": "shot.png", "data": PICTURE}),
+        "",
+    )
+    .await;
+    let upload = put["result"]["id"].as_str().expect("taken").to_owned();
+    let attached = ask(
+        "session/op",
+        json!({"slot": slot, "op": {"type": "user_input", "text": "what is this?", "attachments": [{"from": "upload", "id": upload}]}}),
+        "attached",
+    )
+    .await;
+    let sha256 = &attached["params"]["event"]["attachments"][0]["picture"]["sha256"];
+    let blob = ask("blob/get", json!({"slot": slot, "sha256": sha256}), "").await;
+    assert_eq!(
+        blob["result"],
+        json!({"media_type": "image/png", "data": PICTURE})
+    );
+    let sent = tokio::time::timeout(Duration::from_secs(30), async {
+        loop {
+            if let Some(body) = bodies(&server).await.into_iter().next() {
+                return body;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .expect("a request within 30 s");
+    let sources: Vec<&Value> = (sent["messages"].as_array().unwrap().iter())
+        .filter_map(|m| m["content"].as_array())
+        .flatten()
+        .filter(|block| block["type"] == "image")
+        .map(|block| &block["source"])
+        .collect();
+    assert_eq!(
+        sources,
+        [&json!({"type": "base64", "media_type": "image/png", "data": PICTURE})]
+    );
+    child.kill().await.unwrap();
+}
+
+/// T113-002: the program `--open` starts is given a file and not the link, which the process list
+/// would show to every user of the machine. The file is this account's alone, takes a browser to
+/// the link, and is gone after ten seconds, or with the server.
+#[tokio::test(flavor = "multi_thread")]
+async fn open_never_puts_the_secret_in_an_argument() {
+    use std::os::unix::fs::PermissionsExt;
+    let mode =
+        |path: &std::path::Path| std::fs::metadata(path).unwrap().permissions().mode() & 0o777;
+    let within = |what: &dyn Fn() -> bool, limit: u64| {
+        let start = std::time::Instant::now();
+        while !what() && start.elapsed() < Duration::from_secs(limit) {
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        what()
+    };
+    for stopped in [false, true] {
+        let p = Project::new();
+        let server = MockNvidia::start(vec![]).await;
+        let opener = p.home.path().join("opener");
+        let args = p.dir.join("args");
+        hae_testkit::write_program(
+            &opener,
+            format!(
+                "#!/bin/sh\nprintf '%s\\n' \"$@\" > '{0}.new'; mv '{0}.new' '{0}'\n",
+                args.display()
+            ),
+        )
+        .unwrap();
+        // macOS checks a new program at its first run, for over ten seconds on a busy machine: longer
+        // than the file lives. So the first run is here.
+        assert!(
+            tokio::process::Command::new(&opener)
+                .status()
+                .await
+                .unwrap()
+                .success()
+        );
+        std::fs::remove_file(&args).unwrap();
+        let mut child = serve(
+            &p,
+            &config(&server, json!({})),
+            &["--port", "0", "--open"],
+            &[("HAE_TEST_OPENER", opener.to_str().unwrap())],
+        );
+        let (port, secret, _) = pairing_link(&mut child).await;
+        tokio::task::block_in_place(|| {
+            assert!(within(&|| args.exists(), 30), "the opener never ran");
+            let given = std::fs::read_to_string(&args).unwrap();
+            assert!(
+                !given.contains(&secret) && !given.contains("pair="),
+                "{given}"
+            );
+            let page = std::path::Path::new(given.trim_end_matches('\n'));
+            let folder = p.home.path().join("data/hae/pairing");
+            assert_eq!(page.parent(), Some(folder.as_path()), "{given}");
+            assert_eq!((mode(&folder), mode(page)), (0o700, 0o600));
+            let text = std::fs::read_to_string(page).unwrap();
+            let link = format!("url=http://127.0.0.1:{port}/#pair={secret}\"");
+            assert!(text.contains(&link), "{text}");
+            if stopped {
+                let pid = nix::unistd::Pid::from_raw(child.id().unwrap() as i32);
+                nix::sys::signal::kill(pid, nix::sys::signal::Signal::SIGINT).unwrap();
+                assert!(
+                    within(&|| !page.exists(), 8),
+                    "the file outlived the server"
+                );
+            } else {
+                assert!(within(&|| !page.exists(), 20), "the file is still there");
+            }
+        });
+    }
+}
+
+/// T119-001: a new chat starts in `--permission-mode`, over the config's `tui.permission_mode`.
+#[tokio::test]
+async fn serve_starts_chats_in_the_permission_mode_given() {
+    let server = MockNvidia::start(vec![]).await;
+    for (config_mode, flag, want) in [
+        (json!({"tui": {"permission_mode": "auto"}}), "plan", "plan"),
+        (json!({}), "accept-edits", "accept-edits"),
+    ] {
+        let p = Project::new();
+        let cfg = config(&server, config_mode);
+        let args = ["--stdio", "--permission-mode", flag];
+        let mut c = Stdio2::new(serve(&p, &cfg, &args, &[]));
+        c.send(
+            &json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{"wire":1,
+            "client":{"name":"t","version":"0"},"capabilities":{}}}),
+        )
+        .await;
+        c.send(&json!({"jsonrpc":"2.0","id":2,"method":"session/open","params":{}}))
+            .await;
+        let opened = c.until(|v| v["id"] == 2).await;
+        assert_eq!(opened["result"]["snapshot"]["mode"], want, "{opened}");
+    }
 }

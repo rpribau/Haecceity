@@ -216,6 +216,22 @@ fn redefining_a_builtin_or_global_agent_warns() {
     assert_eq!(build.status, "overrides built-in");
 }
 
+/// SUBAGENTS S14: `explore` is a built-in since 0.3.2, so a project file that redefines it is
+/// warned and listed as overriding it.
+#[test]
+fn a_project_explore_is_reported_as_overriding_the_builtin() {
+    let fx = Fixture::new();
+    fx.write("repo/.hae/agents/explore.md", &agent("project"));
+    let loaded = load(&fx.options).unwrap();
+    let w = &loaded.warnings;
+    assert!(
+        w.contains(&".hae/agents/explore.md: redefines agent 'explore' (built-in)".to_owned()),
+        "{w:?}"
+    );
+    let explore = loaded.sources.iter().find(|s| s.name == "explore").unwrap();
+    assert_eq!(explore.status, "overrides built-in");
+}
+
 #[test]
 fn opencode_v2_and_mode_directories() {
     let fx = Fixture::new();
@@ -646,4 +662,53 @@ fn project_team_and_forge_keys_are_dropped() {
     );
     assert_eq!((d.max_clone_mib, d.max_packets_per_day), (512, 100));
     assert!(!d.directives_unattended && !d.board_write);
+}
+
+/// 0.3.2 (ATTACH-STEER-IMAGES.md §8.1, D10): `snippets/` is read in the person's folder and in no
+/// project's, as text: nothing in it is substituted.
+#[test]
+fn snippets_are_read_from_the_persons_folder_only() {
+    let mut fx = Fixture::new();
+    fx.options.env.insert("HOME".into(), "/never".into());
+    fx.write(
+        "global/snippets/mine.md",
+        "---\ndescription: Mine\nmade_by: model\n---\n{env:HOME} !`id` $ARGUMENTS\n",
+    );
+    for dir in [".hae", ".opencode", ".claude"] {
+        fx.write(&format!("repo/{dir}/snippets/theirs.md"), "Theirs");
+    }
+    // The mark is no field of a command's file or of the config.
+    fx.write(
+        "global/hae.jsonc",
+        r#"{"command": {"c": {"template": "x"}}}"#,
+    );
+    let loaded = load(&fx.options).unwrap();
+    let mine = &loaded.config.command["mine"];
+    assert!(mine.snippet);
+    assert_eq!(mine.description.as_deref(), Some("Mine"));
+    assert_eq!(mine.template, "{env:HOME} !`id` $ARGUMENTS");
+    assert!(!loaded.config.command["c"].snippet);
+    assert!(!loaded.config.command.contains_key("theirs"));
+    assert!(!loaded.project_commands.contains("mine"));
+}
+
+#[test]
+fn a_command_hides_a_snippet_of_its_name_with_a_warning() {
+    let fx = Fixture::new();
+    fx.write("global/snippets/own.md", "Snippet");
+    fx.write("global/commands/own.md", "Command");
+    fx.write("global/snippets/shared.md", "Snippet");
+    fx.write("repo/.hae/commands/shared.md", "Command");
+    let loaded = load(&fx.options).unwrap();
+    for name in ["own", "shared"] {
+        let command = &loaded.config.command[name];
+        assert!(!command.snippet, "{name}");
+        assert_eq!(command.template.trim(), "Command");
+        let want = format!("snippet {name} is hidden: /{name} is also a command");
+        assert!(
+            loaded.warnings.iter().any(|w| w.contains(&want)),
+            "{:?}",
+            loaded.warnings
+        );
+    }
 }

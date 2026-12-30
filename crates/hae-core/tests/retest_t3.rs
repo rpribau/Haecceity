@@ -14,7 +14,7 @@ fn last_user(request: &hae_provider::ChatRequest) -> String {
         .iter()
         .rev()
         .find_map(|m| match m {
-            Message::User { content } => Some(content.clone()),
+            Message::User { content, .. } => Some(content.clone()),
             _ => None,
         })
         .unwrap()
@@ -26,7 +26,11 @@ async fn queued_prompts_run_in_order() {
     let script = vec![text("a1"), text("a2"), text("a3")];
     let mut h = Harness::start(script, fake_tools(), json!({})).await;
     for p in ["one", "two", "three"] {
-        h.send(Op::UserInput { text: p.into() }).await;
+        h.send(Op::UserInput {
+            text: p.into(),
+            attachments: Vec::new(),
+        })
+        .await;
     }
     for _ in 0..3 {
         let events = h.collect(&mut |_| Vec::new()).await;
@@ -47,6 +51,7 @@ async fn interrupt_does_not_cancel_a_prompt_queued_before_it() {
             AgentEvent::TextDelta { .. } => vec![
                 Op::UserInput {
                     text: "second".into(),
+                    attachments: Vec::new(),
                 },
                 Op::Interrupt,
             ],
@@ -70,9 +75,11 @@ async fn interrupt_answers_every_prompt_queued_before_it() {
             AgentEvent::TextDelta { .. } => vec![
                 Op::UserInput {
                     text: "second".into(),
+                    attachments: Vec::new(),
                 },
                 Op::UserInput {
                     text: "third".into(),
+                    attachments: Vec::new(),
                 },
                 Op::Interrupt,
             ],
@@ -101,6 +108,7 @@ async fn interrupt_cancels_only_the_queued_turn_that_is_running() {
             AgentEvent::TextDelta { .. } => vec![
                 Op::UserInput {
                     text: "second".into(),
+                    attachments: Vec::new(),
                 },
                 Op::Interrupt,
             ],
@@ -116,6 +124,7 @@ async fn interrupt_cancels_only_the_queued_turn_that_is_running() {
                 vec![
                     Op::UserInput {
                         text: "third".into(),
+                        attachments: Vec::new(),
                     },
                     Op::Interrupt,
                 ]
@@ -150,6 +159,7 @@ async fn shutdown_cancels_prompts_queued_behind_the_running_turn() {
             AgentEvent::TextDelta { .. } => vec![
                 Op::UserInput {
                     text: "second".into(),
+                    attachments: Vec::new(),
                 },
                 Op::Shutdown,
             ],
@@ -344,7 +354,11 @@ async fn approved_project_server_is_awaited_before_the_first_request() {
     let mut h = project_server(vec![text("answer")], 1000).await;
     let decide = decide_op(&mut h, TrustDecision::Session).await;
     h.send(decide).await;
-    h.send(Op::UserInput { text: "go".into() }).await;
+    h.send(Op::UserInput {
+        text: "go".into(),
+        attachments: Vec::new(),
+    })
+    .await;
     let mut events = Vec::new();
     while !matches!(
         events.last(),
@@ -369,7 +383,11 @@ async fn unresponsive_project_server_releases_the_turn_at_its_timeout() {
     let mut h = project_server(vec![text("answer")], 300).await;
     let decide = decide_op(&mut h, TrustDecision::Session).await;
     h.send(decide).await;
-    h.send(Op::UserInput { text: "go".into() }).await;
+    h.send(Op::UserInput {
+        text: "go".into(),
+        attachments: Vec::new(),
+    })
+    .await;
     // Status events are forwarded separately from the turn's, so wait for both.
     let mut events = Vec::new();
     while !events
@@ -407,7 +425,11 @@ async fn denied_project_server_does_not_hold_the_turn() {
     let mut h = project_server(vec![text("answer"), text("again")], 5000).await;
     let decide = decide_op(&mut h, TrustDecision::Reject).await;
     h.send(decide).await;
-    h.send(Op::UserInput { text: "go".into() }).await;
+    h.send(Op::UserInput {
+        text: "go".into(),
+        attachments: Vec::new(),
+    })
+    .await;
     let events = h.collect(&mut |_| Vec::new()).await;
     assert_eq!(finish_reason(&events), TurnEnd::Completed, "{events:?}");
     assert_eq!(finish_reason(&h.turn("again").await), TurnEnd::Completed);

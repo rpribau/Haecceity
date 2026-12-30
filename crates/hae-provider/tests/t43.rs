@@ -36,9 +36,7 @@ fn key(config: &ProviderConfig) -> ApiKey {
 fn request(model: &str) -> ChatRequest {
     ChatRequest {
         model: model.into(),
-        messages: vec![Message::User {
-            content: "conversation-T43-private".into(),
-        }],
+        messages: vec![Message::user("conversation-T43-private")],
         ..ChatRequest::default()
     }
 }

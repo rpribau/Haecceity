@@ -69,6 +69,11 @@ const CODE_ENV: &[&str] = &[
     "ZDOTDIR",
 ];
 
+/// ST7a: whether a variable named `name` makes the program it is given to run other code.
+pub fn loads_code(name: &str) -> bool {
+    name == "PATH" || CODE_ENV.contains(&name)
+}
+
 fn sha256_hex(bytes: &[u8]) -> String {
     format!("{:x}", Sha256::digest(bytes))
 }
@@ -344,7 +349,9 @@ impl<'a> Shower<'a> {
         // Text built from a substituted string: no value it may hold leaves; in what runs, only
         // the secrets (the environment's values) are put back.
         for (inserted, placeholder) in &self.form.values {
-            if (role == Role::Secret || placeholder.starts_with("{env:"))
+            if (role == Role::Secret
+                || placeholder.starts_with("{env:")
+                || hae_config::secrets::holds_reference(placeholder))
                 && out.contains(inserted.as_str())
             {
                 out = out.replace(inserted.as_str(), placeholder);
@@ -366,7 +373,10 @@ impl<'a> Shower<'a> {
                         _ => "",
                     };
                     let prefix = if out.is_empty() { before } else { &out };
-                    if credential(prefix, after) && plain_word(value) {
+                    // ST7a: a secret typed in the page is never shown, whatever reads it.
+                    if hae_config::secrets::holds_reference(&piece.written())
+                        || (credential(prefix, after) && plain_word(value))
+                    {
                         piece.written()
                     } else {
                         if let Some(read) = read {
@@ -595,17 +605,34 @@ impl TrustContext {
     }
 
     /// T54B: server `name` of the person's `mcp.json` (`source`): [`Self::mcp`] with no project
-    /// in it, so one approval holds in every project. Files its command names are bound wherever
-    /// they are; it runs where it always did (no `cwd_resolved`); `env_reads` are the `{env:}`
+    /// in it, so the approval of a server with a folder of its own holds in every project. Files its command names are bound wherever
+    /// they are; `env_reads` are the `{env:}`
     /// names it reads (what the ask shows: a header that carries a model key says so).
+    ///
+    /// T89-011: a local server is bound to this project unless it has a folder of its own
+    /// ([`TrustContext::own_folder`]), whatever its words are: words cannot tell whether a program
+    /// reads the folder it starts in. A bound one is hashed with the root, and another project asks.
     pub fn user_mcp(&self, name: &str, server: &McpServerConfig, source: &Path) -> TrustItem {
+        let cwd = match server {
+            McpServerConfig::Local { cwd, .. } => cwd.as_deref(),
+            McpServerConfig::Remote { .. } => None,
+        };
+        let bound = matches!(server, McpServerConfig::Local { .. }) && !self.own_folder(cwd);
         let anywhere = TrustContext {
-            root: PathBuf::from("/"),
+            root: if bound {
+                self.root.clone()
+            } else {
+                PathBuf::from("/")
+            },
             ..TrustContext::default()
         };
         let mut item = anywhere.mcp(name, server);
-        if matches!(server, McpServerConfig::Local { cwd: None, .. }) {
-            item.cwd_resolved = None;
+        // A full folder inside a project says nothing of the open one: the root goes in the hash.
+        if bound
+            && cwd.is_some_and(Path::is_absolute)
+            && let Some(dir) = &mut item.cwd_resolved
+        {
+            *dir = format!("{dir} (approved for the project {})", self.root.display());
         }
         item.sources = vec![source.display().to_string()];
         item.env_reads = (self.written.entries.get(&format!("mcp.{name}")).into_iter())
@@ -618,6 +645,35 @@ impl TrustContext {
             .into_iter()
             .collect();
         item
+    }
+
+    /// T89-011: `cwd` is a full path to a folder that is there, outside the open project and in no
+    /// repository: what the server reads is the same whichever project is open.
+    fn own_folder(&self, cwd: Option<&Path>) -> bool {
+        let root = self
+            .root
+            .canonicalize()
+            .unwrap_or_else(|_| self.root.clone());
+        cwd.filter(|c| c.is_absolute())
+            .and_then(|c| c.canonicalize().ok())
+            .is_some_and(|c| {
+                !c.starts_with(root) && !c.ancestors().any(|a| a.join(".git").exists())
+            })
+    }
+
+    /// A server of the person's `mcp.json` as it must start: a bound one in the folder
+    /// [`Self::user_mcp`] hashed (the root, or its `cwd` under the root), never in hae's own.
+    pub(crate) fn user_runs(&self, server: &McpServerConfig) -> McpServerConfig {
+        let mut server = server.clone();
+        if let McpServerConfig::Local { cwd, .. } = &mut server
+            && !self.own_folder(cwd.as_deref())
+        {
+            *cwd = Some(match cwd.take() {
+                Some(c) => self.root.join(c),
+                None => self.root.clone(),
+            });
+        }
+        server
     }
 
     /// Project hook `id`; its files as the hook runner binds them (`$HAE_PROJECT_DIR`,
@@ -997,6 +1053,23 @@ pub struct StoredApproval {
     /// One line shown in the list.
     pub summary: String,
     pub fields: ApprovalFields,
+    /// T85-003, user store only: the hash of a server's definition without its folder and files,
+    /// for an approval that is bound to a project.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub definition: Option<String>,
+    /// T85-003: hashes of the same `definition` approved in other projects.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub elsewhere: Vec<String>,
+}
+
+/// The most projects one server of the person's list keeps its approval in.
+const MAX_ELSEWHERE: usize = 32;
+
+impl StoredApproval {
+    /// Whether this approval is for an item of `hash`.
+    pub fn holds(&self, hash: &str) -> bool {
+        self.hash == hash || self.elsewhere.iter().any(|h| h == hash)
+    }
 }
 
 impl StoredApproval {
@@ -1244,7 +1317,10 @@ impl TrustStore {
                 approval.project
             ));
         }
-        if !is_hex_hash(&approval.hash) {
+        if !std::iter::once(&approval.hash)
+            .chain(&approval.elsewhere)
+            .all(|h| is_hex_hash(h))
+        {
             return Err("malformed hash".into());
         }
         if (approval.kind == TrustKind::TeamKey) != self.is_team() {
@@ -1283,7 +1359,7 @@ impl TrustStore {
     /// `item` as it is now has a remembered approval: same kind, id and hash.
     pub fn approves(&self, item: &TrustItem) -> bool {
         self.get(item.kind(), &item.id)
-            .is_some_and(|a| a.hash == item_hash(item))
+            .is_some_and(|a| a.holds(&item_hash(item)))
     }
 
     /// "Approve and remember": write `item`'s approval (tmp + rename, 0600) and honour it in
@@ -1310,12 +1386,34 @@ impl TrustStore {
                 "the user store remembers MCP servers only",
             ));
         }
+        let hash = item_hash(item);
+        let definition = (self.is_user() && item.cwd_resolved.is_some()).then(|| {
+            item_hash(&TrustItem {
+                cwd_resolved: None,
+                files: BTreeMap::new(),
+                ..item.clone()
+            })
+        });
+        let mut elsewhere = Vec::new();
+        if let Some(old) = self.get(item.kind(), &item.id)
+            && definition.is_some()
+            && old.definition == definition
+        {
+            elsewhere = (old.elsewhere.iter())
+                .chain([&old.hash])
+                .filter(|h| **h != hash)
+                .cloned()
+                .collect();
+            elsewhere.drain(..elsewhere.len().saturating_sub(MAX_ELSEWHERE));
+        }
         let approval = StoredApproval {
+            definition,
+            elsewhere,
             v: TRUST_STORE_VERSION,
             project: self.project.clone(),
             kind: item.kind(),
             id: item.id.clone(),
-            hash: item_hash(item),
+            hash,
             approved_at: std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)
                 .unwrap_or_default()

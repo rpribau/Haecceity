@@ -25,7 +25,7 @@ run's wall time but not its steps. No result below is an API failure. One run is
 
 **The bad sample.** Ultra run 2, hard-cpp-long, ended `completed` after 2 steps and 0 tool calls. Both steps produced
 only multilingual gibberish as reasoning (`"Personal� Treaty a ,\ intr.enter users … 那些_response回 își_US第 …"`) and no
-text. The harness ended the turn `completed` (bug T13-001 (`docs/bugs/T13-001.md`)). A rerun of that task with the same
+text. The harness ended the turn `completed` (bug T13-001). A rerun of that task with the same
 binary passed in 6 steps. The tables count the run as scored, a FAIL, in the same way the baseline counted Ultra's
 c-build degeneration. The totals are also given with the rerun in its place.
 
@@ -111,7 +111,7 @@ non-zero exits that were not build or test failures did occur: `find` returning 
 followed by another tool call, so the reminder did not apply.
 
 **`degenerate`: never fired.** The one degenerate output in round 4 was reasoning-only with empty text (the bad
-sample), which the check does not see: T13-001 (`docs/bugs/T13-001.md`).
+sample), which the check does not see: T13-001.
 
 **`verify_edits`: 14 firings, and no visible change in behaviour.**
 

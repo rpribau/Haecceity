@@ -108,7 +108,7 @@ fn markdown(session: &Session) -> String {
     for message in &session.messages {
         match message {
             Message::System { .. } => {}
-            Message::User { content } => {
+            Message::User { content, .. } => {
                 let _ = writeln!(out, "## User\n\n{content}\n");
             }
             Message::Assistant {
@@ -161,9 +161,7 @@ mod tests {
                 Message::System {
                     content: "system prompt".into(),
                 },
-                Message::User {
-                    content: "hi".into(),
-                },
+                Message::user("hi"),
                 Message::Assistant {
                     content: Some("ok".into()),
                     reasoning: Some("hidden".into()),

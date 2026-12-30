@@ -16,6 +16,8 @@ pub const DEVICE_GRANT: &str = "urn:ietf:params:oauth:grant-type:device_code";
 pub const GITHUB_SCOPES: &str = "repo read:org";
 /// The longest a device code is polled (seconds).
 pub const DEVICE_MAX_SECS: u64 = 900;
+/// The `Failed` text of a device code nobody entered in time.
+pub const CODE_EXPIRED: &str = "the code expired before it was entered; sign in again";
 /// Added to the interval on `slow_down` (seconds).
 pub const SLOW_DOWN_SECS: u64 = 5;
 
@@ -343,11 +345,9 @@ pub(crate) fn step(interval: u64, body: serde_json::Value) -> Step {
         Some("slow_down") => Step::Wait(
             body.get("interval")
                 .and_then(serde_json::Value::as_u64)
-                .unwrap_or(interval + SLOW_DOWN_SECS),
+                .unwrap_or(interval.saturating_add(SLOW_DOWN_SECS)),
         ),
-        Some("expired_token") => {
-            Step::Stop("the code expired before it was entered; sign in again".to_owned())
-        }
+        Some("expired_token") => Step::Stop(CODE_EXPIRED.to_owned()),
         Some("access_denied") => Step::Stop("the sign-in was cancelled".to_owned()),
         Some(other) => Step::Stop(format!("the forge refused the sign-in: {}", shown(other))),
     }
@@ -366,9 +366,7 @@ pub async fn poll(
         // At least a second between polls, whatever the server says.
         tokio::time::sleep(std::time::Duration::from_secs(interval.max(1))).await;
         if tokio::time::Instant::now() >= deadline {
-            return Err(failed(
-                "the code expired before it was entered; sign in again",
-            ));
+            return Err(failed(CODE_EXPIRED));
         }
         let body = post_form(
             forge_base,
@@ -417,13 +415,16 @@ pub async fn refresh(
 
 /// The token file of a token answer, `now` in Unix seconds.
 pub fn stored(host: &str, login: &str, token: TokenResponse, now: u64) -> StoredToken {
+    hold(&token.access_token, token.refresh_token.as_deref());
+    // T92-008: at most ten years, whatever the forge says.
+    let ends = |s: u64| now.saturating_add(s.min(10 * 365 * 24 * 3600));
     StoredToken {
         host: host.to_ascii_lowercase(),
         login: login.to_owned(),
         access_token: token.access_token,
         refresh_token: token.refresh_token,
-        expires_at: token.expires_in.map(|s| now + s),
-        refresh_expires_at: token.refresh_token_expires_in.map(|s| now + s),
+        expires_at: token.expires_in.map(ends),
+        refresh_expires_at: token.refresh_token_expires_in.map(ends),
         scope: token.scope,
         refused: false,
     }
@@ -477,11 +478,18 @@ pub(crate) fn private_file(path: &Path) -> bool {
     meta.file_type().is_file() && !loose
 }
 
+/// T92-009: a sign-in's secrets are hidden from results from the moment they are stored or read.
+fn hold(access: &str, refresh: Option<&str>) {
+    hae_protocol::text::hold(access);
+    refresh.into_iter().for_each(hae_protocol::text::hold);
+}
+
 /// Writes the token file (0600 in a 0700 directory).
 pub fn save(data_dir: &Path, token: &StoredToken) -> Result<PathBuf, crate::ForgeError> {
     if !safe_name(&token.host) || !safe_name(&token.login) {
         return Err(failed("a host or login that cannot name a file"));
     }
+    hold(&token.access_token, token.refresh_token.as_deref());
     let path = token_path(data_dir, &token.host, &token.login);
     let bytes = serde_json::to_vec_pretty(token).map_err(|e| failed(e.to_string()))?;
     write_private(&path, &bytes).map_err(|e| failed(format!("cannot store the token: {e}")))?;
@@ -521,6 +529,7 @@ pub fn load_all(data_dir: &Path, host: &str) -> Vec<StoredToken> {
                 return None;
             }
             let token: StoredToken = serde_json::from_slice(&std::fs::read(&path).ok()?).ok()?;
+            hold(&token.access_token, token.refresh_token.as_deref());
             let modified = std::fs::metadata(&path).and_then(|m| m.modified()).ok()?;
             token
                 .host
@@ -583,7 +592,9 @@ fn mark_refused_locked(data_dir: &Path, token: &StoredToken) {
 /// The personal access token of `forge.<host>.token_env`, when that variable is set.
 pub fn pat(config: Option<&hae_config::ForgeConfig>) -> Option<String> {
     let var = config?.token_env.as_deref()?;
-    std::env::var(var).ok().filter(|t| !t.trim().is_empty())
+    let token = std::env::var(var).ok().filter(|t| !t.trim().is_empty())?;
+    hae_protocol::text::hold(&token);
+    Some(token)
 }
 
 /// The token git may use for `host` (the team clone's `GIT_ASKPASS`, audit F13): the PAT of

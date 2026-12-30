@@ -6,12 +6,12 @@
 
 use crate::map::{DocAreaFact, Labelled, MapFacts, PackageFact};
 use crate::query::{
-    AMBIGUOUS_MAX, Answer, DEFAULT_LIMIT, Found, GROUP_LIMIT, Group, MADE_LIMIT, MAX_LIMIT,
-    NodeRef, Opened, Overview, PATH_DEPTH, PathAnswer, Query, RECENT_CHATS, Recent, Seeds,
-    commit_key, disambiguate, group_of, hidden, more_of, overview_of, path_keys, sort_groups,
-    terms, why_of,
+    AMBIGUOUS_MAX, Answer, ChatChange, DEFAULT_LIMIT, Found, GROUP_LIMIT, Group, MADE_LIMIT,
+    MAX_LIMIT, NodeRef, Opened, Overview, PATH_DEPTH, PathAnswer, Query, RECENT_CHATS, Recent,
+    Seeds, commit_key, disambiguate, group_of, hidden, more_of, overview_of, path_keys,
+    sort_groups, terms, why_of,
 };
-use crate::store::{Result, Store};
+use crate::store::{Dropped, Result, Store};
 use crate::types::{
     Applied, Batch, CHANGE_KEY, Derive, Edge, Evidence, FileSeen, Forgotten, How, KnowledgeError,
     Made, MadeCommit, MadeHunk, MadeIn, MadeTurn, NewEdge, Node, NodeKind, Origin, Relation, Stats,
@@ -555,7 +555,7 @@ impl Inner {
                 .filter(|(s, _)| *s == session)
                 .map(|(_, c)| c.clone())
                 .collect();
-            let old: Vec<(i64, String, Option<How>)> = (self.live_edges())
+            let old: Vec<(i64, String, Option<How>, serde_json::Value)> = (self.live_edges())
                 .filter(|e| e.src == ses.id && e.relation == Relation::Produced)
                 .filter_map(|e| {
                     let dst = self.nodes.get(&e.dst)?;
@@ -563,17 +563,18 @@ impl Inner {
                         e.id,
                         dst.key.clone(),
                         e.extra["how"].as_str().and_then(How::parse),
+                        e.extra.clone(),
                     ))
                 })
                 .collect();
             let made: BTreeSet<String> = (old.iter())
-                .filter(|(_, _, how)| *how == Some(How::Made))
-                .filter_map(|(_, key, _)| key.strip_prefix("commit:").map(str::to_owned))
+                .filter(|(_, _, how, _)| *how == Some(How::Made))
+                .filter_map(|(_, key, _, _)| key.strip_prefix("commit:").map(str::to_owned))
                 .collect();
             let want = crate::prov::produced(&changes, &commits, &made);
-            for (id, key, how) in &old {
+            for (id, key, how, _) in &old {
                 let sha = key.strip_prefix("commit:").unwrap_or_default();
-                if how.is_some_and(|h| h != How::Made && want.get(sha) != Some(&h)) {
+                if how.is_some_and(|h| h != How::Made && want.get(sha).map(|w| w.0) != Some(h)) {
                     self.expire_edge(*id, now);
                 }
             }
@@ -581,16 +582,12 @@ impl Inner {
                 session: Some(session.clone()),
                 ..Evidence::default()
             };
-            for (sha, how) in want.into_iter().take(crate::observe::COMMITS_MAX) {
-                let mut edge = det_edge(
-                    &ses.key,
-                    &format!("commit:{sha}"),
-                    Relation::Produced,
-                    evidence.clone(),
-                    now,
-                );
+            for (sha, (how, paths)) in want.into_iter().take(crate::observe::COMMITS_MAX) {
+                let key = format!("commit:{sha}");
+                let was = (old.iter().find(|o| o.1 == key)).map(|o| &o.3);
+                let mut edge = det_edge(&ses.key, &key, Relation::Produced, evidence.clone(), now);
                 edge.trust = how.trust();
-                edge.extra = serde_json::json!({ "how": how.as_str() });
+                edge.extra = crate::prov::edge_extra(how, &paths, was);
                 self.upsert_edge(&edge, &mut sink);
             }
         }
@@ -793,6 +790,7 @@ impl Inner {
                     (chats.entry(session.to_owned()).or_default().1).push(MadeCommit {
                         commit: NodeRef::of(subject, 0.0),
                         how,
+                        partly: crate::prov::partly(&e.extra),
                     });
                 }
                 (NodeKind::Card, NodeKind::Session, Relation::Links) if e.counts() => {
@@ -837,6 +835,7 @@ impl Inner {
                         commits.push(MadeCommit {
                             commit: NodeRef::of(commit, 0.0),
                             how,
+                            partly: crate::prov::partly(&e.extra),
                         });
                     }
                 }
@@ -899,14 +898,64 @@ impl Inner {
                 || n.key == format!("ses:{session}")
                 || prefixes.iter().any(|p| n.key.starts_with(p))
         };
-        let mut nodes: HashSet<i64> = (self.nodes.values())
+        let nodes: HashSet<i64> = (self.nodes.values())
             .filter(|n| own(n))
             .map(|n| n.id)
             .collect();
+        let edges: HashSet<i64> = (self.edges.values())
+            .filter(|(e, _)| e.evidence.session.as_deref() == Some(session))
+            .map(|(e, _)| e.id)
+            .collect();
+        let out = self.delete(nodes, &edges);
+        self.sessions.remove(session);
+        self.forms.remove(session);
+        self.budget.remove(session);
+        if tombstone {
+            self.forgotten.insert(forgotten_sha(session));
+        }
+        out
+    }
+
+    /// The reference of `Store::drop_turns` (REWIND.md §6.4).
+    fn drop_turns(&mut self, gone: &Dropped<'_>) -> u64 {
+        let nodes: HashSet<i64> = (self.nodes.values())
+            .filter(|n| gone.node(n))
+            .map(|n| n.id)
+            .collect();
+        let edges: HashSet<i64> = (self.edges.values())
+            .filter(|(e, _)| gone.edge(e))
+            .map(|(e, _)| e.id)
+            .collect();
+        let out = self.delete(nodes, &edges);
+        for n in self.nodes.values_mut().filter(|n| Dropped::is_note(n)) {
+            if n.evidence.session.as_deref() == Some(gone.session)
+                && n.evidence.turn.is_some_and(|t| gone.turns.contains(&t))
+            {
+                n.evidence.turn = None;
+            }
+        }
+        let cards: Vec<i64> = (self.edges.values())
+            .filter(|(e, _)| gone.unlinks(e))
+            .map(|(e, _)| e.id)
+            .collect();
+        for id in cards {
+            let (e, _) = self.edges.get_mut(&id).expect("listed above");
+            let was = (e.src, e.dst, e.relation, e.evidence.identity());
+            e.evidence.turn = None;
+            let now = (e.src, e.dst, e.relation, e.evidence.identity());
+            self.edge_ids.remove(&was);
+            if let Some(same) = self.edge_ids.insert(now, id) {
+                self.edges.remove(&same);
+            }
+        }
+        out.nodes + out.edges
+    }
+
+    /// Delete `nodes`, the edges `own` and every edge that ends at one of the nodes; a
+    /// model-named node that loses its last evidence goes with them (`SqliteStore`'s rule).
+    fn delete(&mut self, mut nodes: HashSet<i64>, own: &HashSet<i64>) -> Forgotten {
         let edge_gone = |e: &Edge, nodes: &HashSet<i64>| {
-            e.evidence.session.as_deref() == Some(session)
-                || nodes.contains(&e.src)
-                || nodes.contains(&e.dst)
+            own.contains(&e.id) || nodes.contains(&e.src) || nodes.contains(&e.dst)
         };
         let mut touched: HashSet<i64> = HashSet::new();
         for (e, _) in self.edges.values().filter(|(e, _)| edge_gone(e, &nodes)) {
@@ -914,8 +963,9 @@ impl Inner {
         }
         let keeps_evidence = |id: i64, nodes: &HashSet<i64>| {
             self.edges.values().any(|(e, _)| {
-                e.src == id
-                    && matches!(e.relation, Relation::Supports | Relation::Groups)
+                let evidence = matches!(self.nodes[&id].kind, NodeKind::Span | NodeKind::Message);
+                (e.src == id && matches!(e.relation, Relation::Supports | Relation::Groups)
+                    || evidence && e.dst == id && e.relation == Relation::Supports)
                     && !edge_gone(e, nodes)
             })
         };
@@ -949,12 +999,6 @@ impl Inner {
         self.edges.retain(|id, _| !edges.contains(id));
         let kept = &self.edges;
         self.edge_ids.retain(|_, id| kept.contains_key(id));
-        self.sessions.remove(session);
-        self.forms.remove(session);
-        self.budget.remove(session);
-        if tombstone {
-            self.forgotten.insert(forgotten_sha(session));
-        }
         Forgotten {
             nodes: nodes.len() as u64,
             edges: edges.len() as u64,
@@ -1054,9 +1098,34 @@ impl Inner {
             evidence,
             notes,
             commits: Vec::new(),
+            changed: self.changed(node, limit),
             team: Default::default(),
             records: Vec::new(),
         }
+    }
+
+    /// The reference of a chat's [`Opened::changed`] (this store has no "changed" group: the
+    /// files are taken as `SqliteStore` orders and cuts its own).
+    fn changed(&self, ses: &Node, limit: u32) -> Vec<ChatChange> {
+        let Some(sid) = ses.key.strip_prefix("ses:") else {
+            return Vec::new();
+        };
+        let live =
+            |id: i64, kind: NodeKind| (self.nodes.get(&id)).filter(|n| n.live() && n.kind == kind);
+        let changes: Vec<&Edge> = (self.live_edges())
+            .filter(|e| e.relation == Relation::Touches && e.extra.get(CHANGE_KEY).is_some())
+            .filter(|e| e.evidence.session.as_deref() == Some(sid))
+            .filter(|e| live(e.src, NodeKind::Call).is_some())
+            .collect();
+        let ids: BTreeSet<i64> = changes.iter().map(|e| e.dst).collect();
+        let mut files: Vec<(usize, &Node)> = (ids.into_iter())
+            .filter_map(|id| Some((self.degree(id), live(id, NodeKind::File)?)))
+            .collect();
+        files.sort_by(|a, b| b.0.cmp(&a.0).then(a.1.key.cmp(&b.1.key)));
+        let files: Vec<NodeRef> = (files.into_iter().take(limit as usize))
+            .map(|(d, n)| NodeRef::of(n, d as f32))
+            .collect();
+        crate::query::changed(&files, changes.into_iter())
     }
 
     /// Undirected BFS over live edges, neighbours in edge-id order.
@@ -1169,6 +1238,71 @@ fn limit(limit: Option<u32>, default: u32) -> u32 {
 impl Store for MemStore {
     fn path(&self) -> Option<&Path> {
         None
+    }
+
+    fn files_under(&self, dir: &str) -> Result<Vec<(String, u64)>> {
+        Ok((self.lock().files.values())
+            .filter(|f| crate::folder::below(&f.path, dir))
+            .map(|f| (f.path.clone(), f.bytes))
+            .collect())
+    }
+
+    fn folder_facts(
+        &self,
+        dir: &str,
+        deadline: std::time::Instant,
+    ) -> Result<Option<crate::folder::FolderFacts>> {
+        use crate::folder::{Collected, below, is_heading_of, pick_documents};
+        if std::time::Instant::now() >= deadline {
+            return Ok(None);
+        }
+        let s = self.lock();
+        let mut live: Vec<&Node> = s.nodes.values().filter(|n| n.live()).collect();
+        live.sort_by(|a, b| a.key.cmp(&b.key));
+        let of = |kind: NodeKind, prefix: &'static str| {
+            (live.iter().copied()).filter(move |n| {
+                n.kind == kind && n.key.strip_prefix(prefix).is_some_and(|p| below(p, dir))
+            })
+        };
+        let mut got = Collected::default();
+        for n in of(NodeKind::File, "file:") {
+            let edges = s.edges_of(n.id);
+            got.file(n.id, edges.len() as u64);
+            for e in edges {
+                if e.dst == n.id && e.relation == Relation::Touches {
+                    let chat = e.evidence.session.is_some();
+                    let changed = e.extra.get(CHANGE_KEY).is_some();
+                    got.touched(e.src, e.valid_from, chat, changed);
+                }
+            }
+        }
+        let documents = pick_documents(
+            of(NodeKind::Document, "doc:")
+                .filter_map(|n| Some((n.evidence.path.clone()?, n.label.clone())))
+                .collect(),
+        );
+        let mut headings = Vec::new();
+        for (path, title) in documents {
+            let mut of_doc: Vec<&Node> = (live.iter().copied())
+                .filter(|n| is_heading_of(n, &path, &title))
+                .collect();
+            of_doc.sort_by_key(|n| n.evidence.start);
+            headings.extend(
+                of_doc
+                    .into_iter()
+                    .take(crate::folder::PER_DOCUMENT)
+                    .cloned(),
+            );
+        }
+        headings.truncate(crate::folder::HEADINGS);
+        let node = |id: i64| Ok(s.nodes.get(&id).filter(|n| n.live()).cloned());
+        let packages = (live.iter())
+            .filter(|n| n.kind == NodeKind::Package)
+            .filter(|n| (n.key.strip_prefix("pkg:")).is_some_and(|p| p == dir || below(p, dir)))
+            .take(crate::folder::PACKAGES)
+            .map(|n| (*n).clone())
+            .collect();
+        got.facts(packages, headings, node).map(Some)
     }
 
     fn stats(&self) -> Result<Stats> {
@@ -1700,6 +1834,20 @@ impl Store for MemStore {
             .collect())
     }
 
+    fn guessed(&self) -> Result<Vec<crate::prov::Guess>> {
+        let s = self.lock();
+        let mut out: Vec<crate::prov::Guess> = (s.live_edges())
+            .filter(|e| e.relation == Relation::Produced && e.trust == crate::Trust::Proposed)
+            .filter_map(|e| {
+                let ses = s.nodes.get(&e.src).filter(|n| n.live())?;
+                let commit = s.nodes.get(&e.dst).filter(|n| n.live())?;
+                crate::prov::Guess::of(&ses.key, &commit.key, commit.valid_from, &e.extra)
+            })
+            .collect();
+        crate::prov::Guess::sort(&mut out);
+        Ok(out)
+    }
+
     fn made(&self, name: &str, limit: u32) -> Result<Made> {
         let s = self.lock();
         match s.resolve(name) {
@@ -1717,6 +1865,14 @@ impl Store for MemStore {
 
     fn drop_session(&self, session: &str, _now: u64) -> Result<Forgotten> {
         Ok(self.lock().forget_session(session, false))
+    }
+
+    fn drop_turns(&self, session: &str, turns: &[u32], from_message: u32) -> Result<u64> {
+        Ok(self.lock().drop_turns(&Dropped {
+            session,
+            turns: turns.iter().copied().collect(),
+            from_message,
+        }))
     }
 
     fn forgotten(&self, session: &str) -> Result<bool> {

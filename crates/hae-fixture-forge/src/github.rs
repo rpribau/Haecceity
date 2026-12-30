@@ -14,7 +14,7 @@ use serde_json::{Value, json};
 
 use crate::{
     ALICE_TOKEN, BOB_TOKEN, CLIENT_ID, DEVICE_TOKEN, Gitea, LIMIT, REFRESH_TOKEN, ROUTES, Seen,
-    Shared, State, encode_form, form, header, message, reply,
+    Shared, State, encode_form, form, header, message, open_issue, reply,
 };
 
 fn issue(number: u64, title: &str, state: &str, updated: &str, extra: Value) -> Value {
@@ -148,6 +148,8 @@ impl Default for State {
             throttle: None,
             forbid: None,
             redirect_user: None,
+            latest: (302, "https://github.com/acme/billing/releases".to_owned()),
+            installer: None,
             gitea: Gitea::default(),
             seen: Vec::new(),
         }
@@ -425,6 +427,14 @@ fn api(
                 None => message(404, "Not Found"),
             }
         }
+        ("POST", ["repos", o, r, "issues"]) => {
+            let repo = format!("{o}/{r}");
+            if !s.repos.contains_key(&repo) {
+                return message(404, "Not Found");
+            }
+            s.remaining = s.remaining.saturating_sub(1);
+            open_issue(s, &repo, &who, "https://github.com/", body)
+        }
         ("PATCH", ["repos", o, r, "issues", n]) => {
             let number: u64 = n.parse().unwrap_or(0);
             let change: Value = serde_json::from_str(body).unwrap_or(Value::Null);
@@ -516,6 +526,19 @@ async fn handle(
     let mut response = match uri.path() {
         "/login/device/code" => device_code(&mut s, &headers, &body),
         "/login/oauth/access_token" => token(&mut s, &headers, &body),
+        path if path.ends_with("/releases/latest") => {
+            let mut r = StatusCode::from_u16(s.latest.0)
+                .expect("status")
+                .into_response();
+            if let Ok(to) = HeaderValue::from_str(&s.latest.1) {
+                r.headers_mut().insert("location", to);
+            }
+            r
+        }
+        path if path.ends_with("/install.sh") => match &s.installer {
+            Some(script) => script.clone().into_response(),
+            None => StatusCode::NOT_FOUND.into_response(),
+        },
         _ => {
             let mut r = api(&mut s, &method, &uri, &headers, &body, &base);
             limits(&s, &mut r);

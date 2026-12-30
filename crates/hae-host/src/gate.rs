@@ -7,7 +7,9 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::time::Duration;
 
-use hae_protocol::wire::{CatalogRefusal, RpcError, TrustRefusal, codes};
+use hae_protocol::wire::{
+    CatalogRefusal, RpcError, TerminalRefusal, TrustRefusal, UpdateRefusal, codes,
+};
 use hae_protocol::{PermissionReply, TrustKind, keys};
 use serde_json::json;
 use tokio::time::Instant;
@@ -129,6 +131,179 @@ pub fn reply_allowed(
 /// adapter or a script) and never an auto slot.
 pub fn config_write(conn: &ConnectionInfo, slot_auto: bool) -> bool {
     conn.paired && conn.interactive && conn.trust_screen && !conn.auto_respond && !slot_auto
+}
+
+/// 0.3.2 R4 (ATTACH-STEER-IMAGES.md §11): `attach/put` and `attach/drop` take a person's own bytes,
+/// so only from where the config is written.
+pub fn attach_put(conn: &ConnectionInfo, slot_auto: bool) -> bool {
+    config_write(conn, slot_auto)
+}
+
+/// 0.3.2 B0 (V0.3.2-PART-B.md §4.2), `session/rename`: a title is written in a chat's file. `slot_auto`:
+/// the chat is live in an auto slot.
+pub fn session_rename(conn: &ConnectionInfo, slot_auto: bool) -> bool {
+    config_write(conn, slot_auto)
+}
+
+/// 0.3.2 B0 (§4.1), `session/queue_edit`: a waiting prompt is the person's words. The engine asks
+/// again whether a person drives it.
+pub fn queue_edit(conn: &ConnectionInfo, slot_auto: bool) -> bool {
+    config_write(conn, slot_auto)
+}
+
+/// 0.3.2 B0 (§2.3), `team/export`: the board leaves as one file, for a page a person drives. It
+/// belongs to no slot.
+pub fn team_export(conn: &ConnectionInfo) -> bool {
+    config_write(conn, false)
+}
+
+/// 0.3.2 R1 (TERMINAL-PANE.md §8.1): every `terminal/*` method is for a page a person drives: where
+/// the config is written, and for no slot, since a terminal belongs to no chat.
+pub fn terminal(conn: &ConnectionInfo) -> Result<(), TerminalRefusal> {
+    if config_write(conn, false) {
+        Ok(())
+    } else {
+        Err(TerminalRefusal::NotAPerson)
+    }
+}
+
+/// 0.3.2 UP2 (UPDATE.md S3 `[U21]`): `update/start` runs a program as the person, so the pairing token of
+/// [`config_write`] is not enough: `app`, the connection is the desktop app's own channel, a pipe of the
+/// window that started this engine. Only `hae-serve` knows the transport.
+pub fn update_start(conn: &ConnectionInfo, app: bool) -> Result<(), UpdateRefusal> {
+    if app && config_write(conn, false) {
+        Ok(())
+    } else {
+        Err(UpdateRefusal::NotAPerson)
+    }
+}
+
+/// 0.3.2 R10 (§9.6): a steer is a person's act: a connection that could answer the chat's asks, in
+/// a slot that is not auto. The engine asks again whether a person drives it.
+pub fn may_steer(conn: &ConnectionInfo, slot_auto: bool) -> bool {
+    !slot_auto && may_answer(conn, false, false)
+}
+
+/// 0.3.2 ST2: a `settings/confirm` is refused this soon after the confirmation was drawn (R3).
+pub const SETTINGS_MIN_DELAY: Duration = Duration::from_millis(300);
+
+/// A confirmation dies this long after it was drawn (R3).
+pub const SETTINGS_TTL: Duration = Duration::from_secs(120);
+
+/// Direct writes one connection may make in a minute (`[A8]` (c)), then `too_many`.
+pub const SETTINGS_DIRECT_PER_MINUTE: usize = 30;
+
+/// Confirmations one connection may be drawn in a minute (R3), then `too_many`.
+pub const SETTINGS_CONFIRMS_PER_MINUTE: usize = 6;
+
+/// Why a connection may not use a settings verb: stdio (never paired, so ACP, `--stdio` and a
+/// script) answers `OP_NOT_ALLOWED`; a paired connection that is not a person's (no trust screen,
+/// auto-responding) answers `not_paired`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SettingsGate {
+    Stdio,
+    NotPerson,
+}
+
+/// R1, `settings/get`: a paired connection a person reads.
+pub fn settings_read(conn: &ConnectionInfo) -> Result<(), SettingsGate> {
+    if !conn.paired {
+        return Err(SettingsGate::Stdio);
+    }
+    if !conn.interactive || conn.auto_respond {
+        return Err(SettingsGate::NotPerson);
+    }
+    Ok(())
+}
+
+/// R1, every verb that writes (`set`, `confirm`, `undo`, `seen`, `file`): [`config_write`]
+/// (`[A3]`: holding the pairing token is the bar; nothing else is asked of the connection).
+pub fn settings_write(conn: &ConnectionInfo) -> Result<(), SettingsGate> {
+    if !conn.paired {
+        return Err(SettingsGate::Stdio);
+    }
+    if !config_write(conn, false) {
+        return Err(SettingsGate::NotPerson);
+    }
+    Ok(())
+}
+
+/// What `settings/confirm` checks against the one confirmation pending on its connection (R3):
+/// the id and the hash it carries, its age (300 ms to 120 s), and the file still at the revision
+/// it was drawn from. The connection is the key the pending one is kept under, so another
+/// connection never finds it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ConfirmCheck {
+    Ok,
+    /// Not drawn on this connection, already used, or another id.
+    Unknown,
+    /// Same id, another hash: the page shows another view than the host drew.
+    OtherHash,
+    TooSoon,
+    Expired,
+    /// The file changed since it was drawn.
+    Changed,
+}
+
+/// [`ConfirmCheck`] of one confirm, in that order.
+pub fn settings_confirm(
+    pending: Option<(&str, &str, Instant, &str)>,
+    id: &str,
+    hash: &str,
+    rev_now: &str,
+    now: Instant,
+) -> ConfirmCheck {
+    let Some((p_id, p_hash, at, rev)) = pending else {
+        return ConfirmCheck::Unknown;
+    };
+    if p_id != id {
+        return ConfirmCheck::Unknown;
+    }
+    if p_hash != hash {
+        return ConfirmCheck::OtherHash;
+    }
+    let age = now.saturating_duration_since(at);
+    if age < SETTINGS_MIN_DELAY {
+        return ConfirmCheck::TooSoon;
+    }
+    if age > SETTINGS_TTL {
+        return ConfirmCheck::Expired;
+    }
+    if rev != rev_now {
+        return ConfirmCheck::Changed;
+    }
+    ConfirmCheck::Ok
+}
+
+/// Keeps the times of the last minute and says whether one more fits under `max`.
+pub fn settings_rate(
+    times: &mut std::collections::VecDeque<Instant>,
+    max: usize,
+    now: Instant,
+) -> bool {
+    while times
+        .front()
+        .is_some_and(|t| now.saturating_duration_since(*t) >= Duration::from_secs(60))
+    {
+        times.pop_front();
+    }
+    times.len() < max
+}
+
+/// The error of a gate refusal: `OP_NOT_ALLOWED` on stdio (R1), else -32023 `not_paired`.
+pub fn settings_error(gate: SettingsGate) -> RpcError {
+    match gate {
+        SettingsGate::Stdio => RpcError {
+            code: codes::OP_NOT_ALLOWED,
+            message: "settings are changed only from a paired browser window".into(),
+            data: Some(json!({ "reason": "not_paired" })),
+        },
+        SettingsGate::NotPerson => crate::settings::refusal(
+            hae_protocol::wire::SettingsRefusal::NotPaired,
+            "this window cannot change settings: only a browser window you paired can",
+            None,
+        ),
+    }
 }
 
 /// `catalog/add` is refused this soon after the `catalog/get` it relies on (0.3.1 §4.5).
@@ -266,7 +441,7 @@ pub fn catalog_vars(
         if !catalog_var_allowed(var, refused) {
             return bad(format!(
                 "{shown} holds a credential or setting of something else; it is never sent to a \
-                 server from the catalog (write the entry with `hae mcp add` if you mean it)"
+                 server from the registry"
             ));
         }
     }
@@ -276,7 +451,7 @@ pub fn catalog_vars(
 /// The -32021 error of `reason`, with `message` (already escaped) or the reason's own words.
 pub fn catalog_error(reason: CatalogRefusal, message: Option<String>) -> RpcError {
     let why = match reason {
-        CatalogRefusal::Disabled => "the catalog is off (mcp_catalog.enabled)",
+        CatalogRefusal::Disabled => "the registry is off (Settings › Connections turns it on)",
         CatalogRefusal::NotPaired => {
             "servers are added from the catalog only from a paired browser a person reads"
         }
@@ -313,8 +488,51 @@ mod tests {
     }
 
     #[test]
+    fn an_upload_and_a_steer_are_a_persons_acts() {
+        for gate in [attach_put, may_steer] {
+            assert!(gate(&browser(), false));
+            assert!(!gate(&browser(), true), "an auto slot");
+            assert!(!gate(&ConnectionInfo::default(), false));
+            let auto = ConnectionInfo {
+                auto_respond: true,
+                ..browser()
+            };
+            assert!(!gate(&auto, false), "a connection that answers by itself");
+        }
+        let acp = ConnectionInfo {
+            interactive: true,
+            ..ConnectionInfo::default()
+        };
+        assert!(!attach_put(&acp, false), "not a paired page");
+    }
+
+    #[test]
+    fn a_rename_a_changed_prompt_and_an_export_are_a_persons_acts() {
+        let acp = ConnectionInfo {
+            interactive: true,
+            ..ConnectionInfo::default()
+        };
+        let auto = ConnectionInfo {
+            auto_respond: true,
+            ..browser()
+        };
+        for gate in [session_rename, queue_edit, |c: &ConnectionInfo, _| {
+            team_export(c)
+        }] {
+            assert!(gate(&browser(), false));
+            for conn in [&acp, &auto, &ConnectionInfo::default()] {
+                assert!(!gate(conn, false), "{conn:?}");
+            }
+        }
+        for gate in [session_rename, queue_edit] {
+            assert!(!gate(&browser(), true), "an auto slot");
+        }
+    }
+
+    #[test]
     fn config_write_only_from_a_paired_person() {
         assert!(config_write(&browser(), false));
+        assert_eq!(terminal(&browser()), Ok(()));
         assert!(!config_write(&browser(), true), "an auto slot");
         let acp = ConnectionInfo {
             interactive: true,
@@ -330,6 +548,11 @@ mod tests {
             let mut conn = browser();
             change(&mut conn);
             assert!(!config_write(&conn, false), "{conn:?}");
+            assert_eq!(
+                terminal(&conn),
+                Err(TerminalRefusal::NotAPerson),
+                "{conn:?}"
+            );
         }
     }
 
@@ -462,5 +685,77 @@ mod tests {
             reply_allowed(&browser(), keys::PROJECT_CODE, &PermissionReply::Once),
             Ok(())
         );
+    }
+
+    #[test]
+    fn settings_gate_and_confirm() {
+        assert_eq!(settings_write(&browser()), Ok(()));
+        assert_eq!(
+            settings_write(&ConnectionInfo::default()),
+            Err(SettingsGate::Stdio)
+        );
+        let no_screen = ConnectionInfo {
+            trust_screen: false,
+            ..browser()
+        };
+        assert_eq!(settings_write(&no_screen), Err(SettingsGate::NotPerson));
+        assert_eq!(
+            settings_read(&no_screen),
+            Ok(()),
+            "reading needs no trust screen"
+        );
+        let auto = ConnectionInfo {
+            auto_respond: true,
+            ..browser()
+        };
+        assert_eq!(settings_read(&auto), Err(SettingsGate::NotPerson));
+        assert_eq!(
+            settings_error(SettingsGate::Stdio).code,
+            codes::OP_NOT_ALLOWED
+        );
+        assert_eq!(
+            settings_error(SettingsGate::NotPerson).code,
+            codes::SETTINGS_REFUSED
+        );
+
+        let t0 = Instant::now();
+        let p = Some(("id1", "h1", t0, "r1"));
+        let at = |ms| t0 + Duration::from_millis(ms);
+        assert_eq!(
+            settings_confirm(p, "id1", "h1", "r1", at(300)),
+            ConfirmCheck::Ok
+        );
+        assert_eq!(
+            settings_confirm(p, "id1", "h1", "r1", at(299)),
+            ConfirmCheck::TooSoon
+        );
+        assert_eq!(
+            settings_confirm(p, "id1", "h1", "r1", at(120_001)),
+            ConfirmCheck::Expired
+        );
+        assert_eq!(
+            settings_confirm(p, "id1", "h1", "r2", at(400)),
+            ConfirmCheck::Changed
+        );
+        assert_eq!(
+            settings_confirm(p, "id1", "h2", "r1", at(400)),
+            ConfirmCheck::OtherHash
+        );
+        assert_eq!(
+            settings_confirm(p, "id2", "h1", "r1", at(400)),
+            ConfirmCheck::Unknown
+        );
+        assert_eq!(
+            settings_confirm(None, "id1", "h1", "r1", at(400)),
+            ConfirmCheck::Unknown
+        );
+
+        let mut times = std::collections::VecDeque::new();
+        for i in 0..3 {
+            assert!(settings_rate(&mut times, 3, at(i)));
+            times.push_back(at(i));
+        }
+        assert!(!settings_rate(&mut times, 3, at(10)));
+        assert!(settings_rate(&mut times, 3, at(60_001)), "a minute later");
     }
 }

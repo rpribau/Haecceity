@@ -43,7 +43,14 @@ async fn the_host_rejects_an_auto_slots_ask_and_nothing_runs() {
     let (open, mut rx) = open(&env.slots, &client, params).await;
     assert!(open.snapshot.auto);
     env.slots
-        .op(&client.id, &open.slot, Op::UserInput { text: "go".into() })
+        .op(
+            &client.id,
+            &open.slot,
+            Op::UserInput {
+                text: "go".into(),
+                attachments: Vec::new(),
+            },
+        )
         .await
         .unwrap();
     let notices = until_finished(&mut rx).await;
@@ -87,7 +94,14 @@ async fn an_auto_slot_in_plan_mode_keeps_planning() {
     };
     let (open, mut rx) = open(&env.slots, &client, params).await;
     env.slots
-        .op(&client.id, &open.slot, Op::UserInput { text: "go".into() })
+        .op(
+            &client.id,
+            &open.slot,
+            Op::UserInput {
+                text: "go".into(),
+                attachments: Vec::new(),
+            },
+        )
         .await
         .unwrap();
     let notices = until_finished(&mut rx).await;

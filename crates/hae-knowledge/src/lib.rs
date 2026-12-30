@@ -5,6 +5,7 @@
 
 pub mod extract;
 pub mod fake;
+pub mod folder;
 pub mod journal;
 pub mod map;
 pub mod mem;
@@ -23,6 +24,7 @@ pub use extract::{
     ExtractConfig, Language, extract_files, extract_memory, extract_project, home_or_above,
 };
 pub use fake::FakeTier;
+pub use folder::{FolderChange, FolderFacts};
 pub use map::{MapFacts, map_block};
 pub use mem::MemStore;
 pub use model::{

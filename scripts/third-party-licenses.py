@@ -233,8 +233,8 @@ def main():
     meta = json.loads(run("cargo", "metadata", "--format-version", "1", "--offline"))
     ws = set(meta["workspace_members"])
     pkgs = [p for p in meta["packages"] if p["id"] not in ws]
-    # Normal edges from the binary crate, every target: what can be linked into a release `hae`.
-    tree = run("cargo", "tree", "-e", "normal", "-p", "hae", "--target", "all",
+    # Normal edges from the two shipped programs, every target: what can be linked into a release.
+    tree = run("cargo", "tree", "-e", "normal", "-p", "hae", "-p", "hae-app", "--target", "all",
                "--prefix", "none", "--format", "{p}", "--offline")
     normal = {tuple(line.split()[:2]) for line in tree.splitlines() if line.strip()}
     tree = run("cargo", "tree", "-e", "normal,build,dev", "--workspace", "--target", "all",
@@ -285,14 +285,14 @@ def main():
         "and its published licence files; it is not legal advice.",
         "",
         f"{len(pkgs)} third-party packages are in `Cargo.lock`. **Use** says how each reaches the build: `linked`",
-        "means a normal (non-dev, non-build) dependency path from the `hae` binary on some target (`cargo tree",
+        "means a normal (non-dev, non-build) dependency path from `hae` or `hae-app` on some target (`cargo tree",
         "-e normal --target all`, so a superset of what one platform links); `proc-macro` crates are on that path",
         "but only run inside the compiler; `build/dev only` crates are reached only through build scripts or tests;",
         "`not built` crates are recorded in `Cargo.lock` but no dependency path of this workspace reaches them.",
         "",
         "## Licence check of the linked crates",
         "",
-        f"{len(linked)} crates are linked into `hae`. Each must be usable under one of: "
+        f"{len(linked)} crates are linked into `hae` or `hae-app` (the desktop app). Each must be usable under one of: "
         + ", ".join(CRATE_ALLOWED) + " (the script fails otherwise). Their licence and NOTICE files are",
         "reproduced at the end of this file, as MIT, BSD, ISC and Apache-2.0 ask for binaries; MPL-2.0 crates",
         "are used unmodified, and their source is at the repository named in their row.",
@@ -333,7 +333,7 @@ def main():
         "## Web UI (bundled npm packages and assets)",
         "",
         f"Read from `{NPM}`, which the web build writes (`ui/vite.config.ts`). Only what is bundled into the",
-        "web app embedded in `hae` is listed: build and test tools are not distributed. The full licence text",
+        "web app embedded in `hae` and `hae-app` is listed: build and test tools are not distributed. The full licence text",
         f"of every entry is in `{NOTICES}`, written by the same build. Allowed: "
         + ", ".join(NPM_ALLOWED) + "; Apache-2.0 listed apart; OFL-1.1 only for the Inter font",
         "files, embedded and served as separate font files (owner decision, UI-VISUAL §4.1). Anything else",

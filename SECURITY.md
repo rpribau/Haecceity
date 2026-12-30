@@ -39,8 +39,10 @@ This is a project kept by a small team in its spare time: these are goals, not g
 The code in this repository, as released:
 
 - the agent binary: its permission and trust rules, sandboxing of the commands and tools it runs, its handling of
-  API keys and other secrets (a key reaching a log, a trace, a child process or a model), the config loader (what a
-  project's own config can and cannot do);
+  API keys and other secrets (a key reaching a log, a trace, a child process or a model, including a key written in
+  your config file, which is closed to the model while it holds one), the config loader (what a project's own config
+  can and cannot do); the filter that hides held secret values in tool results is best effort, not a boundary, and a
+  value it misses is not by itself in scope;
 - the local web UI and its server (`serve`: pairing, the wire on 127.0.0.1, the embedded page);
 - the MCP and ACP clients, the provider clients (TLS, redirects, where requests go), the web engine (fetching,
   prompt injection defences that the docs promise), the skills store, the team and forge layers.

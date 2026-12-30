@@ -1,0 +1,471 @@
+/* The terminals under the chat (TERMINAL-PANE.md §6; the approved mock ui-mock-3/terminal.html). The chat over them is
+   in views/layout.css (.tm-chat); the letters are drawn by the frame (frame/frame.css). Tokens only. */
+.tm-dock {
+  position: relative;
+  display: flex;
+  flex: none;
+  flex-direction: column;
+  height: clamp(120px, var(--tm-h, 40%), calc(100% - 160px));
+  min-width: 0;
+  background: var(--sunk);
+  box-shadow: 0 -1px 0 var(--line-2);
+}
+
+.tm-dock[hidden] {
+  display: none;
+}
+
+/* The edge: eight pixels to take hold of, one to see. */
+.tm-grip {
+  position: absolute;
+  inset: -4px 0 auto;
+  z-index: calc(var(--z-sticky) + 1);
+  height: 8px;
+  cursor: row-resize;
+  touch-action: none;
+}
+
+.tm-grip::after {
+  position: absolute;
+  inset: 3px 0 auto;
+  height: 2px;
+  background: transparent;
+  content: "";
+  transition: background-color var(--fast) var(--ease);
+}
+
+.tm-grip:hover::after,
+.tm-grip:active::after,
+.tm-grip:focus-visible::after {
+  background: var(--focus);
+}
+
+.tm-grip:focus-visible {
+  outline: none;
+}
+
+/* ── The button in the chat's lower right corner: on the line of the key hints, over the × of an open dock ── */
+.tm-corner {
+  position: absolute;
+  right: var(--space-2);
+  bottom: 11px;
+  z-index: var(--z-sticky);
+}
+
+.tm-corner[aria-expanded="true"] {
+  background: var(--press);
+  color: var(--ink);
+}
+
+/* Where the composer reaches the corner, the hints leave the button its place. */
+@container tm-chat (max-width: 800px) {
+  .tm-chat:has(.tm-corner) .key-hints {
+    padding: 0 var(--space-4);
+  }
+}
+
+/* ── Tabs ── */
+.tm-bar > .grow {
+  flex: 1;
+}
+
+.tm-new,
+.tm-hide {
+  flex: none;
+}
+
+.tm-new[aria-disabled="true"] {
+  opacity: 0.4;
+}
+
+.tm-cut {
+  min-width: 0;
+  padding-left: var(--space-2);
+  overflow: hidden;
+  color: var(--ink-3);
+  font-size: var(--t-meta);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.tm-menu {
+  display: none;
+}
+
+.tm-bar {
+  position: relative;
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: var(--space-1);
+  height: 36px;
+  padding: 0 var(--space-2) 0 var(--space-2);
+}
+
+.tm-tabs {
+  display: flex;
+  min-width: 0;
+  gap: 2px;
+}
+
+.tm-tab {
+  position: relative;
+  display: flex;
+  flex: 0 1 auto;
+  align-items: center;
+  gap: var(--space-1-5);
+  min-width: 64px;
+  height: 26px;
+  padding: 0 24px 0 var(--space-2);
+  border-radius: var(--r-s);
+  color: var(--ink-2);
+  font-size: var(--t-ui);
+}
+
+.tm-tab:hover {
+  background: var(--hover);
+}
+
+.tm-tab[aria-selected="true"] {
+  background: var(--press);
+  color: var(--ink);
+}
+
+.tm-name {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.tm-dot {
+  flex: none;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--ink-2);
+}
+
+.tm-x {
+  position: absolute;
+  right: 4px;
+  display: grid;
+  width: 18px;
+  height: 18px;
+  border-radius: 4px;
+  color: var(--ink-3);
+  opacity: 0;
+  place-items: center;
+}
+
+.tm-x .icon {
+  width: 12px;
+  height: 12px;
+}
+
+.tm-tab:hover .tm-x,
+.tm-tab:focus-visible .tm-x,
+.tm-tab[aria-selected="true"] .tm-x {
+  opacity: 1;
+}
+
+.tm-x:hover {
+  background: var(--press);
+  color: var(--ink);
+}
+
+.tm-tab.tm-renaming {
+  visibility: hidden;
+  width: 168px;
+}
+
+.field.tm-rename {
+  position: absolute;
+  width: 168px;
+  height: 26px;
+  min-height: 0;
+  padding: 0 var(--space-2);
+  border-radius: var(--r-s);
+  font-size: var(--t-ui);
+}
+
+/* ── The terminal ── */
+.tm-pane {
+  position: relative;
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-height: 0;
+}
+
+.tm-fit {
+  position: relative;
+  flex: 1;
+  min-height: 0;
+}
+
+.tm-frame {
+  position: absolute;
+  inset: var(--space-1) 0 var(--space-2) var(--space-4);
+  width: calc(100% - var(--space-4));
+  height: calc(100% - var(--space-1) - var(--space-2));
+  border: 0;
+}
+
+/* Hidden and not away: it keeps its size, so its program keeps the pane's. */
+.tm-behind {
+  visibility: hidden;
+}
+
+.tm-ring .tm-fit {
+  outline: 2px solid var(--focus);
+  outline-offset: -2px;
+}
+
+/* The page's own words about a terminal stand under it, on another ground: no program can print this. */
+.tm-foot {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: var(--space-2);
+  padding: var(--space-2) var(--space-2) var(--space-2) var(--space-4);
+  border-top: 1px solid var(--line-2);
+  background: var(--paper);
+  font-size: var(--t-ui);
+  line-height: var(--lh-ui);
+}
+
+.tm-foot[hidden] {
+  display: none;
+}
+
+.tm-foot .grow {
+  flex: 1;
+}
+
+.tm-away {
+  position: absolute;
+  inset: 0;
+  display: grid;
+  gap: var(--space-3);
+  background: var(--sunk);
+  color: var(--ink-2);
+  font-size: var(--t-ui);
+  place-content: center;
+  justify-items: center;
+}
+
+.tm-away p {
+  margin: 0;
+}
+
+.ch-selbar.tm-selbar {
+  position: absolute;
+  right: var(--space-4);
+  bottom: auto;
+  z-index: 2;
+  align-items: center;
+  margin: 0;
+}
+
+.tm-toobig {
+  padding: 0 var(--space-2);
+  color: var(--attn);
+  font-size: var(--t-ui);
+}
+
+.tm-dlg .ask-ctx {
+  margin: 0 0 var(--space-2);
+}
+
+.tm-piece {
+  font-size: var(--t-mono);
+  white-space: pre;
+}
+
+/* ── In the chat ── */
+.code-head .tm-put[aria-disabled="true"],
+.tm-put[aria-disabled="true"] {
+  color: var(--ink-3);
+  cursor: default;
+  opacity: 0.65;
+}
+
+.tm-row-acts {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  margin-top: var(--space-1);
+}
+
+.tm-row-acts .copy-button {
+  flex: none;
+  margin-left: calc(-1 * var(--space-2));
+}
+
+.tm-row-acts .icon {
+  width: 13px;
+  height: 13px;
+}
+
+.tm-row-acts code {
+  min-width: 0;
+  overflow: hidden;
+  color: var(--ink-2);
+  font: var(--t-mono) var(--font-mono);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* ── The compact width: a sheet over the whole column ── */
+@media (max-width: 860px) {
+  .tm-corner {
+    bottom: var(--space-1);
+    width: 40px;
+    height: 40px;
+  }
+
+  .tm-dock {
+    position: absolute;
+    inset: 0;
+    z-index: var(--z-sheet);
+    height: auto;
+    box-shadow: none;
+  }
+
+  .tm-grip,
+  .tm-tabs,
+  .field.tm-rename,
+  .tm-bar > .tm-new {
+    display: none;
+  }
+
+  .tm-bar {
+    height: 48px;
+    padding: 0 var(--space-2);
+    border-bottom: 1px solid var(--line);
+  }
+
+  .tm-bar > .tm-hide {
+    width: 40px;
+    height: 40px;
+  }
+
+  .tm-menu {
+    display: flex;
+    align-items: center;
+    gap: var(--space-2);
+    min-width: 0;
+    min-height: 40px;
+    padding: 0 var(--space-2);
+    border-radius: var(--r-s);
+    font-size: 14px;
+    font-weight: 600;
+  }
+
+  .tm-menu:hover {
+    background: var(--hover);
+  }
+
+  .tm-menu .icon {
+    flex: none;
+    color: var(--ink-3);
+  }
+
+  .popover.tm-pop {
+    position: absolute;
+    top: 46px;
+    left: var(--space-2);
+    width: 240px;
+    padding: var(--space-1);
+    border-radius: var(--r-l);
+    background: var(--raised);
+    box-shadow:
+      inset 0 0 0 1px var(--line-2),
+      var(--shadow);
+    z-index: 3;
+  }
+
+  .tm-pop .menu-item {
+    display: flex;
+    align-items: center;
+    gap: var(--space-2);
+    width: 100%;
+    min-height: 40px;
+    padding: 0 var(--space-2);
+    border-radius: var(--r-s);
+    font-size: 14px;
+    text-align: left;
+  }
+
+  .tm-pop .menu-item:hover {
+    background: var(--hover);
+  }
+
+  .tm-check {
+    display: grid;
+    flex: none;
+    width: 16px;
+    place-items: center;
+  }
+
+  .tm-rule {
+    height: 1px;
+    margin: var(--space-1) 0;
+    background: var(--line);
+  }
+
+  .tm-frame {
+    inset: var(--space-1) 0 var(--space-2) 11px;
+    width: calc(100% - 11px);
+  }
+
+  .tm-foot {
+    flex-wrap: wrap;
+    justify-content: flex-end;
+    padding: var(--space-3);
+  }
+
+  .tm-foot .grow {
+    flex: 1 0 100%;
+  }
+
+  .tm-foot .btn,
+  .tm-selbar .btn {
+    min-height: 40px;
+  }
+
+  .ch-selbar.tm-selbar {
+    flex-wrap: wrap;
+    max-width: calc(100% - 24px);
+  }
+
+  .ch-dlg.tm-dlg {
+    display: flex;
+    flex-direction: column;
+    min-width: 0;
+  }
+
+  .tm-dlg .ch-dlg-a {
+    margin-top: auto;
+    padding-top: var(--space-4);
+  }
+
+  .tm-dlg .ask-cmd {
+    max-height: 60vh;
+  }
+}
+
+/* No room beside the composer and no hints under it: the button has a line of its own there. */
+@media (max-width: 800px) {
+  .tm-chat:has(.tm-corner) > .dock {
+    padding-bottom: var(--space-12);
+  }
+}
+
+/* The shortest chat has no line to give, and the × of the dock stands right under it. */
+@container tm-chat (max-width: 800px) and (max-height: 200px) {
+  .tm-corner {
+    display: none;
+  }
+}

@@ -62,7 +62,11 @@ impl Tool for GrepTool {
             let root = search::search_root(&ctx, args.path.as_deref()).await?;
             // T89-002: judged and walked where the root was when it was opened.
             let real = search::real_root(&root).await?;
-            super::check_external(&ctx, &real, real.is_dir()).await?;
+            let is_dir = real.is_dir();
+            if is_dir && super::not_searched(&ctx, &real) {
+                return Err(ToolError::Failed(super::NAME_A_FOLDER.into()));
+            }
+            super::check_external(&ctx, &real, is_dir).await?;
             super::ask(
                 &ctx,
                 keys::GREP,

@@ -50,17 +50,18 @@ pub fn config_rows(loaded: &LoadedConfig) -> Vec<SetupCheck> {
         .filter_map(|l| l.path.as_ref().map(|p| p.display().to_string()))
         .collect();
     let found = if files.is_empty() {
-        "no config file, the defaults apply".to_owned()
+        "no settings file yet, the built-in values apply".to_owned()
     } else {
         format!("valid: {}", files.join(", "))
     };
     let mut rows = vec![row(SetupCheckLevel::Ok, "config", found, None)];
     rows.extend(loaded.warnings.iter().map(|w| {
-        // A shadowed skill names no key: the person has two folders with one name.
+        // The warning names its key; no words here send anyone to a file for it (T85-010). A
+        // shadowed skill names no key: the person has two folders with one name.
         let fix = if w.contains(": skill '") && w.contains("' is shadowed by ") {
             "remove or rename one of the two"
         } else {
-            "edit the key it names"
+            "/config shows where each value comes from"
         };
         row(SetupCheckLevel::Warn, "config", w.clone(), Some(fix.into()))
     }));
@@ -68,9 +69,9 @@ pub fn config_rows(loaded: &LoadedConfig) -> Vec<SetupCheck> {
     rows.extend(hae_core::secret_files(loaded).iter().map(|file| {
         row(
             SetupCheckLevel::Warn,
-            "key in a config file",
+            "key written in a settings file",
             hae_core::secret_file_warning(file),
-            Some("hae key set <provider>, or \"{env:NAME}\" in its place".into()),
+            Some("save it in the web page: Settings › Providers and keys".into()),
         )
     }));
     rows.extend(crate::catalog::url_problem(loaded).map(|why| {
@@ -105,8 +106,7 @@ pub async fn key_rows(
                 what,
                 format!("{id}: absent (tried {})", tried.join(", ")),
                 Some(format!(
-                    "export {}=<your key>, or use another provider (https://github.com/rpribau/Haecceity/blob/main/docs/PROVIDERS.md)",
-                    key_var(&tried)
+                    "save a key: web page, Settings › Providers and keys, or hae key set {id}; other ways and other providers: https://github.com/rpribau/Haecceity/blob/main/docs/PROVIDERS.md"
                 )),
             ));
             if models {
@@ -120,9 +120,10 @@ pub async fn key_rows(
         }
         Result::Ok(p) => p,
     };
-    let keyless = c
-        .provider_config(&id)
-        .is_some_and(|p| p.api_key.is_none() && p.api_key_env.is_empty() && p.env_file.is_none());
+    let keyless = c.provider_config(&id).is_some_and(|p| {
+        p.api_key.is_none()
+            && (!p.takes_key() || p.optional_key && !loaded.stored_keys.contains_key(&id))
+    });
     let names = c
         .provider_config(&id)
         .map(|p| p.api_key_env.join(", "))
@@ -131,7 +132,9 @@ pub async fn key_rows(
     let stored = loaded.stored_keys.get(&id).filter(|_| {
         c.provider_config(&id).is_some_and(|p| {
             !p.foreign_base_url
-                && hae_provider::ApiKey::resolve(&p, env, &loaded.project_root).is_err()
+                && p.api_key.is_none()
+                && (p.optional_key
+                    || hae_provider::ApiKey::resolve(&p, env, &loaded.project_root).is_err())
         })
     });
     if keyless {
@@ -238,7 +241,7 @@ pub fn isolation_rows(
     let fix = |why: &Reason| {
         match why {
         Reason::Disabled => {
-            Some("remove \"isolation\": {\"children\": \"off\"} from your config".into())
+            Some("remove \"isolation\": {\"children\": \"off\"} from your settings file".into())
         }
         Reason::Env => Some("start hae without HAE_ISOLATION=off".into()),
         Reason::Root if cfg!(target_os = "linux") => Some(
@@ -289,7 +292,10 @@ pub fn isolation_rows(
         ),
         None => row(Warn, what, "not decided", None),
     }];
-    if !keys_in_env.is_empty() {
+    // T104: on Linux the supervisor refuses `/proc/<engine>/environ`, so a key in Haecceity's
+    // environment is out of the children's reach (the start-up probe looks).
+    let environ_closed = cfg!(target_os = "linux") && mode == Some(&Mode::Full);
+    if !keys_in_env.is_empty() && !environ_closed {
         let stored = if mode == Some(&Mode::Full) {
             Some("hae key set keeps it where those commands cannot read it".into())
         } else {

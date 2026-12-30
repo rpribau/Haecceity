@@ -133,7 +133,7 @@ pub fn show_turn(
         .min(session.messages.len());
     let clean = |t: &str| hide_credentials(&scrub(t, secrets));
     let prompt = match session.messages.get(first) {
-        Some(Message::User { content }) => clean(crate::knowledge::raw_prompt(content)),
+        Some(m @ Message::User { .. }) => clean(crate::knowledge::said(m)),
         _ => String::new(),
     };
     let mut answer = String::new();

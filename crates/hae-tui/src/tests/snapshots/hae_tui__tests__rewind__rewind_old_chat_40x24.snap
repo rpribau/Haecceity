@@ -1,0 +1,28 @@
+---
+source: crates/hae-tui/src/tests/rewind.rs
+expression: "frame(&mut s, 40, 24, false)"
+---
+  Go back to before one of your
+  messages
+  5 turns in this chat
+
+  5  Show the wait in the command lin…
+     4 min ago · 1 file
+  4  Read that limit from tamarind.to…
+     15 min ago · 3 files
+▌ 3  Never wait longer than 60 second…
+     23 min ago · 3 files
+  2  Respect Retry-After, and make th…
+     44 min ago · 2 files · ran a com…
+  1  Where does the upload client dec…
+     51 min ago
+
+  3 turns leave this chat. The 6 files
+  they changed cannot be put back:
+  they changed before Haecceity kept
+  copies (0.3.2).
+
+  type to find a message
+  enter shows what will change
+  esc chat
+  manual · sonnet-5.6 · high       hae

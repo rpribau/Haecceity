@@ -4,7 +4,6 @@
 // verbs through `session/op` `Command` (`commandFor`), one reply at a time; `tree.ts` keeps what was loaded and
 // `layout.ts` places it within the draw budget (§9.6). Every label, text, path and line is project or model text:
 // shown through `visible` / `visibleLines`, never as markup.
-import "../knowledge.css";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useReducer, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
 import { trustedOk } from "../../dialogs/gesture";
 import { KnowledgeGraph, type GraphHandle } from "../../render/KnowledgeGraph";
@@ -16,6 +15,7 @@ import type { KnowledgeRef } from "../../gen";
 import { visible } from "../../text/visible";
 import { count, kindName, parseAnswer, parseMap, parseShow, provOf, relWords, type MapData, type Prov, type Ref, type Shown } from "./data";
 import { applyMe, parseMe, withMe } from "./me";
+import { parseRecord } from "./chats";
 import { Inspector } from "./Inspector";
 import { layout, MAXK, moreKey } from "./layout";
 import { Outline } from "./Outline";
@@ -200,6 +200,7 @@ export function Explorer({ node, from = projectRoot }: { node: string | null; fr
         const n = t.applyOpened(a, via, rest);
         const shared = (reply.data as { shared?: unknown } | null)?.shared;
         n.shared = Array.isArray(shared) ? shared.filter((s): s is string => typeof s === "string") : undefined;
+        n.record = parseRecord((reply.data as { record?: unknown } | null)?.record);
       }
       else if (t?.get(key)) t.get(key)!.loaded = true; // nothing more to ask for
       return a;

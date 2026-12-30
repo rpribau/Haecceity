@@ -103,8 +103,9 @@ async fn the_whole_rule_on_one_listener_refused_untrusted_then_200() {
     assert_eq!(
         get(&host, &plain).await.unwrap_err(),
         format!(
-            "{host} is a private name. If it is your own Gitea, add \"allow_private\": true to \
-             forge.\"{host}\" in your own config (~/.config/hae/hae.jsonc); a project's config cannot set it."
+            "{host} is a private name. If it is your own Gitea, say so in the web \
+             page: Settings › Team and forges › {host} (or Add your own Gitea) › It is on my own \
+             network. A project cannot say it for you."
         )
     );
     assert_eq!(
@@ -116,7 +117,8 @@ async fn the_whole_rule_on_one_listener_refused_untrusted_then_200() {
     assert!(
         e.starts_with(&format!("{host}: its certificate is not trusted"))
             && e.ends_with(&format!(
-                "set forge.\"{host}\".ca_file to that authority's root certificate (PEM)."
+                "give Haecceity that authority's root certificate (PEM) in the web page: Settings \
+                 › Team and forges › {host} › It uses our own certificate."
             )),
         "{e}"
     );

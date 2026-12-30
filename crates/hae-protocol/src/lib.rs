@@ -10,22 +10,30 @@ pub mod catalog;
 pub mod commands;
 mod event;
 mod message;
+pub mod page;
 mod permission;
+mod rewind;
 pub mod text;
 mod trust;
 mod verdict;
 pub mod wire;
 
-pub use catalog::{AgentInfo, CommandSource, ModelChoice, SessionSummary};
+pub use catalog::{AgentInfo, CommandSource, ModelChoice, SessionSummary, SubagentInfo};
 pub use event::{
-    AgentEvent, KnowledgeRef, McpFailure, McpStatus, Op, PROTOCOL_VERSION, ReminderKind, TurnEnd,
+    AgentEvent, AttachRef, KnowledgeRef, McpFailure, McpPrompt, McpPromptArg, McpStatus, Op,
+    PROTOCOL_VERSION, QueueChange, ReminderKind, TurnEnd,
 };
 pub use message::{
-    FinishReason, Message, Todo, TodoPriority, TodoStatus, ToolCall, ToolDefinition, Usage,
+    AttachKind, Attached, FinishReason, Message, Picture, Todo, TodoPriority, TodoStatus, ToolCall,
+    ToolDefinition, Usage,
 };
 pub use permission::{
-    PermissionAction, PermissionMode, PermissionReply, PermissionRequest, PermissionRule, Ruleset,
-    WEBFETCH_UNSEEN, keys,
+    ChildRef, ChildStart, PermissionAction, PermissionMode, PermissionReply, PermissionRequest,
+    PermissionRule, Ruleset, WEBFETCH_UNSEEN, keys,
+};
+pub use rewind::{
+    BackHow, Draft, FileBack, FileLeft, LeftWhy, OutsideCalls, RecordState, RedoInfo, RewindList,
+    RewindPlan, RewindTurn, RewindWhat, SeenChanged, WentBack,
 };
 pub use text::visible;
 

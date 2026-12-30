@@ -231,7 +231,9 @@ fn index(stack: &WebStack, command: IndexCommand) -> Result<()> {
         }
         IndexCommand::Export { file } => {
             let Some(index) = &stack.index else {
-                bail!("the local index is off (web.index.record is false, or it did not open)");
+                bail!(
+                    "the local index is off (turned off in the web page, Settings › Web › Remember the pages it read, or it did not open)"
+                );
             };
             let mut opts = std::fs::OpenOptions::new();
             opts.write(true).create(true).truncate(true);

@@ -175,6 +175,43 @@ async fn headless_slash_skill_is_one_message() {
     assert_eq!(server.requests().len(), 1);
 }
 
+/// SK5: `hae run "/skills reload"` answers from the engine with no request; an installed
+/// skill stays pending; under a session's mark the reload is refused.
+#[tokio::test(flavor = "multi_thread")]
+async fn headless_skills_reload() {
+    let p = Project::new();
+    p.write(".hae/skills/db-migrations/SKILL.md", SKILL);
+    p.write(
+        "src/quotes/SKILL.md",
+        SKILL.replace("db-migrations", "quotes"),
+    );
+    let run = hae(&p, &json!({}), &["skills", "install", "./src/quotes"]).await;
+    assert!(run.success, "{run:?}");
+    let server = MockNvidia::start(Vec::new()).await;
+    let cfg = config(&server, json!({}));
+    let run = hae(&p, &cfg, &["run", "/skills reload"]).await;
+    assert!(run.success, "{run:?}");
+    assert!(
+        run.stdout.contains("skills reloaded: 2")
+            && run
+                .stdout
+                .contains("waiting for your approval (/trust): quotes"),
+        "{run:?}"
+    );
+    let run = hae_env(
+        &p,
+        &cfg,
+        &["run", "/skills reload"],
+        &[("HAE_UNDER_SESSION", "1"), ("NVIDIA_API_KEY", "test-key")],
+    )
+    .await;
+    assert!(
+        !run.success && run.stderr.contains("acts for you"),
+        "{run:?}"
+    );
+    assert!(server.requests().is_empty());
+}
+
 /// SK6 end to end: `hae skills install` of a skill with a network script prints the report
 /// with the scanner's findings and says the scan is no proof; the pending item a run announces
 /// carries the same findings (what `/trust` shows); a dangerous skill is refused unless

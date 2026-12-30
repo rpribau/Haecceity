@@ -72,6 +72,8 @@ async fn first_request() {
         trust_screen: true,
         config_write: true,
         config_reload: None,
+        snippet_ask: false,
+        uploads: Default::default(),
         web: Some(web),
         knowledge: None,
         team: None,

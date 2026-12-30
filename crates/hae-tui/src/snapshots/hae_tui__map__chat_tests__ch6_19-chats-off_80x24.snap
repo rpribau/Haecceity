@@ -8,7 +8,7 @@ expression: "frame(&mut s, 80, 24, false)"
     the chats of tamarind, newest first, and what each produced; the text
     stays in each session file
 
-  unknown: chats are off (knowledge.chats.enabled)
+  unknown: chats are off (web page: Settings, Knowledge and chats)
   No chat is on the map and the model tier does not run. Session files are not
   touched: /search still reads them. Your notes still work, and point at
   nothing.

@@ -89,7 +89,7 @@ pub(crate) fn matches(text: &str, filter: &str) -> bool {
 
 /// The key row of a place: `left` at the margin (quiet), `right` ranged right. TD7: too long for
 /// the width, it breaks between keys onto more rows, so no key is cut away.
-fn keys_row(g: Grid, left: &str, right: &str) -> Vec<L> {
+pub(crate) fn keys_row(g: Grid, left: &str, right: &str) -> Vec<L> {
     let right = if right.is_empty() {
         Vec::new()
     } else {
@@ -113,7 +113,7 @@ fn prose(g: Grid, text: &str, role: Role) -> Vec<L> {
 }
 
 /// A window of `room` rows that keeps `selected` in view.
-fn window(len: usize, selected: usize, room: usize) -> std::ops::Range<usize> {
+pub(crate) fn window(len: usize, selected: usize, room: usize) -> std::ops::Range<usize> {
     let room = room.max(1);
     let top = (selected + 1).saturating_sub(room);
     top..(top + room).min(len)
@@ -152,6 +152,9 @@ impl AppState {
         if self.web_log.is_some() {
             return Some(self.web_log_place(g, h));
         }
+        if self.rewind.picker.is_some() {
+            return Some(self.rewind_place(area.width, h));
+        }
         None
     }
 
@@ -186,8 +189,17 @@ impl AppState {
             .saturating_sub(2 + keys.len())
             .max(1);
         let shown = window(rows.len(), selected, room);
+        // SUBAGENTS SA6 (SA7a `task-typed`): `/task` alone in the list shows its arguments and
+        // what it does with them
+        let task = rows.len() == 1
+            && self
+                .builtin(&rows[0].name)
+                .is_some_and(|d| d.name == "task");
         let name = |c: &crate::CommandInfo| {
-            let hint = if c.takes_args {
+            let hint = if task {
+                self.builtin(&c.name)
+                    .map_or(String::new(), |d| format!(" {}", d.args))
+            } else if c.takes_args {
                 format!(" {}", theme::glyph(theme::ELLIPSIS))
             } else {
                 String::new()
@@ -215,6 +227,8 @@ impl AppState {
             let group = match self.builtin(&c.name) {
                 _ if c.project => "project".to_owned(),
                 Some(d) => format!("{:?}", d.group).to_lowercase(),
+                None if c.snippet => "snippets".to_owned(),
+                None if let Some(server) = self.prompt_server(&c.name) => cut(server, 20),
                 None => "yours".to_owned(),
             };
             let right = if g.narrow && !c.project {
@@ -223,6 +237,15 @@ impl AppState {
                 vec![styled(group, Role::Quiet)]
             };
             out.push(lr(left, right, g.w));
+        }
+        if task {
+            out.push(Line::default());
+            for piece in chrome::exact(TASK_NOTE, g.inner()) {
+                out.push(Line::from(vec![
+                    pad(MARGIN),
+                    styled(piece.trim_end().to_owned(), Role::Ink),
+                ]));
+            }
         }
         out.push(Line::default());
         out.extend(keys);
@@ -266,7 +289,12 @@ impl AppState {
             ("write", k(Action::Newline), "new line"),
             ("write", Some("/".into()), "a command"),
             ("write", Some("@".into()), "a file into the message"),
-            ("write", Some("?".into()), "these keys, on an empty message"),
+            // no row for `?`: the composer says it, and the last row must fit 24 lines
+            (
+                "steer",
+                k(Action::Steer),
+                "stop, and follow this message now",
+            ),
             (
                 "steer",
                 k(Action::Interrupt),
@@ -711,6 +739,10 @@ impl AppState {
     }
 }
 
+/// What `/task` does, under its row when it is the palette's only one (SA7a `task-typed`).
+const TASK_NOTE: &str = "Runs in explore, the read-only search subagent, unless you name another \
+                         with @. Its report goes to the model, which answers you.";
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -844,7 +876,9 @@ mod tests {
         assert_eq!(s.help.as_ref().unwrap().filter, "thin");
         assert_eq!(s.handle_key(key(KeyCode::Esc)), None);
         assert!(s.help.is_none());
-        assert!(draw(&mut s, 80, 24).contains("▌ Ask · / commands · @ files · ? keys"));
+        assert!(
+            draw(&mut s, 80, 24).contains("▌ Ask · / commands · @ files or subagents · ? keys")
+        );
         s.set_builtins(vec![hae_protocol::commands::CommandDef {
             name: "help",
             ..hae_protocol::commands::CommandDef::DEFAULT

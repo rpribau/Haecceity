@@ -91,6 +91,56 @@ struct Server {
     data: TempDir,
     index: Arc<LocalIndex>,
     fixture: FixtureWeb,
+    app: Arc<App>,
+}
+
+struct Tls {
+    tcp: tokio::net::TcpListener,
+    acceptor: tokio_rustls::TlsAcceptor,
+}
+
+const ROOT: &[u8] = include_bytes!("../../hae-tools/tests/fixtures/tls-root.pem");
+
+impl Tls {
+    async fn bind() -> Tls {
+        use tokio_rustls::rustls::pki_types::pem::PemObject;
+        use tokio_rustls::rustls::pki_types::{CertificateDer, PrivateKeyDer};
+        use tokio_rustls::rustls::{ServerConfig, crypto};
+        const LEAF: &[u8] = include_bytes!("../../hae-tools/tests/fixtures/tls-fixture-web.pem");
+        const KEY: &[u8] = include_bytes!("../../hae-tools/tests/fixtures/tls-fixture-web.key");
+        let certs = CertificateDer::pem_slice_iter(LEAF)
+            .collect::<Result<Vec<_>, _>>()
+            .unwrap();
+        let config =
+            ServerConfig::builder_with_provider(Arc::new(crypto::aws_lc_rs::default_provider()))
+                .with_safe_default_protocol_versions()
+                .unwrap()
+                .with_no_client_auth()
+                .with_single_cert(certs, PrivateKeyDer::from_pem_slice(KEY).unwrap())
+                .unwrap();
+        Tls {
+            tcp: tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap(),
+            acceptor: Arc::new(config).into(),
+        }
+    }
+}
+
+impl axum::serve::Listener for Tls {
+    type Io = tokio_rustls::server::TlsStream<tokio::net::TcpStream>;
+    type Addr = SocketAddr;
+
+    async fn accept(&mut self) -> (Self::Io, SocketAddr) {
+        loop {
+            let (stream, addr) = self.tcp.accept().await.unwrap();
+            if let Ok(stream) = self.acceptor.accept(stream).await {
+                return (stream, addr);
+            }
+        }
+    }
+
+    fn local_addr(&self) -> std::io::Result<SocketAddr> {
+        self.tcp.local_addr()
+    }
 }
 
 impl Server {
@@ -116,10 +166,11 @@ impl Server {
         });
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
+        let served = app.clone();
         tokio::spawn(async move {
             axum::serve(
                 listener,
-                api::router(app).into_make_service_with_connect_info::<SocketAddr>(),
+                api::router(served).into_make_service_with_connect_info::<SocketAddr>(),
             )
             .await
             .unwrap();
@@ -129,7 +180,19 @@ impl Server {
             data,
             index,
             fixture,
+            app,
         }
+    }
+
+    /// The same server behind TLS too (what `docs/WEB.md` tells an operator to do), with the fixture web's leaf
+    /// (`*.fixture.test`): a name on this machine would take the loopback client, not `Net`.
+    async fn tls(&self) -> SocketAddr {
+        let listener = Tls::bind().await;
+        let addr = listener.tcp.local_addr().unwrap();
+        let app =
+            api::router(self.app.clone()).layer(axum::extract::connect_info::MockConnectInfo(addr));
+        tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        addr
     }
 
     fn record(&self, p: Page) {
@@ -660,6 +723,79 @@ async fn remote_index_end_to_end() {
         refused.last().map(|e| (e.status, e.outcome)),
         Some((Some(401), "http_error"))
     );
+}
+
+/// WE14 row 21: `remote-index` to an `https` server goes through `Net` (its checks, robots, TLS, log). The fixture root
+/// is the only one trusted for it; a client without that root gets no answer.
+#[tokio::test]
+async fn remote_index_through_net_to_an_https_server() {
+    let key = std::env::var("CARGO_MANIFEST_DIR").unwrap();
+    let s = Server::start(
+        vec![Key::new("client".into(), &sha(&key), 60, false).unwrap()],
+        Lists::default(),
+        "",
+    )
+    .await;
+    s.record(page(
+        "https://docs.example.org/tokio/semaphore",
+        "Semaphore in tokio",
+        &prose("tokio semaphore acquire_many", 6),
+    ));
+    let addr = s.tls().await;
+    let ask = async |root: &[u8]| {
+        let dir = TempDir::new().unwrap();
+        let names = ["search.fixture.test".to_string()];
+        let net = Net::for_tests(
+            NetConfig {
+                allow: Default::default(),
+                deny: Default::default(),
+                cache_dir: dir.path().join("cache"),
+                cache_max_bytes: 10 << 20,
+                log_file: None,
+                global_inflight: 16,
+            },
+            hae_net::FixtureResolver::new(names, addr, addr, root),
+        );
+        let web = Web::new(
+            Arc::new(net),
+            WebConfig {
+                server: Some(Url::parse("https://search.fixture.test/").unwrap()),
+                server_key_env: Some("CARGO_MANIFEST_DIR".into()),
+                ..WebConfig::default()
+            },
+            None,
+        )
+        .unwrap();
+        let out = remote_only(&web, &["remote-index"]).await;
+        assert!(!out.contains(&key), "the key never appears");
+        let log = web.net().log().recent();
+        assert!(log.iter().all(|e| !e.path.contains(&key)), "{log:?}");
+        let sent: Vec<_> = log
+            .into_iter()
+            .map(|e| (e.path, e.status, e.outcome))
+            .collect();
+        (out, sent)
+    };
+    let (out, sent) = ask(ROOT).await;
+    assert!(
+        out.contains("[1] Semaphore in tokio · docs.example.org · remote index, fetched"),
+        "{out}\n{sent:?}"
+    );
+    assert!(out.contains("<web_page n=\"1\">"), "{out}");
+    // Seen by `Net`: `robots.txt` first, as for any host, then the one search.
+    assert_eq!(sent[0].0, "/robots.txt", "{sent:?}");
+    let last = sent.last().unwrap();
+    assert!(last.0.starts_with("/v1/search?"), "{sent:?}");
+    assert_eq!((last.1, last.2), (Some(200), "ok"));
+    assert_eq!(sent.len(), 2, "{sent:?}");
+
+    let (out, sent) = ask(b"").await;
+    assert!(!out.contains("Semaphore in tokio"), "{out}");
+    assert!(
+        sent.iter().all(|(_, status, _)| status.is_none()),
+        "{sent:?}"
+    );
+    assert!(s.fixture.requests().is_empty());
 }
 
 /// `cargo run -p hae-search -- serve --listen 0.0.0.0:7878` without keys exits non-zero, creating nothing.

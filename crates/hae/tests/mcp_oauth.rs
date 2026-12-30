@@ -134,14 +134,10 @@ async fn login_probe_logout_round_trip() {
         .await;
 
     let p = Project::new();
-    let browser = p.write(
+    let browser = p.program(
         "browser.sh",
         "#!/bin/sh\nexec curl -sfL \"$1\" -o /dev/null\n",
     );
-    {
-        use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(&browser, std::fs::Permissions::from_mode(0o755)).unwrap();
-    }
     let config = json!({"mcp": {"docs": {"type": "remote", "url": mcp_url}}});
     let env = [("BROWSER", browser.to_str().unwrap())];
     let mut outputs = Vec::new();

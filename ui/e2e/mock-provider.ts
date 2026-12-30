@@ -45,6 +45,8 @@ export class MockProvider {
   private readonly server: Server;
   private readonly replies: Reply[] = [];
   private readonly open = new Set<ServerResponse>();
+  /** What `GET /models` lists (ST6a: the model sheet's live list). */
+  readonly models: string[] = ["nvidia/nemotron-3-ultra-550b-a55b"];
   /** Every chat request body, in order. */
   readonly requests: Record<string, unknown>[] = [];
   private waiters: (() => void)[] = [];
@@ -95,7 +97,7 @@ export class MockProvider {
     const body = Buffer.concat(parts).toString("utf8");
     if (req.method === "GET" && req.url?.startsWith("/models")) {
       res.writeHead(200, { "content-type": "application/json" });
-      res.end(JSON.stringify({ data: [{ id: "nvidia/nemotron-3-ultra-550b-a55b" }] }));
+      res.end(JSON.stringify({ data: this.models.map((id) => ({ id })) }));
       return;
     }
     if (req.method !== "POST" || !req.url?.startsWith("/chat/completions")) {

@@ -21,6 +21,8 @@ export interface SetupFixture {
   checks?: "pass" | "fail";
   /** How long each answer takes (ms), so "Asking…" is on screen. */
   delay?: number;
+  /** Providers of the person's own, listed after the built-in ones. */
+  own?: SetupProvider[];
 }
 
 export const KEY_FILE = "~/.local/share/hae/model-keys/keys.json";
@@ -104,7 +106,7 @@ export function setupHost(f: SetupFixture = {}) {
     return base;
   }
 
-  const providers = () => BUILTIN.map(row);
+  const providers = () => [...BUILTIN.map(row), ...(f.own ?? [])];
   const known = (id: unknown) => BUILTIN.find((b) => b.id === id);
   const hostOf = (id: string) => (known(id)?.host ?? id).replace(/^https?:\/\//, "");
 

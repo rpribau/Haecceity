@@ -14,9 +14,19 @@ use std::path::{Path, PathBuf};
 const ALLOWED: &[(&str, usize, &str)] = &[
     // hae-config
     (
+        "crates/hae-config/src/tree.rs",
+        1,
+        "`/proc/<pid>/stat`, the kernel's own record of a process (T114); no project or config file",
+    ),
+    (
         "crates/hae-config/src/child.rs",
         5,
         "a worktree's `gitdir` (names a folder, no content sent), the first bytes of an outside program (a decision, nothing sent), the engine's own git-attributes file in its state folder (compared, never sent) and the person's own global git attributes (`core.attributesFile` of the person's config, read with `GIT_DIR=/nonexistent`, so no project's; handed to git children as attributes, never to a model)",
+    ),
+    (
+        "crates/hae-config/src/forge_ca.rs",
+        4,
+        "writes of the person's forge CA copy (O_NOFOLLOW, 0600)",
     ),
     (
         "crates/hae-config/src/keys.rs",
@@ -25,8 +35,18 @@ const ALLOWED: &[(&str, usize, &str)] = &[
     ),
     (
         "crates/hae-config/src/mcp_write.rs",
-        5,
+        6,
         "the person's `<config>/mcp.json` read to be rewritten by the person's own command or page, and its writes",
+    ),
+    (
+        "crates/hae-config/src/secrets.rs",
+        4,
+        "the secret folder's writes (ST7a); its reads go through `keys::read_private`",
+    ),
+    (
+        "crates/hae-config/src/settings_log.rs",
+        3,
+        "the settings page's own log (the engine's state folder)",
     ),
     (
         "crates/hae-config/src/skills.rs",
@@ -41,6 +61,11 @@ const ALLOWED: &[(&str, usize, &str)] = &[
     ("crates/hae-config/src/opened.rs", 0, "the door"),
     // hae-core
     (
+        "crates/hae-core/src/blobs.rs",
+        4,
+        "the pictures folder (the engine's own, a credential row, which the door refuses to every reader): one read by the hash of a picture the engine judged and wrote, no link followed, a regular file, sniffed again; and its write (each `OpenOptions` counts twice, with its `OpenOptionsExt`)",
+    ),
+    (
         "crates/hae-core/src/chat_forget.rs",
         5,
         "the chats folder (the engine's own, a credential row): forget and its rewrite",
@@ -49,6 +74,11 @@ const ALLOWED: &[(&str, usize, &str)] = &[
         "crates/hae-core/src/chat_prov.rs",
         3,
         "the chats folder's provenance file (the engine's own, a credential row)",
+    ),
+    (
+        "crates/hae-core/src/checkpoints.rs",
+        4,
+        "the checkpoints folder (REWIND.md R5; the engine's own, a credential row, which the door refuses to every reader): one read by a name the engine wrote, no link followed, a regular file, a copy checked against its hash; its bytes go back into the file they came from and to nobody else; and one append to its index (each `OpenOptions` counts, and `OpenOptionsExt`)",
     ),
     (
         "crates/hae-core/src/commands/config.rs",
@@ -102,8 +132,8 @@ const ALLOWED: &[(&str, usize, &str)] = &[
     ),
     (
         "crates/hae-core/src/permission.rs",
-        2,
-        "the person's layer files scanned for a written key (a decision, never sent: T90-003) and an approved bound file hashed (a hash only)",
+        3,
+        "the person's layer files scanned for a written key (a decision, never sent: T90-003), the engine's own list of files written unasked (its state folder: names and times) and an approved bound file hashed (a hash only)",
     ),
     (
         "crates/hae-core/src/run.rs",
@@ -112,8 +142,8 @@ const ALLOWED: &[(&str, usize, &str)] = &[
     ),
     (
         "crates/hae-core/src/session.rs",
-        3,
-        "the sessions folder (the engine's own, a credential row)",
+        7,
+        "the sessions folder (the engine's own, a credential row); one of them opens a file or folder only to sync it (REWIND.md §5.5), nothing is read; three are the one read of `retitle` (PG2: a person's new title for a closed chat; no link followed, a regular file, the id and the project checked), whose text goes back into the same file and to nobody else, and of `ChatHeads` and `refile` (SB3: a chat's title, times and project for the person's list, and its move to another project) (`OpenOptions` counts twice, with its `OpenOptionsExt`)",
     ),
     (
         "crates/hae-core/src/staging.rs",
@@ -122,8 +152,8 @@ const ALLOWED: &[(&str, usize, &str)] = &[
     ),
     (
         "crates/hae-core/src/team.rs",
-        6,
-        "a team clone's files (checked out with core.symlinks=false, below a `no_write` row), its publishing key (a credential row) and the engine's own team folder: `engine.json` (read again under its lock, T102-001) and the kept forge writes with their send lock (T102-005)",
+        7,
+        "a team clone's files (checked out with core.symlinks=false, below a `no_write` row; its withdrawals too, T65-002), its publishing key (a credential row) and the engine's own team folder: `engine.json` (read again under its lock, T102-001) and the kept forge writes with their send lock (T102-005)",
     ),
     (
         "crates/hae-core/src/trace.rs",
@@ -156,6 +186,16 @@ const ALLOWED: &[(&str, usize, &str)] = &[
         "crates/hae-host/src/catalog.rs",
         3,
         "the engine's catalog provenance file",
+    ),
+    (
+        "crates/hae-serve/src/term/env.rs",
+        1,
+        "`/etc/shells`, the system's list of shells: decides which shell a terminal of the page starts, never sent (TM2)",
+    ),
+    (
+        "crates/hae-serve/src/run.rs",
+        2,
+        "no read: the page `hae serve --open` hands to the browser, written new (0600) in the pairing folder, a credential row (T113-002; `OpenOptions` counts twice, with its `OpenOptionsExt`)",
     ),
     (
         "crates/hae-knowledge/src/extract/git.rs",
@@ -275,6 +315,11 @@ const ALLOWED: &[(&str, usize, &str)] = &[
         "`hae mcp import <file>`: the person's path",
     ),
     (
+        "crates/hae/src/team_cmd.rs",
+        2,
+        "no read: `hae team export` writes the board where the person says, a new file, through no link (`OpenOptions` counts twice, with its `OpenOptionsExt`)",
+    ),
+    (
         "crates/hae/src/web_cmd.rs",
         3,
         "`hae web`: the person's registry file and its write",
@@ -282,8 +327,13 @@ const ALLOWED: &[(&str, usize, &str)] = &[
     // hae-isolation
     (
         "crates/hae-isolation/src/linux/walk.rs",
+        3,
+        "the kernel's `status` and `stat` of a program under the policy (Linux: its umask, its parent), in the supervisor, never sent; and `/proc/<pid>/fdinfo/<n>` (T124-005, `holds_master`): the `tty-index` of a pseudo-terminal master, parsed to a number and compared; the path is built from the kernel's pid and descriptor numbers (never a name a command gives), and nothing of the text is kept, sent, logged or shown",
+    ),
+    (
+        "crates/hae-isolation/src/linux/sessions.rs",
         2,
-        "the kernel's `status` and `stat` of a program under the policy (Linux: its umask, its parent), in the supervisor, never sent",
+        "the kernel's `/proc/<pid>/comm` and `/proc/<pid>/net/unix` (Linux, T117-004: which program is a multiplexer, and the name of each socket it holds), in the supervisor: compared to refuse a call, never sent",
     ),
 ];
 
@@ -310,11 +360,16 @@ fn sources(dir: &Path, out: &mut Vec<PathBuf>) {
     }
 }
 
-/// The calls in the non-test code of `text`: up to the first `#[cfg(test)]` at the start of a
-/// line, comment lines left out.
+/// The calls in the non-test code of `text`: up to the first test module at the start of a line (a
+/// test-only item above it hides nothing below it), comment lines left out.
 fn calls(text: &str) -> usize {
-    text.lines()
-        .take_while(|l| !l.starts_with("#[cfg(test)]"))
+    let end = ["#[cfg(test)]\nmod ", "#[cfg(test)]\n#[path"]
+        .iter()
+        .filter_map(|m| text.find(m))
+        .min()
+        .unwrap_or(text.len());
+    text[..end]
+        .lines()
         .filter(|l| !l.trim_start().starts_with("//"))
         .map(|l| CALLS.iter().map(|c| l.matches(c).count()).sum::<usize>())
         .sum()
@@ -372,9 +427,39 @@ fn every_file_read_outside_the_door_is_in_the_reviewed_table() {
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
 }
 
+/// ATTACH-STEER-IMAGES.md R1: what a person attaches is opened by `hae_tools`' `open_for_person`
+/// alone, so the engine's attachment code opens, reads and lists nothing itself.
+#[test]
+fn the_attachment_code_touches_no_file() {
+    let src = workspace().join("crates/hae-core/src");
+    let mut files = Vec::new();
+    sources(&src, &mut files);
+    files.retain(|f| {
+        let rel = f.strip_prefix(&src).unwrap().to_string_lossy();
+        // REWIND.md R2: `hae_tools`' writer alone puts a file back.
+        rel.starts_with("attach") || rel.starts_with("rewind/")
+    });
+    assert!(!files.is_empty(), "hae-core has no attach*.rs");
+    for file in files {
+        let text = std::fs::read_to_string(&file).unwrap();
+        assert_eq!(calls(&text), 0, "{}", file.display());
+        let own: Vec<&str> = (text.lines())
+            .filter(|l| !l.trim_start().starts_with("//"))
+            .filter(|l| {
+                ["fs::", "read_dir", " File::"]
+                    .iter()
+                    .any(|c| l.contains(c))
+            })
+            .collect();
+        assert!(own.is_empty(), "{}: {own:?}", file.display());
+    }
+}
+
 #[test]
 fn the_guard_counts_what_it_says() {
     let text = "fn a() { std::fs::read_to_string(p); std::fs::read(q); }\n// File::open(x)\n\
                 #[cfg(test)]\nmod tests { fn b() { File::open(y); } }\n";
     assert_eq!(calls(text), 2);
+    let below = format!("#[cfg(test)]\nfn only_a_test() {{}}\n{text}");
+    assert_eq!(calls(&below), 2, "a test-only item hides nothing below it");
 }

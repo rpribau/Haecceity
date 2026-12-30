@@ -9,11 +9,14 @@ use hae_protocol::commands::{self as cmd, CommandDef};
 use crate::AppState;
 
 mod agent;
+mod attach;
 mod compact;
+mod copy;
 mod exit;
 mod model;
 mod queue;
 mod skills;
+mod steer;
 mod stop;
 mod thinking;
 mod trust;
@@ -21,13 +24,16 @@ mod trust;
 /// The registration list: one line per command, sorted by name.
 const COMMANDS: &[Command] = &[
     agent::COMMAND,
+    attach::COMMAND,
     compact::COMMAND,
+    copy::COMMAND,
     exit::EXIT,
     trust::MCP,
     model::COMMAND,
     queue::COMMAND,
     exit::QUIT,
     skills::COMMAND,
+    steer::COMMAND,
     stop::COMMAND,
     thinking::COMMAND,
     trust::TRUST,

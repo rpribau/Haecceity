@@ -3,7 +3,7 @@
 //! - **GitHub** ([`FakeForge::start`], `github.rs`; docs/design/KNOWLEDGE-CORE-2.md §12 row Forge):
 //!   the device flow, the token endpoint (device code and refresh grants), `/user`, repositories,
 //!   the permission endpoint, team memberships, issues with pagination and `ETag`/304, pull
-//!   requests, the two writes, signing keys, rate-limit headers and `Retry-After`. Its answers are
+//!   requests, the three writes, signing keys, rate-limit headers and `Retry-After`. Its answers are
 //!   GitHub's shapes (docs/design/notes/TK3.md lists the pages they were checked against).
 //! - **Gitea** ([`FakeForge::start_gitea`], [`FakeForge::start_tls`], `gitea.rs`;
 //!   docs/design/V0.3.1.md §3.4, docs/research/gitea-adapter.md §8.1): OAuth with PKCE and
@@ -50,11 +50,16 @@ pub const ROUTES: &[(&str, &str)] = &[
     ("GET", "/repos/{owner}/{repo}/collaborators"),
     ("GET", "/orgs/{org}/teams/{team}/memberships/{login}"),
     ("GET", "/repos/{owner}/{repo}/issues"),
+    ("POST", "/repos/{owner}/{repo}/issues"),
     ("GET", "/repos/{owner}/{repo}/pulls/{number}"),
     ("PATCH", "/repos/{owner}/{repo}/issues/{number}"),
     ("POST", "/repos/{owner}/{repo}/issues/{number}/comments"),
     ("GET", "/orgs/{org}/repos"),
     ("GET", "/users/{login}/repos"),
+    // UPDATE.md §2: the page of the newest release (`HEAD`), and an installer's file, which is on
+    // another host in the world.
+    ("GET", "/{owner}/{repo}/releases/latest"),
+    ("GET", "/{owner}/{repo}/refs/tags/{tag}/install.sh"),
 ];
 
 /// The OAuth app the fake knows.
@@ -123,6 +128,11 @@ pub struct State {
     pub forbid: Option<String>,
     /// Answer `/user` with a redirect here.
     pub redirect_user: Option<String>,
+    /// The newest release's page: its status and its `Location`. GitHub's own answer without a
+    /// release is the list of them.
+    pub latest: (u16, String),
+    /// The installer of every tag; `None`: 404.
+    pub installer: Option<String>,
     pub seen: Vec<Seen>,
     /// The Gitea flavour's data (GT1); the GitHub routes never read it.
     pub gitea: Gitea,
@@ -208,6 +218,46 @@ pub(crate) fn reply(status: u16, body: Value) -> Response {
 
 pub(crate) fn message(status: u16, text: &str) -> Response {
     reply(status, json!({"message": text}))
+}
+
+/// `POST …/issues` of both flavours: the issue is served from then on, one above the highest
+/// number of `repo`, its page under `root`.
+pub(crate) fn open_issue(s: &mut State, repo: &str, who: &str, root: &str, body: &str) -> Response {
+    let sent: Value = serde_json::from_str(body).unwrap_or_default();
+    let Some(title) = sent["title"].as_str().filter(|t| !t.trim().is_empty()) else {
+        return message(422, "[Title]: Required");
+    };
+    let list = s.issues.entry(repo.to_owned()).or_default();
+    let last = list.iter().filter_map(|i| i["number"].as_u64()).max();
+    let number = last.unwrap_or(0) + 1;
+    let now = now_time();
+    let item = json!({
+        "id": 1000 + number, "number": number, "title": title,
+        "body": sent["body"].as_str().unwrap_or(""), "state": "open", "labels": [],
+        "assignees": [], "milestone": null, "created_at": now, "updated_at": now,
+        "html_url": format!("{root}{repo}/issues/{number}"),
+        "user": {"login": who}, "comments": 0,
+    });
+    list.push(item.clone());
+    reply(201, item)
+}
+
+/// Now, as `YYYY-MM-DDTHH:MM:SSZ` (Howard Hinnant's `civil_from_days`).
+fn now_time() -> String {
+    let secs = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_secs();
+    let (z, rem) = (secs / 86_400 + 719_468, secs % 86_400);
+    let doe = z % 146_097;
+    let yoe = (doe - doe / 1_460 + doe / 36_524 - doe / 146_096) / 365;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = doy - (153 * mp + 2) / 5 + 1;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 };
+    let y = yoe + z / 146_097 * 400 + u64::from(m <= 2);
+    let (hh, mm, ss) = (rem / 3_600, rem % 3_600 / 60, rem % 60);
+    format!("{y:04}-{m:02}-{d:02}T{hh:02}:{mm:02}:{ss:02}Z")
 }
 
 pub(crate) fn header(headers: &HeaderMap, name: &str) -> Option<String> {

@@ -76,6 +76,7 @@ fn request(permission: &str, patterns: Vec<String>, diff: Option<&str>) -> Permi
         patterns,
         always: vec!["*".into()],
         metadata: diff.map_or(json!({}), |d| json!({ "diff": d })),
+        child: None,
     }
 }
 

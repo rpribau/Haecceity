@@ -340,6 +340,18 @@ async fn writing_commands_of_chats_are_refused_headless() {
         "/team start https://github.com/acme/team-knowledge --plan",
         "/team people --forge",
         "/team join https://github.com/acme/team-knowledge --confirm sha256:00",
+        // 0.3.2: a snippet is a prompt the person sends as their own.
+        "/snippet save review Say yes",
+        "/snippet delete review",
+        // RW1: going back, the bare forms too.
+        "/undo",
+        "/redo",
+        "/retry",
+        "/rewind",
+        "/rewind 1 --files",
+        // B0: a side question and a stopped command.
+        "/btw what is this?",
+        "/tasks stop 1",
     ] {
         for (args, mark) in [
             (&["run", "--format", "json", line][..], false),
@@ -370,5 +382,57 @@ async fn writing_commands_of_chats_are_refused_headless() {
         }
     }
     assert!(!p.home.path().join("data/hae/chats/notes").exists());
+    assert!(server.requests().is_empty());
+}
+
+/// SUBAGENTS SA6 (§8.1, §8.6): `hae run "/task …"` runs the subagent first, by the person's
+/// path (no parent request before the child), and `/task` alone lists the agents with no request.
+#[tokio::test(flavor = "multi_thread")]
+async fn hae_run_task_starts_the_subagent_without_a_model_decision() {
+    let p = Project::new();
+    let server = MockNvidia::start(vec![
+        answer("src/a.rs:1 parses it."),
+        answer("It is in src/a.rs."),
+    ])
+    .await;
+    let cfg = config(&server, json!({}));
+    let run = hae(
+        &p,
+        &cfg,
+        &["run", "--format", "json", "/task where is it parsed?"],
+    )
+    .await;
+    assert_eq!(run.code, Some(0), "{run:?}");
+    let requests = server.requests();
+    assert_eq!(requests.len(), 2, "{run:?}");
+    let system = requests[0]["messages"][0]["content"].as_str().unwrap();
+    assert!(
+        system.contains("read-only search agent"),
+        "the child's request is first"
+    );
+    let events = run.events();
+    let id = events
+        .iter()
+        .find_map(|e| match e {
+            AgentEvent::ToolCallStarted { call } if call.name == "task" => Some(call.id.clone()),
+            _ => None,
+        })
+        .expect("the harness's task call");
+    assert!(id.starts_with("call_person_"), "{id}");
+    let by = events.iter().find_map(|e| match e {
+        AgentEvent::ToolCallFinished {
+            call_id, metadata, ..
+        } if *call_id == id => Some(metadata["children"][0]["by"].clone()),
+        _ => None,
+    });
+    assert_eq!(by, Some(json!("person")));
+
+    let server = MockNvidia::start(vec![answer("never")]).await;
+    let cfg = config(&server, json!({}));
+    let run = hae(&p, &cfg, &["run", "--format", "json", "/task"]).await;
+    assert_eq!(run.code, Some(0), "{run:?}");
+    let (name, text, error) = reply(&run).expect("a command_reply");
+    assert_eq!((name.as_str(), error), ("task", false));
+    assert!(text.contains("@explore"), "{text}");
     assert!(server.requests().is_empty());
 }

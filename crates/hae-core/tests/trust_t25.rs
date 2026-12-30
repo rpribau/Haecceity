@@ -80,6 +80,8 @@ async fn start_with_state(
         trust_screen: true,
         config_write: true,
         config_reload: None,
+        snippet_ask: false,
+        uploads: Default::default(),
         web: None,
         knowledge: None,
         team: None,
@@ -205,6 +207,7 @@ async fn project_command_file_reference_outside_the_project_asks() {
     h.send(Op::RunCommand {
         name: "sum".into(),
         arguments: String::new(),
+        attachments: Vec::new(),
     })
     .await;
     let events = h.collect(&mut reject).await;
@@ -332,6 +335,7 @@ async fn project_layer_cannot_approve_trust_keys_in_other_forms() {
     h.send(Op::RunCommand {
         name: "hello".into(),
         arguments: String::new(),
+        attachments: Vec::new(),
     })
     .await;
     let events = h.collect(&mut reject).await;
@@ -537,6 +541,7 @@ async fn trust_remember_persists_by_hash_and_session_does_not() {
             h.send(Op::RunCommand {
                 name: "hello".into(),
                 arguments: String::new(),
+                attachments: Vec::new(),
             })
             .await;
             let turn =
@@ -657,6 +662,7 @@ async fn markdown_command_file_reference_outside_the_project_is_refused() {
     h.send(Op::RunCommand {
         name: "sum".into(),
         arguments: String::new(),
+        attachments: Vec::new(),
     })
     .await;
     let events = h.collect(&mut reject).await;
@@ -708,7 +714,8 @@ async fn markdown_agent_cannot_loosen_a_global_deny() {
 }
 
 fn task_call() -> Reply {
-    let args = json!({"description": "x", "subagent_type": "review", "prompt": "do it"});
+    let args =
+        json!({"description": "x", "subagent_type": "review", "prompt": "do it in this project."});
     calls(&[("t", "task", &args.to_string())])
 }
 

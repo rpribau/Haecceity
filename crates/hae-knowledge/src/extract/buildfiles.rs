@@ -1,4 +1,4 @@
-//! The C, C++ and C# build files as manifests (dev-LANG). Each is read as text, nothing is run or
+//! The C, C++ and C# build files as manifests (dev-LANG), and the Java, Kotlin and Ruby ones (LG1). Each is read as text, nothing is run or
 //! evaluated: a value that needs a variable (`${NAME}`, `$(Prop)`) is skipped.
 //!
 //! - `CMakeLists.txt`: a package where it names one, by `project(…)`, else its first
@@ -14,21 +14,37 @@
 //!   reference to the test SDK, xUnit, NUnit or MSTest, or `<IsTestProject>true`) says so in its
 //!   text.
 //! - `*.sln`: a package named after the file that `contains` the projects it lists.
+//! - `pom.xml`: a package named by its own `<artifactId>` that `contains` its `<module>`s.
+//! - `build.gradle(.kts)`: a package named after its folder; `settings.gradle(.kts)`: a package
+//!   named by `rootProject.name` that `contains` the projects it `include`s. Dependencies are not
+//!   read, of Maven either.
+//! - `*.gemspec`: a package named by `….name = "x"`, else the file name; `Gemfile`: a package named
+//!   after its folder.
 
 use super::manifest::{Dep, Manifest};
 use super::{parent, resolve_rel};
 use crate::types::Relation;
 
-/// The file names (besides `*.csproj` and `*.sln`) this module reads.
+/// The files this module reads.
 pub(crate) fn is_build_file(path: &str) -> bool {
     let name = path.rsplit('/').next().unwrap_or(path);
     let lower = name.to_ascii_lowercase();
     name == "CMakeLists.txt"
         || name == "meson.build"
+        || matches!(name, "pom.xml" | "Gemfile")
+        || GRADLE.contains(&name)
+        || (lower.ends_with(".gemspec") && lower.len() > 8)
         || (path == name && matches!(name, "Makefile" | "makefile" | "GNUmakefile"))
         || (lower.ends_with(".csproj") && lower.len() > 7)
         || (lower.ends_with(".sln") && lower.len() > 4)
 }
+
+const GRADLE: [&str; 4] = [
+    "build.gradle",
+    "build.gradle.kts",
+    "settings.gradle",
+    "settings.gradle.kts",
+];
 
 pub(crate) fn parse(name: &str, text: &str, m: &mut Manifest) {
     let lower = name.to_ascii_lowercase();
@@ -40,6 +56,15 @@ pub(crate) fn parse(name: &str, text: &str, m: &mut Manifest) {
         csproj(&name[..name.len() - 7], text, m);
     } else if lower.ends_with(".sln") {
         sln(&name[..name.len() - 4], text, m);
+    } else if name == "pom.xml" {
+        pom(text, m);
+    } else if GRADLE.contains(&name) {
+        gradle(name.starts_with("settings"), text, m);
+    } else if name == "Gemfile" {
+        m.ecosystem = "rubygems";
+        m.package = Some((String::new(), "Gemfile".into()));
+    } else if lower.ends_with(".gemspec") {
+        gemspec(&name[..name.len() - 8], text, m);
     } else {
         m.ecosystem = "make";
         m.package = Some((String::new(), "Makefile".into()));
@@ -172,10 +197,10 @@ fn elements<'t>(text: &'t str, tag: &str) -> Vec<&'t str> {
     let mut rest = text;
     while let Some(i) = rest.find(&open) {
         rest = &rest[i + open.len()..];
-        if let Some(j) = rest.find(&close) {
-            out.push(rest[..j].trim());
-            rest = &rest[j..];
-        }
+        // No end tag here: none further on either.
+        let Some(j) = rest.find(&close) else { break };
+        out.push(rest[..j].trim());
+        rest = &rest[j..];
     }
     out
 }
@@ -298,6 +323,132 @@ fn sln(stem: &str, text: &str, m: &mut Manifest) {
     }
 }
 
+/// `text` without each `from`…`to` (to the end when `to` is missing).
+fn without(text: &str, from: &str, to: &str) -> String {
+    let mut out = String::new();
+    let mut rest = text;
+    while let Some(i) = rest.find(from) {
+        out.push_str(&rest[..i]);
+        let after = &rest[i + from.len()..];
+        rest = after.find(to).map_or("", |j| &after[j + to.len()..]);
+    }
+    out + rest
+}
+
+/// The package and its `contains` edges to the folders of `modules`, relative to its own.
+fn with_modules(kind: &str, name: String, modules: &[String], m: &mut Manifest) {
+    for dir in modules.iter().filter_map(|p| resolve_rel(&m.dir, p)) {
+        let link = (Relation::Contains, format!("pkg:{dir}"));
+        if !m.links.contains(&link) {
+            m.links.push(link);
+        }
+    }
+    let text = match modules {
+        [] => kind.to_owned(),
+        some => format!("{kind}: {}", some.join(", ")),
+    };
+    m.package = Some((name, text));
+}
+
+/// Most modules one build file lists.
+const MAX_MODULES: usize = 1_000;
+
+fn pom(text: &str, m: &mut Manifest) {
+    m.ecosystem = "maven";
+    // What is left of the file says only what the project itself is.
+    let mut own = without(text, "<!--", "-->");
+    for tag in [
+        "parent",
+        "dependencies",
+        "dependencyManagement",
+        "build",
+        "profiles",
+        "reporting",
+    ] {
+        own = without(&own, &format!("<{tag}>"), &format!("</{tag}>"));
+    }
+    let first = |tag: &str| elements(&own, tag).into_iter().find(|v| literal(v));
+    let name = first("artifactId").unwrap_or_default().to_owned();
+    let modules: Vec<String> = (elements(&own, "module").into_iter())
+        .filter(|v| literal(v) && !v.starts_with('/'))
+        .map(|v| match v.strip_suffix(".xml") {
+            Some(_) => parent(v),
+            None => v.to_owned(),
+        })
+        .take(MAX_MODULES)
+        .collect();
+    with_modules("Maven", name, &modules, m);
+}
+
+/// The quoted strings that follow `rest` (`'a', "b"` or `("a", "b")`) and nothing else.
+fn quoted(mut rest: &str) -> Vec<&str> {
+    let mut out = Vec::new();
+    loop {
+        rest = rest.trim_start_matches(|c: char| c.is_whitespace() || c == ',' || c == '(');
+        let Some(quote) = rest.chars().next().filter(|c| matches!(c, '"' | '\'')) else {
+            return out;
+        };
+        let Some((value, after)) = rest[1..].split_once(quote) else {
+            return out;
+        };
+        out.push(value);
+        rest = after;
+    }
+}
+
+fn gradle(settings: bool, text: &str, m: &mut Manifest) {
+    m.ecosystem = "gradle";
+    if !settings {
+        m.package = Some((String::new(), "Gradle".into()));
+        return;
+    }
+    let clean = without(text, "/*", "*/");
+    let clean: Vec<&str> = (clean.lines())
+        .map(|l| l.split("//").next().unwrap_or(""))
+        .collect();
+    let name = (clean.iter())
+        .filter_map(|l| {
+            l.trim_start()
+                .strip_prefix("rootProject.name")?
+                .split_once('=')
+        })
+        .find_map(|(_, v)| {
+            quoted(v)
+                .first()
+                .filter(|v| literal(v))
+                .map(|v| v.to_string())
+        });
+    let clean = clean.join("\n");
+    let mut modules: Vec<String> = Vec::new();
+    for (i, word) in clean.match_indices("include") {
+        let after = &clean[i + word.len()..];
+        let whole = !clean[..i].ends_with(|c: char| c.is_alphanumeric() || c == '_' || c == '.')
+            && after.starts_with(|c: char| c.is_whitespace() || matches!(c, '(' | '"' | '\''));
+        if !whole || modules.len() >= MAX_MODULES {
+            continue;
+        }
+        // `:core:net` is the folder `core/net`.
+        modules.extend(
+            (quoted(after).into_iter())
+                .filter(|v| literal(v))
+                .map(|v| v.trim_start_matches(':').replace(':', "/")),
+        );
+    }
+    modules.truncate(MAX_MODULES);
+    with_modules("Gradle", name.unwrap_or_default(), &modules, m);
+}
+
+fn gemspec(stem: &str, text: &str, m: &mut Manifest) {
+    m.ecosystem = "rubygems";
+    let name = text.lines().find_map(|l| {
+        let (left, right) = l.split_once('=')?;
+        let named = left.trim().ends_with(".name");
+        let name = quoted(right).first().copied()?;
+        (named && literal(name)).then(|| name.to_owned())
+    });
+    m.package = Some((name.unwrap_or_else(|| stem.to_owned()), "Ruby gem".into()));
+}
+
 #[cfg(test)]
 mod tests {
     use super::super::manifest;
@@ -404,5 +555,41 @@ mod tests {
             [(crate::types::Relation::Contains, "pkg:src/App".into())]
         );
         assert!(manifest::parse("x.csproj", "<Project", 0).package.is_some());
+    }
+
+    #[test]
+    fn maven_and_gradle() {
+        let m = manifest::parse(
+            "app/pom.xml",
+            "<project><parent><artifactId>up</artifactId></parent><artifactId>${x}</artifactId>\
+             <artifactId>app</artifactId><modules><module>../lib</module><module>web/pom.xml</module>\
+             <module>${gen}</module></modules><profiles><profile><modules><module>no</module>\
+             </modules></profile></profiles></project>",
+            0,
+        );
+        assert_eq!(m.package, Some(("app".into(), "Maven: ../lib, web".into())));
+        let links: Vec<&str> = m.links.iter().map(|(_, k)| k.as_str()).collect();
+        assert_eq!(links, ["pkg:lib", "pkg:app/web"]);
+        // Groovy, with and without parentheses; a name that only starts like `include`.
+        let m = manifest::parse(
+            "settings.gradle",
+            "rootProject.name = 'lamp' // the lamp\ninclude ':core:net', \"app\"\n/* include 'no' */\n\
+             include('web')\nincludeBuild 'tooling'\nx.include 'no'\ninclude $names\n",
+            0,
+        );
+        assert_eq!(m.package.unwrap().0, "lamp");
+        let links: Vec<&str> = m.links.iter().map(|(_, k)| k.as_str()).collect();
+        assert_eq!(links, ["pkg:core/net", "pkg:app", "pkg:web"]);
+    }
+
+    #[test]
+    fn gems() {
+        let m = manifest::parse("a/x.gemspec", "Gem.new do |s|\n s.name = NAME\nend\n", 0);
+        assert_eq!(m.package, Some(("x".into(), "Ruby gem".into())));
+        // Beside a `Gemfile`, whose path sorts first, the `.gemspec` still names the package.
+        let mut both = manifest::parse("a/Gemfile", "gemspec\n", 0);
+        both.merge(m);
+        assert_eq!(both.path, "a/Gemfile");
+        assert_eq!(both.package.unwrap().0, "x");
     }
 }

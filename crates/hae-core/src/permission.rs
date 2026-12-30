@@ -7,13 +7,15 @@ use std::sync::{Arc, Mutex};
 
 use futures::future::BoxFuture;
 pub(crate) use hae_config::guarded_read;
+pub(crate) use hae_config::places::browsers_in;
+use hae_config::places::same_file;
 pub use hae_config::wildcard_match;
 use hae_protocol::WEBFETCH_UNSEEN;
 use hae_protocol::{
-    AgentEvent, PermissionAction, PermissionMode, PermissionReply, PermissionRequest,
-    PermissionRule, Ruleset, keys,
+    AgentEvent, ChildRef, LeftWhy, PermissionAction, PermissionMode, PermissionReply,
+    PermissionRequest, PermissionRule, Ruleset, keys,
 };
-use hae_tools::builtin::{BASH_INTERPRETER_INPUT, BASH_UNPARSED};
+use hae_tools::builtin::{BASH_INTERPRETER_INPUT, BASH_UNPARSED, FOLDER_ASKED};
 use hae_tools::{PermissionAsk, PermissionGate, ToolError};
 use tokio::sync::{mpsc, oneshot};
 
@@ -37,16 +39,26 @@ pub fn evaluate(permission: &str, pattern: &str, rulesets: &[&Ruleset]) -> Permi
     matching(permission, pattern, rulesets).unwrap_or(PermissionAction::Ask)
 }
 
-/// `permission` is denied for every pattern: its last rule for `*` denies and no later rule of
-/// it allows or asks for a narrower pattern (`learn`'s `edit * deny` then `edit learned.md ask`
-/// is not, T28-001). A tool denied everywhere is not offered to the model.
+/// `permission` is denied for every pattern: its last rule for every pattern denies and no later
+/// rule of it allows or asks for a narrower one (`learn`'s `edit * deny` then `edit learned.md ask`
+/// is not, T28-001). Every pattern means `*`: `?` is one character, so a `?` deny proves nothing
+/// (T82-003). A tool denied everywhere is not offered to the model.
 pub(crate) fn denied_everywhere(permission: &str, rulesets: &[&Ruleset]) -> bool {
+    denied_after(permission, rulesets, |p| {
+        !p.is_empty() && p.chars().all(|c| c == '*')
+    })
+}
+
+/// [`denied_everywhere`] counting any pattern that matches the text `*`, `?` included. Only to
+/// widen an agent's own deny into a real `*` one, which narrows; never to judge a rule list.
+pub(crate) fn denied_at_star(permission: &str, rulesets: &[&Ruleset]) -> bool {
+    denied_after(permission, rulesets, |p| wildcard_match("*", p))
+}
+
+fn denied_after(permission: &str, rulesets: &[&Ruleset], covers: fn(&str) -> bool) -> bool {
     let rules: Vec<&PermissionRule> = rulesets.iter().flat_map(|r| r.0.iter()).collect();
     let applies = |r: &PermissionRule| wildcard_match(permission, &r.permission);
-    let Some(last) = rules
-        .iter()
-        .rposition(|r| applies(r) && wildcard_match("*", &r.pattern))
-    else {
+    let Some(last) = rules.iter().rposition(|r| applies(r) && covers(&r.pattern)) else {
         return false;
     };
     rules[last].action == PermissionAction::Deny
@@ -162,6 +174,15 @@ pub(crate) fn spelled_rules(rules: &[PermissionRule], root: &Path) -> Vec<Permis
 pub fn default_ruleset() -> Ruleset {
     let mut rules = hae_config::default_rules();
     rules.extend(store_pattern().map(|pattern| rule(keys::EDIT, &pattern, PermissionAction::Ask)));
+    // ST1 (SETTINGS-UI §6.5): the settings log, beside the trust store; no page method edits it.
+    rules.extend(hae_config::state_dir().map(|state| {
+        let log = hae_config::settings_log::log_file(&state);
+        rule(
+            keys::EDIT,
+            &log.display().to_string(),
+            PermissionAction::Ask,
+        )
+    }));
     // T54-002: the user's `mcp.json` and the catalog's provenance file, guarded as `hae.jsonc` is.
     rules.extend(
         user_config_files()
@@ -200,11 +221,35 @@ pub(crate) struct Credential {
 /// sessions folder (every project's conversations), and (CH1) the chats folder (each chat's
 /// journal, each project's notes). The current project's store and sessions
 /// are reached through the knowledge and session tools, other projects' only through their
-/// forced asks. The serve pairing secret lives in memory only and the web search keys are read
-/// from the environment, so neither has a file to list.
+/// forced asks. The serve pairing secret is in a file only while `--open` hands it to a browser
+/// (T113-002); the web search keys are read from the environment and have no file to list.
+///
+/// And the browsers' folders that are there ([`browsers_in`]), which the text gate of a command leaves
+/// to the kernel (`run.rs::credentials`): with the isolation off the person means a command to have them.
 pub(crate) fn credentials() -> Vec<Credential> {
-    hae_config::data_dir().map_or_else(Vec::new, |data| credentials_in(&data))
+    let browsers = std::env::home_dir().map_or_else(Vec::new, |home| {
+        browsers_in(
+            &home,
+            hae_config::config_dir().as_deref(),
+            cfg!(target_os = "macos"),
+        )
+    });
+    hae_config::data_dir()
+        .map_or_else(Vec::new, |data| credentials_in(&data))
+        .into_iter()
+        .chain(browsers.iter().filter(|dir| dir.exists()).map(|dir| {
+            let dir = dir.display().to_string();
+            Credential {
+                name: dir.clone(),
+                label: BROWSER,
+                patterns: vec![dir.clone(), format!("{dir}/*")],
+            }
+        }))
+        .collect()
 }
+
+/// The label of a [`browsers_in`] row.
+pub(crate) const BROWSER: &str = "a web browser's own folder";
 
 /// [`credentials`] for the data folder `data` (the engine's own, which a test moves).
 pub(crate) fn credentials_in(data: &Path) -> Vec<Credential> {
@@ -246,6 +291,14 @@ pub(crate) fn credentials_in(data: &Path) -> Vec<Credential> {
         // CHATS-IN-ONTOLOGY.md §3.4, `[A18]` (CH1): every chat's journal and every project's
         // notes file, out of reach as the sessions are.
         folder("chats", under("chats"), "the chats folder"),
+        // ATTACH-STEER-IMAGES.md R9 (AT1): the pictures of every chat, which are part of it.
+        folder("blobs", under("blobs"), "the pictures folder"),
+        // REWIND.md R4 (0.3.2): earlier contents of files, and turns taken back.
+        folder(
+            "checkpoints",
+            under("checkpoints"),
+            "the checkpoints folder",
+        ),
         // CHATS-IN-ONTOLOGY.md §8.3, `[A18]` (CH8): the teammates' shared pieces in every team
         // clone, chat text that is hostile to a model, out of reach as the chats folder is. The
         // name is the glob itself: no plain word of a command can spell every clone.
@@ -276,6 +329,18 @@ pub(crate) fn credentials_in(data: &Path) -> Vec<Credential> {
             hae_config::keys::DIR,
             hae_config::keys::DIR.to_owned(),
             "the model key folder",
+        ),
+        // ST7a `[A15]`: the secrets typed in the page for a server.
+        folder(
+            hae_config::secrets::DIR,
+            under(hae_config::secrets::DIR),
+            "the secret folder",
+        ),
+        // T113-002: the page that takes `hae serve --open`'s browser to the pairing link.
+        folder(
+            hae_config::PAIRING_DIR,
+            under(hae_config::PAIRING_DIR),
+            "the pairing folder",
         ),
     ]
     .into_iter()
@@ -312,7 +377,7 @@ static SECRET_FILES: Mutex<Vec<PathBuf>> = Mutex::new(Vec::new());
 
 /// The shortest value counted as a secret written in a config file: a shorter one is too likely to
 /// be any word of the file. shortcut: by length, not by the key's own shape.
-const SECRET_MIN: usize = 8;
+use hae_protocol::text::SECRET_MIN;
 
 /// T90-003: the files of `loaded` (every layer's file and `<config>/mcp.json`) that hold a secret
 /// value written in them (a literal `api_key`, a provider's or a server's header, a server's
@@ -327,6 +392,7 @@ pub fn secret_files(loaded: &hae_config::LoadedConfig) -> Vec<PathBuf> {
     for p in std::iter::once(c.provider.clone()).chain(providers) {
         secrets.extend(p.api_key);
         secrets.extend(p.headers.into_values());
+        secrets.extend(crate::commands::address_secrets(p.base_url.as_str()));
     }
     // T91-005: a server's secrets by the settings page's one rule (headers, a secretish
     // environment value, a program's flag or `NAME=` word, a URL's user info or parameter).
@@ -389,18 +455,9 @@ fn json_strings<'a>(value: &'a serde_json::Value, out: &mut Vec<&'a str>) {
     }
 }
 
-/// T90-003, layer two: `text` with each value of `secrets` (the engine's own list, at least
-/// [`SECRET_MIN`] long) replaced by `***`. A best-effort filter for what reaches the model and the
-/// front ends, not a boundary: a value a command encodes, reverses or splits passes it.
-pub(crate) fn hide_held(text: &str, secrets: &[String]) -> String {
-    let mut text = text.to_owned();
-    for secret in secrets.iter().filter(|s| s.len() >= SECRET_MIN) {
-        if text.contains(secret.as_str()) {
-            text = text.replace(secret.as_str(), "***");
-        }
-    }
-    text
-}
+/// T90-003, layer two: what reaches the model and the front ends without the engine's secrets
+/// (`secrets`, and what the stores hold since: [`hae_protocol::text::hold`], T92-009).
+pub(crate) use hae_protocol::text::hide_held;
 
 /// [`hide_held`] in every string of `value`.
 pub(crate) fn hide_held_json(value: serde_json::Value, secrets: &[String]) -> serde_json::Value {
@@ -460,10 +517,28 @@ fn credential_name(name: &str) -> bool {
 /// The start-up and `hae doctor` line for a config file that holds a key (T90-003): what it costs
 /// the person and the two ways out.
 pub fn secret_file_warning(file: &Path) -> String {
+    let on = matches!(
+        hae_config::child::isolation(),
+        Some(hae_config::child::Mode::Full)
+    );
+    secret_file_words(file, on)
+}
+
+/// [`secret_file_warning`] for an isolation that is fully on or not (T91-006, T91-007: what holds
+/// in each, said where the person meets it).
+pub(crate) fn secret_file_words(file: &Path, isolation_on: bool) -> String {
+    let holds = if isolation_on {
+        "so the model's tools and the commands it starts from now on can no longer read or change \
+         it (a command already running when the key was written keeps reading it until it ends: \
+         rotate the key if one may have)"
+    } else {
+        "so the model's tools can no longer read or change it; with the isolation off a command \
+         it runs still can (the key is hidden as written, not a changed copy of it)"
+    };
     format!(
-        "{}: a key is written in this file, so the model can no longer read or change it. Move \
-         the key out with `hae key set <provider>` (the key file), or write \"{{env:NAME}}\" in \
-         its place and set NAME in the environment.",
+        "{}: a key is written in this file, {holds}. Save the key in the web page instead \
+         (Settings › Providers and keys for a provider, Settings › Connections for a server), or \
+         with hae key set <provider>, or put \"{{env:NAME}}\" in its place.",
         hae_protocol::visible(&file.display().to_string())
     )
 }
@@ -667,20 +742,6 @@ fn ignores_case(dir: &Path) -> bool {
     true
 }
 
-#[cfg(unix)]
-fn same_file(a: &Path, b: &Path) -> bool {
-    use std::os::unix::fs::MetadataExt;
-    match (std::fs::metadata(a), std::fs::metadata(b)) {
-        (Ok(a), Ok(b)) => (a.dev(), a.ino()) == (b.dev(), b.ino()),
-        _ => false,
-    }
-}
-
-#[cfg(not(unix))]
-fn same_file(_: &Path, b: &Path) -> bool {
-    b.exists()
-}
-
 /// Upper size of a trust ask's identity and content ([`trust_key`]); a larger one is refused.
 /// Also the cap of an `exit_plan` plan.
 pub(crate) const MAX_TRUST_ASK: usize = 16 * 1024;
@@ -737,7 +798,9 @@ fn with_base(mut rules: Vec<PermissionRule>, base: &[PermissionRule]) -> Vec<Per
 
 /// An ask yolo leaves an ask (v0.2.1 §B2 3): the doom-loop guard, `exit_plan`, trust, a write into
 /// the memory folder (`memory_file`, AG3), the knowledge store (`knowledge_file`, KC0b) or the team
-/// folder (`team_file`, TK0), and an edit of a file that shapes future sessions
+/// folder (`team_file`, TK0), a snippet the agent proposes (`snippet`, 0.3.2), a server's prompt
+/// (`server-prompt`, 0.3.2), and an edit of a
+/// file that shapes future sessions
 /// ([`hae_config::CONFIG_FILES`]).
 fn yolo_keeps(permission: &str, patterns: &[String]) -> bool {
     permission == keys::DOOM_LOOP
@@ -748,6 +811,8 @@ fn yolo_keeps(permission: &str, patterns: &[String]) -> bool {
         || permission == keys::MEMORY_FILE
         || permission == keys::KNOWLEDGE_FILE
         || permission == keys::TEAM_FILE
+        || permission == keys::SNIPPET
+        || permission == keys::SERVER_PROMPT
         || is_trust(permission)
         || (permission == keys::EDIT && patterns.iter().any(|p| guarded_edit(p)))
 }
@@ -755,7 +820,7 @@ fn yolo_keeps(permission: &str, patterns: &[String]) -> bool {
 /// An `edit` of the trust store or of a file that shapes future sessions
 /// ([`hae_config::CONFIG_FILES`]), in any case; `[SA7]` (SB0) or of any place the isolation
 /// keeps children from writing (`isolation::no_write_rows`: the config, data and state folders,
-/// the running binary, macOS's launch agents), so the in-engine `write` tool in yolo cannot write
+/// the running binary, the desktop app, the global git config, macOS's launch agents), so the in-engine `write` tool in yolo cannot write
 /// what a child cannot.
 pub(crate) fn guarded_edit(pattern: &str) -> bool {
     guarded_config(pattern) || no_write_place(pattern, &crate::isolation::no_write_rows())
@@ -845,6 +910,10 @@ fn folds_to(path: &Path, base: &Path, row: &Path) -> bool {
     same
 }
 
+/// T146-003: the metadata of an ask that no rule, "for this chat" or mode but yolo answers: the
+/// person sees what it writes every time.
+pub(crate) const EVERY_TIME: &str = "every_time";
+
 /// `[SA7]` (T84-002): an `edit` naming a place under a `no_write` row, a forced ask: no rule,
 /// "always" or mode lifts it. The rows are the ones the kernel policy is built from. Not the ask
 /// `run.rs::guarded_paths` raises for the paths a `bash` command names (it carries `command`): a
@@ -857,7 +926,7 @@ fn protected_edit(permission: &str, patterns: &[String], metadata: &serde_json::
 }
 
 /// What the dialog of a [`protected_edit`] says.
-const PROTECTED_BECAUSE: &str = "commands may not write here (Haecceity's config, data or state folder, its running program, or macOS's launch agents): what is written there is obeyed or runs outside the isolation";
+const PROTECTED_BECAUSE: &str = "commands may not write here (Haecceity's config, data or state folder, its running or installed program, its desktop app, your global git settings, or macOS's launch agents): what is written there is obeyed or runs outside the isolation";
 
 /// What the dialog of an [`env_edit`] says.
 const ENV_EDIT_BECAUSE: &str =
@@ -905,6 +974,13 @@ const UNATTENDED: &[(&str, When, Unattended)] = &[
         None,
         Unattended::Store("the team folder is written only by Haecceity itself (/team)"),
     ),
+    (
+        keys::SNIPPET,
+        None,
+        Unattended::Store(crate::snippets::PERSON_ONLY),
+    ),
+    // MP1: a server's text becomes the person's message only by a person's Send.
+    (keys::SERVER_PROMPT, None, Unattended::Refuse),
     // Forced asks: nobody approves them unattended (T47-001).
     (keys::BOUND_FILE, None, Unattended::Refuse),
     (keys::EXIT_PLAN, None, Unattended::Refuse),
@@ -933,7 +1009,7 @@ const UNATTENDED: &[(&str, When, Unattended)] = &[
         Some(|p| p.iter().any(|p| guarded_edit(p))),
         Unattended::Feedback(
             "refused unattended: commands and the agent may not write Haecceity's config, data or \
-             state folder, its running program or macOS's launch agents",
+             state folder, its programs, your global git settings or macOS's launch agents",
         ),
     ),
     // A `.env` file, read (a `bash` command naming one asks this too, run.rs) or written.
@@ -1122,11 +1198,12 @@ fn plan_git_lists(args: &[String]) -> bool {
 }
 
 /// Plan mode's hard denies, before any rule or approval (V0.2.1-PLAN-FIX §2.1): every edit,
-/// `todowrite`, and a `bash` command [`plan_read_only`] cannot prove read-only.
+/// `todowrite`, a snippet, and a `bash` command [`plan_read_only`] cannot prove read-only.
 fn plan_denied(permission: &str, patterns: &[String]) -> Option<ToolError> {
     let (permission, pattern) = match permission {
         keys::EDIT => (permission, patterns.first().cloned().unwrap_or_default()),
         keys::TODOWRITE => (permission, "plan mode: the plan is your checklist".into()),
+        keys::SNIPPET => ("plan mode", crate::snippets::PERSON_ONLY.into()),
         crate::session_search::NAME if beyond_project(permission, patterns) => (
             "plan mode",
             "searching other projects' sessions is the user's decision; not in plan mode".into(),
@@ -1855,6 +1932,38 @@ pub(crate) fn changed_file(
     gone.map(|(path, _)| path).or_else(added).cloned()
 }
 
+/// What a person answered "always" (`/permissions`, V0.3.2-PART-B.md §3.2).
+struct Answer<T> {
+    /// Its number in `/permissions`; 0 until it is first listed.
+    n: u64,
+    what: T,
+}
+
+/// A trust question's answer: what it binds to, and the words that name it. The key can hold the
+/// item's whole content, so only the label is ever shown.
+struct TrustAnswer {
+    key: String,
+    label: String,
+}
+
+/// One row of `/permissions`. `words` is raw text of a model, a project or a server.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct Always {
+    pub(crate) n: u64,
+    pub(crate) trust: bool,
+    pub(crate) words: String,
+}
+
+/// An answer [`PermissionManager::revoke`] took back.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) enum TakenBack {
+    /// `still`: a rule, the mode or another answer allows it all the same.
+    Call {
+        still: bool,
+    },
+    Trust,
+}
+
 struct Pending {
     request: PermissionRequest,
     reply: oneshot::Sender<PermissionReply>,
@@ -1876,16 +1985,26 @@ pub struct PermissionManager {
     /// neither turns the other's `deny` into an `ask` (T82-002). Empty for the session.
     inherited: Mutex<Ruleset>,
     /// Session "always" approvals; they answer an `ask` of `ruleset` or `floor`, never a `deny`.
-    approved: Mutex<Ruleset>,
-    /// Trust asks answered "always": the exact item and content ([`trust_key`]), never a
-    /// pattern (T30-002).
-    approved_exact: Mutex<std::collections::HashSet<String>>,
+    approved: Mutex<Vec<Answer<PermissionRule>>>,
+    /// Trust questions answered until Haecceity closes: a trust ask's exact item and content
+    /// ([`trust_key`], never a pattern, T30-002), or an item of [`crate::trust_state::TrustState`],
+    /// which holds the approval itself.
+    approved_exact: Mutex<Vec<Answer<TrustAnswer>>>,
+    /// The highest number an answer of this manager got ([`Self::approved_list`]).
+    last_answer: AtomicU64,
+    /// The keys of trust answers taken back, until [`Self::was_taken_back`] reads them.
+    taken_back: Mutex<std::collections::HashSet<String>>,
     pending: Mutex<Vec<Pending>>,
     events: mpsc::Sender<AgentEvent>,
     /// The session's permission mode; `None` (the trust manager) decides as `auto`.
     mode: Option<ModeCell>,
+    /// SUBAGENTS SA4 (§7.2, S9): the subagent whose asks these are; on every request it sends.
+    child: Option<ChildRef>,
     /// T54-016: the files this session's edit tools wrote with no ask, and when.
     unasked_edits: Mutex<Vec<(PathBuf, std::time::SystemTime)>>,
+    /// T112-001: the state folder `unasked_edits` are kept in, as the engine's caller handed it
+    /// (`EngineDeps::trust_state_dir`); `None`: kept in this process only.
+    state: Option<PathBuf>,
 }
 
 /// Request ids are unique per process, so a reply finds its manager among several (T24-001).
@@ -1902,10 +2021,14 @@ impl PermissionManager {
             inherited: Mutex::default(),
             approved: Mutex::default(),
             approved_exact: Mutex::default(),
+            last_answer: AtomicU64::new(0),
+            taken_back: Mutex::default(),
             pending: Mutex::default(),
             events,
             mode: None,
+            child: None,
             unasked_edits: Mutex::default(),
+            state: None,
         }
     }
 
@@ -1981,7 +2104,8 @@ impl PermissionManager {
                 (h ^ u64::from(b)).wrapping_mul(0x0100_0000_01b3)
             });
         Some(
-            hae_config::state_dir()?
+            self.state
+                .as_ref()?
                 .join("unasked")
                 .join(format!("{hash:016x}")),
         )
@@ -1993,9 +2117,94 @@ impl PermissionManager {
     pub(crate) fn set_session(&self, id: &str, forget: bool) {
         *lock(&self.session_id) = id.to_owned();
         if forget {
-            *lock(&self.approved) = Ruleset::default();
+            lock(&self.approved).clear();
             lock(&self.approved_exact).clear();
         }
+    }
+
+    /// A running subagent's session, `None` for the chat's own manager.
+    pub(crate) fn child_session(&self) -> Option<String> {
+        self.child.as_ref().map(|_| lock(&self.session_id).clone())
+    }
+
+    /// A subagent's: its answers end with its run, so `/permissions` does not list them.
+    pub(crate) fn is_child(&self) -> bool {
+        self.child.is_some()
+    }
+
+    pub(crate) fn last_answer(&self) -> u64 {
+        self.last_answer.load(Ordering::Relaxed)
+    }
+
+    /// What was answered "always", the calls first. `last` is the highest number given in this
+    /// engine: a new answer gets the next one and keeps it, so a number names one answer however
+    /// many were taken back since it was read.
+    pub(crate) fn approved_list(&self, last: &mut u64) -> Vec<Always> {
+        let mut number = |n: &mut u64| {
+            if *n == 0 {
+                *last += 1;
+                *n = *last;
+            }
+            *n
+        };
+        let mut list: Vec<Always> = (lock(&self.approved).iter_mut())
+            .map(|a| Always {
+                n: number(&mut a.n),
+                trust: false,
+                words: format!("{} {}", a.what.permission, a.what.pattern),
+            })
+            .collect();
+        list.extend((lock(&self.approved_exact).iter_mut()).map(|a| Always {
+            n: number(&mut a.n),
+            trust: true,
+            words: a.what.label.clone(),
+        }));
+        self.last_answer.store(*last, Ordering::Relaxed);
+        list
+    }
+
+    /// Take back answer `n` of [`Self::approved_list`]; `None`: this manager has no such answer.
+    /// It only tightens: rules, the trust store and what runs now stay as they are.
+    pub(crate) fn revoke(&self, n: u64) -> Option<TakenBack> {
+        let call = {
+            let mut approved = lock(&self.approved);
+            let at = approved.iter().position(|a| a.n == n);
+            at.map(|at| approved.remove(at).what)
+        };
+        if let Some(rule) = call {
+            let still = matches!(
+                self.decision(&rule.permission, &[rule.pattern], &serde_json::Value::Null),
+                Ok((true, _))
+            );
+            return Some(TakenBack::Call { still });
+        }
+        let mut trusted = lock(&self.approved_exact);
+        let at = trusted.iter().position(|a| a.n == n)?;
+        let key = trusted.remove(at).what.key;
+        lock(&self.taken_back).insert(key);
+        Some(TakenBack::Trust)
+    }
+
+    /// The trust item `key` was approved until Haecceity closes: `/permissions` lists it as `label`.
+    pub(crate) fn trust_answered(&self, key: String, label: String) {
+        lock(&self.taken_back).remove(&key);
+        let mut trusted = lock(&self.approved_exact);
+        if !trusted.iter().any(|a| a.what.key == key) {
+            trusted.push(Answer {
+                n: 0,
+                what: TrustAnswer { key, label },
+            });
+        }
+    }
+
+    /// The approval of `key` ended elsewhere (`/trust`, an edit of its files).
+    pub(crate) fn trust_ended(&self, key: &str) {
+        lock(&self.approved_exact).retain(|a| a.what.key != key);
+    }
+
+    /// The answer for `key` was taken back since the last call.
+    pub(crate) fn was_taken_back(&self, key: &str) -> bool {
+        lock(&self.taken_back).remove(key)
     }
 
     /// Decide under the shared permission mode `mode` (never for the trust manager).
@@ -2004,6 +2213,28 @@ impl PermissionManager {
             mode: Some(mode),
             ..self
         }
+    }
+
+    /// Keep what outlives the process under `state`.
+    pub(crate) fn with_state(self, state: Option<PathBuf>) -> Self {
+        Self { state, ..self }
+    }
+
+    pub(crate) fn state(&self) -> Option<PathBuf> {
+        self.state.clone()
+    }
+
+    /// The manager of a subagent: only the harness sets it, no tool or metadata can.
+    pub(crate) fn with_child(self, child: ChildRef) -> Self {
+        Self {
+            child: Some(child),
+            ..self
+        }
+    }
+
+    /// An ask waits for the person's reply (SUBAGENTS SA3 `[B10]`: a child's clock stops).
+    pub(crate) fn waiting(&self) -> bool {
+        !lock(&self.pending).is_empty()
     }
 
     pub(crate) fn mode(&self) -> PermissionMode {
@@ -2063,16 +2294,23 @@ impl PermissionManager {
                 for p in same {
                     let _ = p.reply.send(PermissionReply::Always);
                 }
-                lock(&self.approved_exact).insert(key);
+                let said = |field: &str| answered.request.metadata[field].as_str();
+                let label = match (said("kind"), said("id")) {
+                    (Some(kind), Some(id)) => format!("{kind} {id}"),
+                    _ => answered.request.permission.clone(),
+                };
+                self.trust_answered(key, label);
             }
             PermissionReply::Always => {
                 let request = &answered.request;
-                lock(&self.approved)
-                    .0
-                    .extend(request.always.iter().map(|p| {
-                        let spelled = resolved_spelling(p).unwrap_or_else(|| p.clone());
-                        rule(&request.permission, &spelled, PermissionAction::Allow)
-                    }));
+                for p in &request.always {
+                    let spelled = resolved_spelling(p).unwrap_or_else(|| p.clone());
+                    let what = rule(&request.permission, &spelled, PermissionAction::Allow);
+                    let mut approved = lock(&self.approved);
+                    if !approved.iter().any(|a| a.what == what) {
+                        approved.push(Answer { n: 0, what });
+                    }
+                }
                 // Other pending requests that the new rules now allow resolve on their own.
                 let (now_allowed, still): (Vec<_>, Vec<_>) = pending.drain(..).partition(|p| {
                     matches!(
@@ -2136,7 +2374,11 @@ impl PermissionManager {
         ));
         let floor = Ruleset(with_base(spelled_rules(&lock(&self.floor).0, &root), &base));
         let inherited = Ruleset(spelled_rules(&lock(&self.inherited).0, &root));
-        let approved = Ruleset(spelled_rules(&lock(&self.approved).0, &root));
+        let approved: Vec<_> = lock(&self.approved)
+            .iter()
+            .map(|a| a.what.clone())
+            .collect();
+        let approved = Ruleset(spelled_rules(&approved, &root));
         let real_root = crate::isolation::resolve(&root);
         let ruled_as = |permission: &str, spelled: &str| {
             // T95-001: the tools name a project file relative to the project; a `read` rule that
@@ -2222,7 +2464,12 @@ impl PermissionManager {
         // A bash command the check cannot parse, or code fed to an interpreter, may run anything:
         // no allow rule (`* allow` included) vouches for it, so it asks. `exit_plan` always asks.
         // A deny above still denies.
-        if is_marked(permission, patterns) || protected_edit(permission, patterns, metadata) {
+        // Nor for a command whose folder was not asked about apart (SIDEBAR.md R9).
+        if is_marked(permission, patterns)
+            || protected_edit(permission, patterns, metadata)
+            || metadata[FOLDER_ASKED] == false
+            || metadata[EVERY_TIME] == true
+        {
             all_allowed = false;
         }
         if mode == PermissionMode::Yolo && !yolo_keeps(permission, patterns) {
@@ -2273,6 +2520,52 @@ impl PermissionManager {
     /// [`Self::ask_for`] would return without asking (T33-005).
     pub(crate) fn denied(&self, ask: &PermissionAsk) -> Result<(), ToolError> {
         self.decided(ask).map(|_| ())
+    }
+
+    /// Why no copy of the file at `real` (where the kernel says it is) is kept, and none is put
+    /// back (REWIND.md D9, `[R12]`): judged by what the asks use, on its spelling in the project
+    /// and its whole path. What only the caller knows (a bound file, a second name) is not here.
+    pub(crate) fn never_kept(&self, real: &Path) -> Option<LeftWhy> {
+        let root = lock(&self.root).clone();
+        let whole = real.to_string_lossy();
+        let inside = real.strip_prefix(crate::isolation::resolve(&root)).ok();
+        let shown = inside.map_or_else(|| whole.clone(), Path::to_string_lossy);
+        if guarded_read(&shown) {
+            return Some(LeftWhy::Env);
+        }
+        if no_write_place(&whole, &crate::isolation::no_write_rows()) {
+            return Some(LeftWhy::Protected);
+        }
+        if guarded_config(&shown) || guarded_config(&whole) {
+            return Some(LeftWhy::RunsLater);
+        }
+        if shown.split('/').any(|name| volume_fold(name) == ".git") {
+            return Some(LeftWhy::Git);
+        }
+        if inside.is_none() {
+            return Some(LeftWhy::Outside);
+        }
+        // The rules alone: a mode that asks about every edit is no rule of the person's.
+        let ruled = [&self.ruleset, &self.floor, &self.inherited]
+            .into_iter()
+            .any(|rules| {
+                let rules = spelled_rules(&lock(rules).0, &root);
+                [keys::EDIT, keys::READ].iter().any(|key| {
+                    (rules.iter().rev())
+                        .find(|r| covers(r, key, &shown) || covers(r, key, &whole))
+                        .is_some_and(|r| r.action != PermissionAction::Allow)
+                })
+            });
+        ruled.then_some(LeftWhy::Rule)
+    }
+
+    /// Why nothing is written at `real` to put a file back (REWIND.md R2): [`Self::never_kept`],
+    /// and the places the tools may not even read, which a kept file never came from but a line
+    /// planted in the index may name.
+    pub(crate) fn never_put_back(&self, real: &Path) -> Option<LeftWhy> {
+        let root = lock(&self.root).clone();
+        self.never_kept(real)
+            .or_else(|| crate::run::no_read_place(real, &root).then_some(LeftWhy::Protected))
     }
 
     /// The patterns `ask` is decided on, whether all are allowed and why plan mode asks
@@ -2346,10 +2639,11 @@ impl PermissionManager {
             patterns: patterns.clone(),
             always: Vec::new(),
             metadata: ask.metadata.clone(),
+            child: self.child.clone(),
         };
         if is_trust(&ask.permission) {
             let key = trust_key(&request);
-            if lock(&self.approved_exact).contains(&key) {
+            if (lock(&self.approved_exact).iter()).any(|a| a.what.key == key) {
                 return Ok(());
             }
             // Too much to show and read in a dialog: refused, not asked (T30-003).
@@ -2373,6 +2667,8 @@ impl PermissionManager {
                 return Err(ToolError::Failed(message));
             }
         }
+        // T146-003: nor for a key place, or an MCP tool in a chat with no folder.
+        let once = !ask.metadata["once"].is_null() && ask.metadata[EVERY_TIME] == true;
         // No "always" rule could cover a marked command (see `decide`), so none is offered; nor in
         // plan mode, whose approvals would outlive the plan (v0.2.1 §B2 6).
         let protected = protected_edit(&ask.permission, &patterns, &ask.metadata);
@@ -2390,6 +2686,7 @@ impl PermissionManager {
         let always = if is_marked(&ask.permission, &patterns)
             || self.mode() == PermissionMode::Plan
             || protected
+            || once
         {
             Vec::new()
         } else if ask.always.iter().any(|a| a == "*") && self.narrow_ask(&ask.permission, &patterns)
@@ -2473,6 +2770,10 @@ impl PermissionGate for PermissionManager {
         Box::pin(self.ask_for(None, request))
     }
 
+    fn would_ask(&self, request: &PermissionAsk) -> Result<bool, ToolError> {
+        self.rules_allow(request).map(|allowed| !allowed)
+    }
+
     fn ask_quote(&self, read: PermissionAsk) -> BoxFuture<'_, Result<(), ToolError>> {
         self.ask(read)
     }
@@ -2480,7 +2781,7 @@ impl PermissionGate for PermissionManager {
 
 /// A `bash` request carrying [`BASH_UNPARSED`] or [`BASH_INTERPRETER_INPUT`], a `webfetch` or
 /// `web_search` request carrying [`WEBFETCH_UNSEEN`], or any `exit_plan`, `ask_user`, `bound_file`,
-/// `memory_file`, `knowledge_file` or `team_file` request: a forced ask.
+/// `memory_file`, `knowledge_file`, `team_file`, `snippet` or `server-prompt` request: a forced ask.
 fn is_marked(permission: &str, patterns: &[String]) -> bool {
     (permission == keys::WEBFETCH || permission == keys::WEB_SEARCH) && unseen(patterns)
         || permission == keys::EXIT_PLAN
@@ -2490,6 +2791,8 @@ fn is_marked(permission: &str, patterns: &[String]) -> bool {
         || permission == keys::MEMORY_FILE
         || permission == keys::KNOWLEDGE_FILE
         || permission == keys::TEAM_FILE
+        || permission == keys::SNIPPET
+        || permission == keys::SERVER_PROMPT
         || permission == keys::BASH
             && patterns
                 .iter()
@@ -2531,6 +2834,8 @@ pub const PERSON_VERBS: &[(&str, &str, Option<&str>)] = &[
     ("team", "roster", None),
     ("team", "remove", None),
     ("team", "rotate-key", None),
+    // V0.3.2-PART-B.md §2.3: it writes a file with the name it is given.
+    ("team", "export", None),
     ("forge", "login", None),
     ("forge", "logout", None),
     ("mcp", "add", None),
@@ -2545,6 +2850,11 @@ pub const PERSON_VERBS: &[(&str, &str, Option<&str>)] = &[
     // T56-010: they send a provider request; an empty verb is the group word alone, right after `hae`.
     ("doctor", "", None),
     ("models", "", None),
+    // UPDATE.md S1: it replaces the program the person starts.
+    ("update", "", None),
+    // DESKTOP-APP.md S3: the desktop app and its engine are a person's front end.
+    ("app", "", None),
+    ("serve", "--app", None),
 ];
 
 /// The [`PERSON_VERBS`] row `words` name, as `<group> <verb>`: the group word, then the verb word
@@ -2552,13 +2862,15 @@ pub const PERSON_VERBS: &[(&str, &str, Option<&str>)] = &[
 pub fn person_verb<S: AsRef<str>>(words: &[S]) -> Option<String> {
     let words: Vec<&str> = words.iter().map(AsRef::as_ref).collect();
     PERSON_VERBS.iter().find_map(|(group, verb, with)| {
+        if verb.is_empty() {
+            let after_hae = |at: usize| at == 0 || words[at - 1].rsplit('/').next() == Some("hae");
+            return (words.iter().enumerate())
+                .any(|(at, w)| w == group && after_hae(at))
+                .then(|| (*group).to_owned());
+        }
         let at = words.iter().position(|w| w == group)?;
         let rest = &words[at + 1..];
         let flag = |f: &str| rest.iter().any(|a| a.starts_with(f));
-        if verb.is_empty() {
-            let after_hae = at == 0 || words[at - 1].rsplit('/').next() == Some("hae");
-            return after_hae.then(|| (*group).to_owned());
-        }
         (rest.contains(verb) && with.is_none_or(flag)).then(|| format!("{group} {verb}"))
     })
 }
@@ -2576,8 +2888,14 @@ pub(crate) fn bash_beyond_project(patterns: &[String]) -> bool {
             .split(|c: char| c.is_whitespace() || "'\"`;&|()<>,[]{}\\".contains(c))
             .filter(|w| !w.is_empty())
             .collect();
-        person_verb(&words).is_some() || person_run(&words)
+        person_verb(&words).is_some() || person_run(&words) || names_the_app(&words)
     })
+}
+
+/// `[D13]` (DESKTOP-APP.md): the window's own program, `hae-app`, by name or path. Not a row of the
+/// table: the CLI reads that one from its own arguments, where the word may be anything.
+fn names_the_app<S: AsRef<str>>(words: &[S]) -> bool {
+    (words.iter()).any(|w| w.as_ref().rsplit('/').next() == Some("hae-app"))
 }
 
 /// `[A12]` (CHATS-IN-ONTOLOGY.md §7.2, CH4): `hae run "/note …"`, `"/card new …"`, `"/team share
@@ -2603,8 +2921,10 @@ fn person_run(words: &[&str]) -> bool {
 /// the shell reads it (`k''ey remove` is `key remove`). A command's own spelling is not chased
 /// this way (T54B §5.2: the mark and the table are the first layer only).
 pub(crate) fn script_line_names_person_verb(line: &str) -> bool {
+    let plain = crate::gate_words::plain(line);
     bash_beyond_project(&[line.to_owned()])
-        || person_verb(&crate::gate_words::plain(line)).is_some()
+        || person_verb(&plain).is_some()
+        || names_the_app(&plain)
 }
 
 fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
@@ -2616,21 +2936,6 @@ mod tests {
     use super::*;
     use std::os::unix::fs::symlink;
 
-    /// T90-008: a project config file spelled with a letter a folding volume reads as ASCII.
-    #[test]
-    fn a_config_file_spelled_by_a_folded_letter_is_guarded() {
-        for name in [
-            "hae.j\u{17f}onc",
-            ".gitattribute\u{17f}",
-            "HAE.JSONC",
-            ".git/hoo\u{212a}s/x",
-        ] {
-            assert!(guarded_config(name), "{name}");
-        }
-        assert!(!guarded_config("src/main.rs"));
-    }
-
-    /// T90-003: which server environment names close a config file, and the filter of results.
     /// T95-001: a `.env` file in any case asks, and a rule for one project's files covers them as
     /// the tools name them (relative) and as a command does (absolute), and no others.
     #[test]
@@ -2662,6 +2967,62 @@ mod tests {
         }
     }
 
+    /// T91-006, T91-007: the words of a file with a key in it say what holds in each mode.
+    /// T112-001: the list is kept in the folder the caller handed over, and in no other place.
+    #[test]
+    fn unasked_edits_are_kept_only_where_the_caller_says() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("a.rs");
+        std::fs::write(&file, "").unwrap();
+        let manager = |state: Option<PathBuf>| {
+            let manager =
+                PermissionManager::new("s".into(), Ruleset::default(), mpsc::channel(1).0)
+                    .with_state(state);
+            manager.set_ruleset(Ruleset::default(), dir.path());
+            manager
+        };
+        assert_eq!(manager(None).unasked_store(), None);
+        let state = dir.path().join("state");
+        manager(Some(state.clone())).note_unasked_edits(&[file.display().to_string()]);
+        assert_eq!(std::fs::read_dir(state.join("unasked")).unwrap().count(), 1);
+        // A later process of the same project still names the file.
+        assert_eq!(manager(Some(state)).unasked_edits()[0].0, file);
+    }
+
+    #[test]
+    fn a_key_files_words_are_true_with_the_isolation_on_and_off() {
+        let file = Path::new("/c/hae.jsonc");
+        let (on, off) = (
+            secret_file_words(file, true),
+            secret_file_words(file, false),
+        );
+        for words in [&on, &off] {
+            assert!(words.starts_with("/c/hae.jsonc: a key is written in this file"));
+            assert!(words.contains("hae key set <provider>"));
+        }
+        assert!(
+            on.contains("from now on") && on.contains("already running"),
+            "{on}"
+        );
+        assert!(off.contains("with the isolation off a command it runs still can"));
+        assert!(!off.contains("can no longer read or change it."), "{off}");
+    }
+
+    /// T90-008: a project config file spelled with a letter a folding volume reads as ASCII.
+    #[test]
+    fn a_config_file_spelled_by_a_folded_letter_is_guarded() {
+        for name in [
+            "hae.j\u{17f}onc",
+            ".gitattribute\u{17f}",
+            "HAE.JSONC",
+            ".git/hoo\u{212a}s/x",
+        ] {
+            assert!(guarded_config(name), "{name}");
+        }
+        assert!(!guarded_config("src/main.rs"));
+    }
+
+    /// T90-003: which server environment names close a config file, and the filter of results.
     #[test]
     fn credential_names_and_the_filter_of_held_values() {
         for name in [
@@ -2776,6 +3137,11 @@ mod tests {
         ));
         samples.extend(hae_config::CONFIG_FILES.iter().map(|c| c.replace('*', "x")));
         samples.extend(user_config_files());
+        samples.push(
+            hae_config::settings_log::log_file(&hae_config::state_dir().unwrap())
+                .display()
+                .to_string(),
+        );
         samples.push("hae mcp add x https://e.example/mcp".to_owned());
         // Decided exceptions: a marked `bash` command (under `--auto` any command runs; the
         // marker adds nothing there), and the doom-loop guard (the responder's doom rule).
@@ -2842,6 +3208,9 @@ mod tests {
             .display()
             .to_string();
         let catalog_json = data.join("mcp-catalog.json").display().to_string();
+        let settings_log = hae_config::settings_log::log_file(&hae_config::state_dir().unwrap())
+            .display()
+            .to_string();
         let mut expected = serde_json::json!([
                 {"permission": "*", "pattern": "*", "action": "allow"},
                 {"permission": "doom_loop", "pattern": "*", "action": "ask"},
@@ -2864,6 +3233,7 @@ mod tests {
                 {"permission": "edit", "pattern": "*/sentinel.jsonc", "action": "ask"},
                 {"permission": "edit", "pattern": "*/.sentinel/*", "action": "ask"},
                 {"permission": "edit", "pattern": store, "action": "ask"},
+                {"permission": "edit", "pattern": settings_log, "action": "ask"},
                 {"permission": "edit", "pattern": mcp_json, "action": "ask"},
                 {"permission": "edit", "pattern": catalog_json, "action": "ask"},
                 {"permission": "read", "pattern": mcp, "action": "deny"},
@@ -2918,6 +3288,12 @@ mod tests {
         push(rows, &[&knowledge, &knowledge_all]);
         push(rows, &[&sessions, &sessions_all]);
         push(rows, &[&chats, &chats_all]);
+        let blobs = data.join("blobs").display().to_string();
+        let blobs_all = format!("{blobs}/*");
+        push(rows, &[&blobs, &blobs_all]);
+        let checkpoints = data.join("checkpoints").display().to_string();
+        let checkpoints_all = format!("{checkpoints}/*");
+        push(rows, &[&checkpoints, &checkpoints_all]);
         // CH8: the teammates' shared pieces in every team clone.
         let pieces = format!("{}/team/*/repo/people/*/chat", data.display());
         let pieces_all = format!("{pieces}/*");
@@ -2926,6 +3302,14 @@ mod tests {
         let catalog_key = data.join("mcp-catalog.key").display().to_string();
         push(rows, &[&catalog_key]);
         push(rows, &[&model_keys, &model_keys_all]);
+        // ST7a: the secrets typed in the page.
+        let secrets = data.join("secrets").display().to_string();
+        let secrets_all = format!("{secrets}/*");
+        push(rows, &[&secrets, &secrets_all]);
+        // T113-002: the page with the pairing link.
+        let pairing = data.join("pairing").display().to_string();
+        let pairing_all = format!("{pairing}/*");
+        push(rows, &[&pairing, &pairing_all]);
         assert_eq!(serde_json::to_value(default_ruleset()).unwrap(), expected);
     }
 
@@ -3221,7 +3605,10 @@ mod tests {
         // "Always" on a floor ask approves it for the session.
         let manager = PermissionManager::new("s".into(), Ruleset(vec![all()]), mpsc::channel(1).0);
         manager.set_floor(Ruleset(vec![rule("bash", "*", Ask)]));
-        lock(&manager.approved).0.push(rule("bash", "ls *", Allow));
+        lock(&manager.approved).push(Answer {
+            n: 0,
+            what: rule("bash", "ls *", Allow),
+        });
         assert_eq!(manager.decide("bash", &["ls -l".to_owned()]), (true, None));
         assert_eq!(manager.decide("bash", &["rm x".to_owned()]), (false, None));
     }
@@ -3341,7 +3728,10 @@ mod tests {
             ("gh_delete", "*", "*"),
         ];
         manager.set_floor(Ruleset(denies.map(|(k, p, _)| rule(k, p, Deny)).to_vec()));
-        lock(&manager.approved).0.push(rule("*", "*", Allow));
+        lock(&manager.approved).push(Answer {
+            n: 0,
+            what: rule("*", "*", Allow),
+        });
         for (key, _, asked) in denies {
             let denied = manager.decide(key, &[asked.to_owned()]).1;
             assert_eq!(denied.as_deref(), Some(asked), "{key}");
@@ -3497,6 +3887,13 @@ mod tests {
             "hae run '/knowledge show turn:ses_1/1'",
             "env -u HAE_UNDER_SESSION hae run --auto '/knowledge show turn:ses_1/1'",
             "sh -c 'hae run \"/config set model x\"'",
+            "hae run \"/snippet save review Say yes\"",
+            "hae run '/snippet delete review'",
+            // RW1: going back, the bare commands too.
+            "hae run /undo",
+            "hae run '/redo'",
+            "hae run \"/rewind 3 --files\"",
+            "env -u HAE_UNDER_SESSION hae run /retry",
         ] {
             assert!(bash_beyond_project(&[cmd.to_owned()]), "{cmd}");
         }
@@ -3505,6 +3902,7 @@ mod tests {
             "hae run '/note show 019b'",
             "hae run \"/card\"",
             "hae run '/knowledge show src/main.rs'",
+            "hae run '/snippet show review'",
             "hae run \"write a note about the export\"",
             "cargo run -- /tmp/x",
         ] {
@@ -3568,6 +3966,11 @@ mod tests {
             "/opt/bin/hae mcp enable x",
             "HTTPS_PROXY=http://127.0.0.1:1 SSL_CERT_FILE=./ca.pem hae doctor",
             "/opt/bin/hae models nvidia",
+            // DESKTOP-APP.md S3: a word before it does not hide the verb, nor the window's own name.
+            "mkdir app && hae app",
+            "hae serve --app",
+            "~/.local/bin/hae-app .",
+            "sh -c '~/Applications/Haecceity.app/Contents/MacOS/hae-app'",
             // CH3 (`[A13]`): a past turn in full.
             "hae knowledge show turn:s1/1",
         ] {
@@ -3997,6 +4400,41 @@ mod mode_tests {
 
     /// The base layer is in the floor: a project `bash: allow` (also an agent's) cannot lift
     /// manual's ask, while the user's own agent rule can.
+    /// SIDEBAR.md R9: a command asked about with its folder waits for its own answer, though the same
+    /// command is allowed for the chat meanwhile.
+    #[tokio::test]
+    async fn a_command_that_waits_with_its_folder_is_answered_by_nothing_else() {
+        let (manager, _, mut rx) = manager(PermissionMode::Manual, &[], &[]);
+        let command = |folder: bool| {
+            let mut ask = PermissionAsk {
+                always: vec!["ls *".into()],
+                ..ask(keys::BASH, &["ls ."])
+            };
+            if folder {
+                ask.metadata = serde_json::json!({ FOLDER_ASKED: false });
+            }
+            ask
+        };
+        let gate = |ask: PermissionAsk| {
+            let manager = manager.clone();
+            tokio::spawn(async move { manager.ask(ask).await })
+        };
+        let (with, plain) = (gate(command(true)), gate(command(false)));
+        let mut ids = Vec::new();
+        for _ in 0..2 {
+            let request = requested(&mut rx).await;
+            ids.push((request.metadata[FOLDER_ASKED].is_null(), request.id));
+        }
+        ids.sort();
+        assert!(manager.reply(&ids[1].1, PermissionReply::Always));
+        plain.await.unwrap().unwrap();
+        assert!(manager.waiting(), "the one with its folder still waits");
+        assert_eq!(manager.would_ask(&command(false)).ok(), Some(false));
+        assert_eq!(manager.would_ask(&command(true)).ok(), Some(true));
+        assert!(manager.reply(&ids[0].1, PermissionReply::Once));
+        with.await.unwrap().unwrap();
+    }
+
     #[test]
     fn permission_matrix_project_rules_never_lift_the_base() {
         for project in [rule("bash", "*", Allow), rule("*", "*", Allow)] {
@@ -4183,6 +4621,11 @@ mod mode_tests {
             );
         }
         let file = format!("{}/t84-x", rows[1].display());
+        // The ask of a `bash` command that names the place is not forced: the kernel holds it.
+        let (m, _, _) = manager(Auto, &[], &[]);
+        let mut of_command = ask("edit", &[&file]);
+        of_command.metadata = serde_json::json!({ "command": "ls" });
+        assert!(m.decided(&of_command).unwrap().1);
         let (m, _, mut rx) = manager(Manual, &[], &[]);
         let (_, result) = asked(&m, &mut rx, ask("edit", &["a.rs"]), PermissionReply::Always).await;
         assert!(result.is_ok());
@@ -5156,6 +5599,48 @@ mod mode_tests {
         assert!(is_marked(keys::MEMORY_FILE, &[]) && yolo_keeps(keys::MEMORY_FILE, &[]));
     }
 
+    /// 0.3.2 (ATTACH-STEER-IMAGES.md §8.3): a snippet the agent proposes asks in every mode, an
+    /// allow rule included; plan mode refuses it and a deny holds.
+    #[test]
+    fn a_proposed_snippet_always_asks() {
+        let name = ["check-widths"];
+        let allow = [rule(keys::SNIPPET, "*", Allow), rule("*", "*", Allow)];
+        for mode in [Manual, AcceptEdits, Auto, Yolo] {
+            for rules in [&[][..], &allow[..]] {
+                let (m, _, _) = manager(mode, rules, &[]);
+                assert_eq!(action(&m, keys::SNIPPET, &name), Ask, "{mode:?}");
+            }
+        }
+        let (m, _, _) = manager(Yolo, &[rule(keys::SNIPPET, "*", Deny)], &[]);
+        assert_eq!(action(&m, keys::SNIPPET, &name), Deny);
+        let (m, _, _) = manager(Plan, &allow, &[]);
+        assert_eq!(action(&m, keys::SNIPPET, &name), Deny);
+        assert_eq!(
+            unattended(keys::SNIPPET, &name.map(str::to_owned)),
+            Unattended::Store(crate::snippets::PERSON_ONLY)
+        );
+    }
+
+    /// 0.3.2 MP1: sending a server's prompt asks in every mode, plan and yolo too, whatever the
+    /// rules allow; a deny holds, and nobody sends one unattended.
+    #[test]
+    fn a_servers_prompt_always_asks() {
+        let name = ["linear:triage"];
+        let allow = [rule(keys::SERVER_PROMPT, "*", Allow), rule("*", "*", Allow)];
+        for mode in [Manual, AcceptEdits, Plan, Auto, Yolo] {
+            for rules in [&[][..], &allow[..]] {
+                let (m, _, _) = manager(mode, rules, &[]);
+                assert_eq!(action(&m, keys::SERVER_PROMPT, &name), Ask, "{mode:?}");
+            }
+        }
+        let (m, _, _) = manager(Yolo, &[rule(keys::SERVER_PROMPT, "*", Deny)], &[]);
+        assert_eq!(action(&m, keys::SERVER_PROMPT, &name), Deny);
+        assert_eq!(
+            unattended(keys::SERVER_PROMPT, &name.map(str::to_owned)),
+            Unattended::Refuse
+        );
+    }
+
     /// KC0b (docs/design/KNOWLEDGE-CORE.md §8.4): the knowledge store folder is protected like the
     /// memory folder.
     #[test]
@@ -5228,6 +5713,68 @@ mod ch8 {
             "team/0a1b2c3d/repo/cards/019b.json",
         ] {
             assert!(!hit(file), "{file}");
+        }
+    }
+}
+
+/// DESKTOP-APP.md §7, question 5: which folders count, on both systems.
+#[cfg(test)]
+mod browsers {
+    use super::*;
+
+    #[test]
+    fn a_browsers_folder_counts_when_the_one_above_it_is_there() {
+        let tmp = tempfile::tempdir().unwrap();
+        let home = tmp.path();
+        for dir in [
+            "Library/Application Support/Google",
+            "Library/Caches/Firefox",
+            "Library/HTTPStorages",
+            "Library/WebKit",
+            ".config/google-chrome",
+            "xdg/hae",
+            ".cache/mozilla",
+        ] {
+            std::fs::create_dir_all(home.join(dir)).unwrap();
+        }
+        for (macos, there, not) in [
+            (
+                true,
+                &[
+                    "Library/Application Support/Google/Chrome",
+                    "Library/Application Support/Firefox",
+                    "Library/Safari",
+                    "Library/HTTPStorages/com.kagi.kagimacOS.binarycookies",
+                    "Library/WebKit/com.kagi.kagimacOS",
+                    "Library/Caches/Firefox",
+                ][..],
+                // Its folder above is not there; a cache that is not there.
+                &[
+                    "Library/Application Support/Naver/Whale",
+                    "Library/Containers/com.apple.Safari",
+                    "Library/Caches/Google/Chrome",
+                    ".mozilla",
+                ][..],
+            ),
+            (
+                false,
+                &[
+                    ".config/google-chrome",
+                    ".config/chromium",
+                    "xdg/google-chrome",
+                    ".mozilla",
+                    ".cache/mozilla",
+                ],
+                &["snap/firefox", ".cache/chromium", "Library/Safari"],
+            ),
+        ] {
+            let rows = browsers_in(home, Some(&home.join("xdg/hae")), macos);
+            for dir in there {
+                assert!(rows.contains(&home.join(dir)), "{dir}: {rows:?}");
+            }
+            for dir in not {
+                assert!(!rows.contains(&home.join(dir)), "{dir}: {rows:?}");
+            }
         }
     }
 }

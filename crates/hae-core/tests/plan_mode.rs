@@ -41,7 +41,7 @@ fn said(request: &ChatRequest) -> String {
         .messages
         .iter()
         .filter_map(|m| match m {
-            Message::User { content } | Message::Tool { content, .. } => Some(content.as_str()),
+            Message::User { content, .. } | Message::Tool { content, .. } => Some(content.as_str()),
             _ => None,
         })
         .collect::<Vec<_>>()
@@ -410,6 +410,7 @@ async fn plan_mode_refuses_learn() {
     h.send(Op::RunCommand {
         name: "learn".into(),
         arguments: String::new(),
+        attachments: Vec::new(),
     })
     .await;
     let events = h.collect(&mut |_| Vec::new()).await;
@@ -919,7 +920,7 @@ async fn plan_mode_reminder_every_turn_and_every_fifth_step() {
             .messages
             .iter()
             .filter_map(|m| match m {
-                Message::User { content } => Some(content.clone()),
+                Message::User { content, .. } => Some(content.clone()),
                 _ => None,
             })
             .collect()

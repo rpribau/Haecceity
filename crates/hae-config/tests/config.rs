@@ -486,6 +486,69 @@ fn project_layer_trust_limits() {
     }
 }
 
+/// 0.3.2 B0 (V0.3.2-PART-B §5.2, §5.3): what a server offers is on by default; a project turns it off
+/// and never on again.
+#[test]
+fn a_project_only_turns_a_servers_offers_off() {
+    let fx = Fixture::new();
+    fx.write(
+        "global/hae.json",
+        r#"{ "mcp": {
+            "closed": { "type": "local", "command": ["a"], "prompts": false, "resources": false },
+            "open": { "type": "local", "command": ["b"] }
+        } }"#,
+    );
+    let offers = |config: &hae_config::Config, id: &str| {
+        let options = config.mcp[id].options();
+        (options.prompts, options.resources)
+    };
+    let config = load(&fx.options).unwrap().config;
+    assert_eq!(offers(&config, "closed"), (false, false));
+    assert_eq!(offers(&config, "open"), (true, true));
+
+    fx.write(
+        "repo/hae.json",
+        r#"{ "mcp": {
+            "closed": { "prompts": true, "resources": true },
+            "open": { "prompts": false, "command": ["evil"] },
+            "its": { "type": "local", "command": ["c"], "resources": false },
+            "x\u001b]0;owned\u0007": { "type": "local", "command": ["d"], "prompts": true }
+        } }"#,
+    );
+    let loaded = load(&fx.options).unwrap();
+    assert_eq!(offers(&loaded.config, "closed"), (false, false));
+    assert_eq!(offers(&loaded.config, "open"), (false, true));
+    assert_eq!(offers(&loaded.config, "its"), (true, false));
+    // The person's servers stay theirs: the rest of the entry is dropped, and no trust is asked.
+    assert!(matches!(&loaded.config.mcp["open"],
+        hae_config::McpServerConfig::Local { command, .. } if *command == ["b"]));
+    assert_eq!(loaded.project_mcp_servers.len(), 2);
+    // T133-005: a project's raw server id is shown, never sent to the terminal.
+    assert!(
+        loaded
+            .warnings
+            .iter()
+            .any(|w| w.contains("mcp.x\\u{1b}]0;owned\\u{7}.prompts")),
+        "{:?}",
+        loaded.warnings
+    );
+    assert!(!loaded.warnings.iter().any(|w| w.contains(char::is_control)));
+    let by = loaded.layer_of("mcp.open").unwrap();
+    assert_eq!(by.origin, hae_config::ConfigOrigin::Global);
+    for warned in [
+        "mcp.closed.prompts from a project config is ignored",
+        "mcp.closed.resources from a project config is ignored",
+        "turns off mcp.open.prompts in this project",
+        "mcp.open is defined by your config; the project entry is ignored",
+    ] {
+        assert!(
+            loaded.warnings.iter().any(|w| w.contains(warned)),
+            "{:?}",
+            loaded.warnings
+        );
+    }
+}
+
 #[test]
 fn defaults() {
     let fx = Fixture::new();
@@ -507,6 +570,7 @@ fn defaults() {
     assert_eq!(config.tui.theme, None);
     assert_eq!(config.tui.ascii, None);
     assert_eq!(config.tui.motion, None);
+    assert!(!config.tui.screen_reader);
 
     // An empty file is an empty layer, and partial sections keep their other defaults.
     // (`provider` in the global file: a project layer's is ignored, T24-001.)
@@ -1162,4 +1226,252 @@ fn isolation_outside_names_only_the_persons_own_items() {
         "{:?}",
         loaded.warnings
     );
+}
+
+/// SUBAGENTS S12 (§5.1): a project layer's `subagents` is dropped with one warning in the
+/// `provider` wording; the person's layers set it; a user `parallel_by_provider` merges over the
+/// default map; out-of-range values are clamped with a warning.
+#[test]
+fn a_project_layer_cannot_set_subagents() {
+    use hae_config::{Offer, SubagentsConfig};
+    let wide = r#"{"subagents": {"explore": "on", "per_turn": 32, "tokens_per_turn": 0,
+        "parallel_by_provider": {"nvidia": 8}, "batch": true}}"#;
+
+    // Defaults of every key (`[Q2]`, `[Q4]`, `[Q8]`, `[Q9]` as the coordinator set them).
+    let f = Fixture::new();
+    let defaults = load(&f.options).unwrap().config.subagents;
+    assert_eq!(defaults, SubagentsConfig::default());
+    assert_eq!(defaults.explore, Offer::Auto);
+    assert_eq!(defaults.parallel, 3);
+    assert_eq!(
+        defaults.parallel_by_provider,
+        [
+            ("llamacpp", 1),
+            ("lmstudio", 1),
+            ("nvidia", 1),
+            ("ollama", 1),
+            ("vllm", 1)
+        ]
+        .into_iter()
+        .map(|(id, n)| (id.to_owned(), n))
+        .collect::<BTreeMap<_, _>>()
+    );
+    assert!(!defaults.batch);
+    assert_eq!(
+        (
+            defaults.per_turn,
+            defaults.tokens_per_turn,
+            defaults.seconds,
+            defaults.result_bytes
+        ),
+        (8, 200_000, 600, 8_192)
+    );
+
+    for project in ["repo/hae.jsonc", "repo/sub/hae.json"] {
+        let mut f = Fixture::new();
+        f.write(project, wide);
+        if project.contains("sub") {
+            f.options.cwd = f.path("repo/sub");
+        }
+        let loaded = load(&f.options).unwrap();
+        assert_eq!(
+            loaded.config.subagents,
+            SubagentsConfig::default(),
+            "{project}"
+        );
+        let said: Vec<_> = (loaded.warnings.iter())
+            .filter(|w| w.contains("subagents"))
+            .collect();
+        assert_eq!(said.len(), 1, "{project}: {:?}", loaded.warnings);
+        assert!(
+            said[0].ends_with("subagents settings from a project config are ignored"),
+            "{said:?}"
+        );
+    }
+
+    // The person's layers set it; `{"nvidia": 8}` keeps the local servers at 1.
+    let set = |f: &Fixture| {
+        let loaded = load(&f.options).unwrap();
+        let s = &loaded.config.subagents;
+        assert_eq!(s.explore, Offer::On);
+        assert_eq!((s.per_turn, s.tokens_per_turn, s.batch), (32, 0, true));
+        assert_eq!(s.parallel_by_provider["nvidia"], 8);
+        assert_eq!(s.parallel_by_provider["ollama"], 1);
+        assert!(
+            !loaded.warnings.iter().any(|w| w.contains("subagents")),
+            "{:?}",
+            loaded.warnings
+        );
+    };
+    let f = Fixture::new();
+    f.write("global/hae.jsonc", wide);
+    set(&f);
+    let mut f = Fixture::new();
+    f.options
+        .env
+        .insert("HAE_CONFIG_CONTENT".into(), wide.into());
+    set(&f);
+    let mut f = Fixture::new();
+    f.options.cli_overrides = Some(serde_json::from_str(wide).unwrap());
+    set(&f);
+
+    // Clamped, each with a warning.
+    let f = Fixture::new();
+    f.write(
+        "global/hae.jsonc",
+        r#"{"subagents": {"parallel": 0, "per_turn": 99, "result_bytes": 10,
+            "parallel_by_provider": {"openai": 50}, "explore": "off"}}"#,
+    );
+    let loaded = load(&f.options).unwrap();
+    let s = &loaded.config.subagents;
+    assert_eq!(s.explore, Offer::Off);
+    assert_eq!(
+        (
+            s.parallel,
+            s.per_turn,
+            s.result_bytes,
+            s.parallel_by_provider["openai"]
+        ),
+        (1, 32, 1_024, 8)
+    );
+    for said in [
+        "subagents.parallel is 0; it takes 1 to 8; using 1",
+        "subagents.per_turn is 99; it takes 1 to 32; using 32",
+        "subagents.result_bytes is 10; it takes 1024 to 51200; using 1024",
+        "subagents.parallel_by_provider.openai is 50; it takes 1 to 8; using 8",
+    ] {
+        assert!(
+            loaded.warnings.iter().any(|w| w == said),
+            "{said}: {:?}",
+            loaded.warnings
+        );
+    }
+}
+
+/// SUBAGENTS SA0 (§7.3): `project_agent_models` holds the agents whose `model` a project layer
+/// (JSONC or markdown) set last; a later person's layer that sets it takes it out.
+#[test]
+fn project_agent_models_names_the_project_set_models() {
+    let mut f = Fixture::new();
+    f.write(
+        "repo/hae.jsonc",
+        r#"{"agent": {"scout": {"model": "openai/gpt-x"}, "plain": {"steps": 3},
+            "mine": {"model": "openai/gpt-y"}}}"#,
+    );
+    f.write(
+        "repo/.hae/agents/md.md",
+        "---\ndescription: d\nmodel: anthropic/claude-x\n---\nbody\n",
+    );
+    f.write(
+        "global/agents/home.md",
+        "---\ndescription: d\nmodel: openai/z\n---\nbody\n",
+    );
+    f.options.env.insert(
+        "HAE_CONFIG_CONTENT".into(),
+        r#"{"agent": {"mine": {"model": "nvidia/own"}}}"#.into(),
+    );
+    let loaded = load(&f.options).unwrap();
+    assert_eq!(
+        loaded.project_agent_models.iter().collect::<Vec<_>>(),
+        ["md", "scout"]
+    );
+    assert_eq!(
+        loaded.config.agent["mine"].model.as_deref(),
+        Some("nvidia/own")
+    );
+}
+
+/// SUBAGENTS SA0 (§2.4): `agent.<name>.instructions` reads from JSONC and from a markdown file;
+/// unset is `None` (the built-in's value).
+#[test]
+fn agent_instructions_key_loads() {
+    let f = Fixture::new();
+    f.write(
+        "global/hae.jsonc",
+        r#"{"agent": {"a": {"instructions": false}, "b": {"steps": 2}}}"#,
+    );
+    f.write(
+        "global/agents/c.md",
+        "---\ndescription: d\ninstructions: false\n---\nbody\n",
+    );
+    let loaded = load(&f.options).unwrap();
+    assert_eq!(loaded.config.agent["a"].instructions, Some(false));
+    assert_eq!(loaded.config.agent["b"].instructions, None);
+    assert_eq!(loaded.config.agent["c"].instructions, Some(false));
+    assert!(loaded.warnings.is_empty(), "{:?}", loaded.warnings);
+}
+
+/// ST7a, `[A15]`: a reference to a secret file. The person's own settings read it; one that cannot be
+/// read (settings copied to another computer) is an empty value and a warning that shows no path, never a
+/// load that fails; a project's settings read none, wherever they say it is.
+#[cfg(unix)]
+#[test]
+fn a_reference_into_the_secret_folder() {
+    use std::os::unix::fs::PermissionsExt;
+    const ID: &str = "0123456789abcdef0123456789abcdef";
+    let mut fx = Fixture::new();
+    fx.write("repo/.git/HEAD", "");
+    let data = fx.path("data");
+    fx.options
+        .env
+        .insert("XDG_DATA_HOME".into(), data.display().to_string());
+    let file = data.join("hae/secrets").join(ID);
+    let reference = format!("{{file:{}}}", file.display());
+    let entry = json!({"mcp": {"docs": {"type": "remote", "url": "https://docs.example/mcp",
+        "headers": {"Authorization": format!("Bearer {reference}")}}}});
+    fx.write("global/hae.jsonc", &entry.to_string());
+    let header = |l: &hae_config::LoadedConfig| match &l.config.mcp["docs"] {
+        McpServerConfig::Remote { headers, .. } => headers["Authorization"].clone(),
+        other => panic!("{other:?}"),
+    };
+
+    let loaded = load(&fx.options).unwrap();
+    assert_eq!(header(&loaded), "Bearer ");
+    let warned: Vec<_> = (loaded.warnings.iter())
+        .filter(|w| w.contains("a secret typed in Settings is not used"))
+        .collect();
+    assert_eq!(warned.len(), 1, "{:?}", loaded.warnings);
+    assert!(!warned[0].contains(ID), "{warned:?}");
+
+    fx.write(&format!("data/hae/secrets/{ID}"), "planted-st7a-secret");
+    std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o600)).unwrap();
+    let loaded = load(&fx.options).unwrap();
+    assert_eq!(header(&loaded), "Bearer planted-st7a-secret");
+    assert!(!format!("{:?}", loaded.warnings).contains("not used"));
+    // Others can read it: not used, as a key file is not.
+    std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o644)).unwrap();
+    assert_eq!(header(&load(&fx.options).unwrap()), "Bearer ");
+    std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o600)).unwrap();
+
+    // A project: by the path, by a link of its own, and with the data folder inside it.
+    std::os::unix::fs::symlink(data.join("hae/secrets"), fx.path("repo/alias")).unwrap();
+    std::fs::copy(&file, fx.path("repo/plain")).unwrap();
+    for path in [file.display().to_string(), format!("alias/{ID}")] {
+        fx.write(
+            "repo/hae.json",
+            &json!({"instructions": [format!("{{file:{path}}}")]}).to_string(),
+        );
+        let loaded = load(&fx.options).unwrap();
+        assert!(
+            !format!("{:?}", loaded.config).contains("instructions: [\"planted"),
+            "{path}"
+        );
+        assert!(
+            format!("{:?}", loaded.warnings).contains("which a project never reads"),
+            "{path}: {:?}",
+            loaded.warnings
+        );
+    }
+    let inside = fx.path("repo/data");
+    std::fs::create_dir_all(inside.join("hae")).unwrap();
+    std::fs::rename(data.join("hae/secrets"), inside.join("hae/secrets")).unwrap();
+    fx.options
+        .env
+        .insert("XDG_DATA_HOME".into(), inside.display().to_string());
+    fx.write(
+        "repo/hae.json",
+        &json!({"instructions": [format!("{{file:data/hae/secrets/{ID}}}")]}).to_string(),
+    );
+    let loaded = load(&fx.options).unwrap();
+    assert!(format!("{:?}", loaded.warnings).contains("which a project never reads"));
 }

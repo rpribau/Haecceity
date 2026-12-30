@@ -1,0 +1,32 @@
+---
+source: crates/hae-knowledge/tests/lang2.rs
+expression: "symbols(&batch).join(\"\\n\")"
+---
+sym:app/src/main/kotlin/Main.kt::main  function
+sym:app/src/main/kotlin/Main.kt::run  function
+sym:core/src/main/kotlin/org/lantern/core/Broken.kt::org.lantern.core  namespace
+sym:core/src/main/kotlin/org/lantern/core/Flame.kt::org.lantern.core  namespace
+sym:core/src/main/kotlin/org/lantern/core/Flame.kt::org.lantern.core::Burnable  interface
+sym:core/src/main/kotlin/org/lantern/core/Flame.kt::org.lantern.core::Burnable::burn  method
+sym:core/src/main/kotlin/org/lantern/core/Flame.kt::org.lantern.core::Flame  class
+sym:core/src/main/kotlin/org/lantern/core/Flame.kt::org.lantern.core::Flame::avivar_ñ  method
+sym:core/src/main/kotlin/org/lantern/core/Flame.kt::org.lantern.core::Flame::burn  method
+sym:core/src/main/kotlin/org/lantern/core/Flame.kt::org.lantern.core::Flame::make  method
+sym:core/src/main/kotlin/org/lantern/core/Flame.kt::org.lantern.core::Hearth  object
+sym:core/src/main/kotlin/org/lantern/core/Flame.kt::org.lantern.core::Hearth::open  method
+sym:core/src/main/kotlin/org/lantern/core/Flame.kt::org.lantern.core::Heat  type
+sym:core/src/main/kotlin/org/lantern/core/Flame.kt::org.lantern.core::Hue  enum
+sym:core/src/main/kotlin/org/lantern/core/Flame.kt::org.lantern.core::Hue::next  method
+sym:core/src/main/kotlin/org/lantern/core/Flame.kt::org.lantern.core::Kindling::dry  method
+sym:core/src/main/kotlin/org/lantern/core/Flame.kt::org.lantern.core::List::second  method
+sym:core/src/main/kotlin/org/lantern/core/Flame.kt::org.lantern.core::Spark  class
+sym:core/src/main/kotlin/org/lantern/core/Flame.kt::org.lantern.core::kindle  function
+sym:core/src/main/kotlin/org/lantern/core/fuel/Kindling.kt::org.lantern.core.fuel  namespace
+sym:core/src/main/kotlin/org/lantern/core/fuel/Kindling.kt::org.lantern.core.fuel::Kindling  class
+sym:core/src/main/kotlin/org/lantern/core/fuel/Kindling.kt::org.lantern.core.fuel::Kindling::light  method
+sym:core/src/main/kotlin/org/lantern/core/fuel/Kindling.kt::org.lantern.core.fuel::Kindling::warm  method
+sym:core/src/test/kotlin/org/lantern/core/FlameTest.kt::org.lantern.core  namespace
+sym:core/src/test/kotlin/org/lantern/core/FlameTest.kt::org.lantern.core::FlameTest  class
+sym:core/src/test/kotlin/org/lantern/core/FlameTest.kt::org.lantern.core::FlameTest::burns hot  test
+sym:core/src/test/kotlin/org/lantern/core/FlameTest.kt::org.lantern.core::FlameTest::glows  test
+sym:core/src/test/kotlin/org/lantern/core/FlameTest.kt::org.lantern.core::FlameTest::helper  method

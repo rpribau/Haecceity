@@ -299,3 +299,20 @@ async fn a_review_of_nothing_is_said_once() {
     assert_eq!(run.code, Some(1), "{run:?}");
     assert_eq!(run.stderr.matches("/review: no ").count(), 1, "{run:?}");
 }
+
+/// T119-009: the text of the step after a tool call starts on its own line.
+#[tokio::test]
+async fn the_next_step_of_a_run_starts_on_its_own_line() {
+    let p = Project::new();
+    let server = MockNvidia::start(vec![
+        Reply::Sse(vec![
+            text("Still open."),
+            call(0, "c1", "glob", &json!({"pattern": "*"}).to_string()),
+            finish("tool_calls"),
+        ]),
+        answer("It exists."),
+    ])
+    .await;
+    let run = hae(&p, &config(&server, json!({})), &["run", "--auto", "look"]).await;
+    assert!(run.stdout.contains("Still open.\nIt exists."), "{run:?}");
+}

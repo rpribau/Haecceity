@@ -5,12 +5,13 @@
 //! the store's: the renderings (`query.rs`) quote, sanitize and cut it.
 
 use super::{EDGE_COLS, Sql, degree, edge_row, live_node, node_by_id};
+use crate::prov::Guess;
 use crate::query::{
     ChatChange, ChatHit, ChatRow, Found, Group, HIT_CHANGES, NodeRef, SAID_CHARS, said_quote, terms,
 };
 use crate::types::{
-    CHANGE_KEY, Edge, How, Made, MadeCommit, MadeHunk, MadeIn, MadeTurn, Node, NodeKind, Relation,
-    unknown,
+    CHANGE_KEY, Edge, How, Made, MadeCommit, MadeHunk, MadeIn, MadeTurn, Node, NodeKind, Partly,
+    Relation, unknown,
 };
 use rusqlite::{Connection, params};
 use std::collections::{BTreeMap, BTreeSet};
@@ -35,14 +36,14 @@ fn live_by_id(c: &Connection, id: i64) -> Sql<Option<Node>> {
 }
 
 /// The `produced` commits of a chat's `Session` row, live, newest commit first.
-fn produced(c: &Connection, ses: i64) -> Sql<Vec<(Node, How)>> {
+fn produced(c: &Connection, ses: i64) -> Sql<Vec<(Node, How, Option<Partly>)>> {
     let mut out = Vec::new();
     for e in edges_where(c, "src = ?1 AND relation = 'produced'", [ses])? {
         if let (Some(commit), Some(how)) = (
             live_by_id(c, e.dst)?,
             e.extra["how"].as_str().and_then(How::parse),
         ) {
-            out.push((commit, how));
+            out.push((commit, how, crate::prov::partly(&e.extra)));
         }
     }
     out.sort_by(|a, b| {
@@ -50,6 +51,27 @@ fn produced(c: &Connection, ses: i64) -> Sql<Vec<(Node, How)>> {
             .cmp(&a.0.valid_from)
             .then(a.0.key.cmp(&b.0.key))
     });
+    Ok(out)
+}
+
+/// AR1: the `probable` commits not read yet, the newest first ([`crate::Store::guessed`]).
+pub(super) fn guessed(c: &Connection) -> Sql<Vec<Guess>> {
+    let mut out: Vec<Guess> = c
+        .prepare_cached(
+            "SELECT s.key, n.key, n.valid_from, e.extra FROM edges e JOIN nodes s ON s.id = e.src \
+             JOIN nodes n ON n.id = e.dst WHERE e.relation = 'produced' AND e.valid_to IS NULL \
+             AND e.trust = 'proposed' AND s.valid_to IS NULL AND n.valid_to IS NULL",
+        )?
+        .query_map([], |r| {
+            let (ses, commit, time, extra): (String, String, i64, String) =
+                (r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?);
+            let extra = serde_json::from_str(&extra).unwrap_or_default();
+            let time = u64::try_from(time).unwrap_or(0);
+            Ok(Guess::of(&ses, &commit, time, &extra))
+        })?
+        .filter_map(Sql::transpose)
+        .collect::<Sql<_>>()?;
+    Guess::sort(&mut out);
     Ok(out)
 }
 
@@ -93,6 +115,7 @@ pub(super) fn made(c: &Connection, subject: &Node, limit: u32) -> Sql<Made> {
                 (chats.entry(session.to_owned()).or_default().1).push(MadeCommit {
                     commit: NodeRef::of(subject, 0.0),
                     how,
+                    partly: crate::prov::partly(&e.extra),
                 });
             }
             (NodeKind::Card, NodeKind::Session, Relation::Links) if e.counts() => {
@@ -137,6 +160,7 @@ pub(super) fn made(c: &Connection, subject: &Node, limit: u32) -> Sql<Made> {
                     commits.push(MadeCommit {
                         commit: NodeRef::of(&commit, 0.0),
                         how,
+                        partly: crate::prov::partly(&e.extra),
                     });
                 }
             }
@@ -218,14 +242,14 @@ fn is_change(e: &Edge) -> bool {
 /// (files, by its calls' changes), Symbols (its turns' `touches`), Used (MCP servers, pages),
 /// Subagents, Notes (saved from its turns), Verdicts. Each is a group of the relation that
 /// reaches the members and their kind, so `more` pages it like any other group. And the
-/// `produced` commits with their word.
+/// `produced` commits with their word, and the lines of the files of Changed.
 pub(super) fn groups(
     c: &Connection,
     ses: &Node,
     limit: usize,
-) -> Sql<(Vec<Group>, Vec<MadeCommit>)> {
+) -> Sql<(Vec<Group>, Vec<MadeCommit>, Vec<ChatChange>)> {
     let Some(sid) = ses.key.strip_prefix("ses:") else {
-        return Ok((Vec::new(), Vec::new()));
+        return Ok(Default::default());
     };
     let own = edges_where(c, "evidence_session = ?1", [sid])?;
     let of = |relation: Relation, src: NodeKind| -> Sql<Vec<Edge>> {
@@ -334,12 +358,17 @@ pub(super) fn groups(
         });
     }
     let commits = (produced(c, ses.id)?.into_iter())
-        .map(|(n, how)| MadeCommit {
+        .map(|(n, how, partly)| MadeCommit {
             commit: NodeRef::of(&n, 0.0),
             how,
+            partly,
         })
         .collect();
-    Ok((out, commits))
+    let changed = (out.iter())
+        .find(|g| g.relation == Relation::Touches && g.kind == Some(NodeKind::File))
+        .map(|g| crate::query::changed(&g.nodes, changes.iter()))
+        .unwrap_or_default();
+    Ok((out, commits, changed))
 }
 
 /// §6.1: the shape of every hit of kind `turn` or `session`: its chat, the day, the turn, at
@@ -395,13 +424,15 @@ pub(super) fn hits(c: &Connection, found: &Found) -> Sql<Vec<ChatHit>> {
                 path,
                 start: e.evidence.start,
                 end: e.evidence.end,
+                ranges: Vec::new(),
             });
         }
         let commits = (produced(c, ses.id)?.into_iter())
             .take(HIT_CHANGES)
-            .map(|(n, how)| MadeCommit {
+            .map(|(n, how, partly)| MadeCommit {
                 commit: NodeRef::of(&n, 0.0),
                 how,
+                partly,
             })
             .collect();
         out.push(ChatHit {
@@ -463,7 +494,7 @@ pub(super) fn chats(c: &Connection, limit: u32) -> Sql<Vec<ChatRow>> {
             sid,
         )?;
         let (mut made, mut carried, mut probable) = (0, 0, 0);
-        for (_, how) in produced(c, ses.id)? {
+        for (_, how, _) in produced(c, ses.id)? {
             match how {
                 How::Made => made += 1,
                 How::Carried | How::Listed => carried += 1,

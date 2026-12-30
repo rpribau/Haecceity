@@ -78,6 +78,7 @@ impl Fx {
             call_id: "call_1".into(),
             project_root: self.root.clone(),
             cwd: self.root.clone(),
+            no_project: false,
             cancel: CancellationToken::new(),
             permissions: gate.clone(),
             todos: Arc::default(),

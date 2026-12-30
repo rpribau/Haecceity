@@ -22,19 +22,21 @@ pub(super) const COMMAND: Builtin = Builtin {
 /// Longest title kept, in chars.
 const MAX_TITLE: usize = 100;
 
+/// A title as it is kept: one line, no control characters, at most 100 characters, since lists and the
+/// picker show it. `/rename` and the host's `session/rename` share it.
+pub fn clean_title(text: &str) -> String {
+    (text.split_whitespace().collect::<Vec<_>>().join(" "))
+        .chars()
+        .filter(|c| !c.is_control())
+        .take(MAX_TITLE)
+        .collect()
+}
+
 fn run(_: &CommandCtx, args: &str) -> Result<Reply, String> {
     if args.is_empty() {
         return Err("/rename needs a title: /rename <title>".to_owned());
     }
-    // One line, no control characters: the title is shown in lists and the picker.
-    let title: String = args
-        .split_whitespace()
-        .collect::<Vec<_>>()
-        .join(" ")
-        .chars()
-        .filter(|c| !c.is_control())
-        .take(MAX_TITLE)
-        .collect();
+    let title = clean_title(args);
     Ok(Reply::plain(format!("session title: {title}"))
         .with_data(serde_json::json!({ "title": title }))
         .then(Op::SetTitle { title }))

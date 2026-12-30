@@ -40,6 +40,8 @@ pub enum Call {
     },
     Truncate,
     Connect,
+    Bind,
+    Listen,
     /// `ptrace(request, pid)`: only the two requests that attach get here.
     Attach,
     /// `process_vm_readv` and `process_vm_writev`.
@@ -113,6 +115,8 @@ pub const CALLS: &[(c_long, Call)] = &[
     (libc::SYS_symlinkat, Call::Symlink { at: true }),
     (libc::SYS_truncate, Call::Truncate),
     (libc::SYS_connect, Call::Connect),
+    (libc::SYS_bind, Call::Bind),
+    (libc::SYS_listen, Call::Listen),
     (libc::SYS_ptrace, Call::Attach),
     (libc::SYS_process_vm_readv, Call::Memory),
     (libc::SYS_process_vm_writev, Call::Memory),
@@ -202,6 +206,20 @@ const ABSENT: &[c_long] = &[
     libc::SYS_landlock_restrict_self,
 ];
 
+/// The calls that can open a TCP connection with their first bytes (`MSG_FASTOPEN`), past the
+/// check of [`Call::Connect`], and the argument that holds their flags: with that flag "not
+/// supported", as a kernel with it turned off says, and programs fall back to `connect`.
+const SENDS: &[(c_long, usize)] = &[
+    (libc::SYS_sendto, 3),
+    (libc::SYS_sendmsg, 2),
+    (libc::SYS_sendmmsg, 3),
+];
+
+/// A program that closes its memory to its own user (`ssh-agent` at its start) closes it to the
+/// supervisor too, which then cannot read the paths of its calls. So `prctl(PR_SET_DUMPABLE, 0)`
+/// says it was done and does nothing.
+const STAYS_READABLE: u32 = libc::PR_SET_DUMPABLE as u32;
+
 /// `AUDIT_ARCH_*` of this build (`linux/audit.h`; `libc` has none): the ELF machine, 64 bits,
 /// little endian. A 32-bit program's calls have other numbers and are all refused.
 #[cfg(target_arch = "x86_64")]
@@ -257,6 +275,24 @@ pub fn program() -> Vec<sock_filter> {
             out.extend([jump(eq, *nr as u32, 0, 1), errno(error)]);
         }
     }
+    for (nr, flags) in SENDS {
+        out.extend([
+            jump(eq, *nr as u32, 0, 4),
+            load(argument(*flags)),
+            jump(set, libc::MSG_FASTOPEN as u32, 0, 1),
+            errno(libc::EOPNOTSUPP),
+            allow(),
+        ]);
+    }
+    out.extend([
+        jump(eq, libc::SYS_prctl as u32, 0, 6),
+        load(argument(0)),
+        jump(eq, STAYS_READABLE, 0, 3),
+        load(argument(1)),
+        jump(eq, 0, 0, 1),
+        errno(0),
+        allow(),
+    ]);
     for (nr, call) in CALLS {
         let nr = *nr as u32;
         match call {
@@ -334,6 +370,13 @@ mod tests {
         for nr in [libc::SYS_read, libc::SYS_execve, libc::SYS_statx] {
             assert_eq!(go(nr, [0; 4]), allow, "{nr}");
         }
+        let fast = libc::MSG_FASTOPEN as u32;
+        for (nr, flags) in SENDS {
+            let mut args = [fast; 4];
+            assert_eq!(go(*nr, args), errno(libc::EOPNOTSUPP), "{nr}");
+            args[*flags] = !fast;
+            assert_eq!(go(*nr, args), allow, "{nr}");
+        }
         let path = libc::O_PATH as u32;
         assert_eq!(go(libc::SYS_openat, [0, 0, path, 0]), allow);
         // The flag of another argument is not this one's.
@@ -342,6 +385,10 @@ mod tests {
             assert_eq!(go(libc::SYS_ptrace, [request, 0, 0, 0]), allow);
         }
         assert_eq!(go(libc::SYS_ptrace, [ATTACHES[0], 0, 0, 0]), ask);
+        // Only closing its memory is skipped, with the answer "done".
+        assert_eq!(go(libc::SYS_prctl, [STAYS_READABLE, 0, 0, 0]), errno(0));
+        assert_eq!(go(libc::SYS_prctl, [STAYS_READABLE, 1, 0, 0]), allow);
+        assert_eq!(go(libc::SYS_prctl, [0; 4]), allow);
         // A 32-bit call, an x32 call and a call of a later kernel.
         let absent = errno(libc::ENOSYS);
         assert_eq!(run(&p, 3 | 0x4000_0000, 5, [0; 4]), absent);

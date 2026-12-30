@@ -5,7 +5,7 @@
     "blocks": [
       "/mode plain: mode: auto",
       "user: plan it",
-      "tool todowrite running: {\"todos\":[{\"content\":\"check\",\"status\":\"pending\",\"priority\":\"high\"}]}",
+      "tool todowrite done: 1 todos",
       "assistant: Planned.",
       "verdict no_change: no_change: answered, nothing changed"
     ],

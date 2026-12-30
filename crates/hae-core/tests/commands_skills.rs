@@ -48,6 +48,7 @@ async fn slash(h: &mut Harness, name: &str, arguments: &str) -> Vec<AgentEvent> 
     h.send(Op::RunCommand {
         name: name.into(),
         arguments: arguments.into(),
+        attachments: Vec::new(),
     })
     .await;
     h.collect(&mut |_| Vec::new()).await
@@ -76,7 +77,7 @@ fn sent(h: &Harness) -> String {
         .iter()
         .rev()
         .find_map(|m| match m {
-            Message::User { content } => Some(content.clone()),
+            Message::User { content, .. } => Some(content.clone()),
             _ => None,
         })
         .unwrap()
@@ -222,6 +223,7 @@ async fn a_skill_never_takes_a_built_in_name() {
         h.send(Op::RunCommand {
             name: name.into(),
             arguments: String::new(),
+            attachments: Vec::new(),
         })
         .await;
         loop {

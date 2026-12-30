@@ -1714,9 +1714,8 @@ async fn finish(
     } else {
         FinishReason::Stop
     };
-    let prompt = input
-        + n("cache_read_input_tokens").unwrap_or(0)
-        + n("cache_creation_input_tokens").unwrap_or(0);
+    let cached = n("cache_read_input_tokens").unwrap_or(0);
+    let prompt = input + cached + n("cache_creation_input_tokens").unwrap_or(0);
     let mut out: Vec<ProviderEvent> = kept_calls
         .into_iter()
         .map(ProviderEvent::ToolCall)
@@ -1730,6 +1729,7 @@ async fn finish(
             .and_then(Value::as_u64)
             .unwrap_or(0),
         total_tokens: prompt + output,
+        cached_tokens: cached,
     }));
     out.push(ProviderEvent::Finish(finish));
     for event in out {
@@ -1769,9 +1769,7 @@ mod tests {
             Message::System {
                 content: "sys".into(),
             },
-            Message::User {
-                content: "go".into(),
-            },
+            Message::user("go"),
             Message::Assistant {
                 content: None,
                 reasoning: None,
@@ -1802,23 +1800,17 @@ mod tests {
 
     #[test]
     fn unsupported_requests_are_refused_before_spawn() {
-        let mut req = request(vec![Message::User {
-            content: "go".into(),
-        }]);
+        let mut req = request(vec![Message::user("go")]);
         req.tool_choice = ToolChoice::Required;
         assert!(prepare(&req, &HashMap::new()).is_err());
-        let mut req = request(vec![Message::User {
-            content: "go".into(),
-        }]);
+        let mut req = request(vec![Message::user("go")]);
         req.extra.insert("seed".into(), json!(1));
         assert_eq!(
             prepare(&req, &HashMap::new()).err().unwrap().to_string(),
             "bad request: Unsupported extra_body fields: seed"
         );
         let req = request(vec![
-            Message::User {
-                content: "go".into(),
-            },
+            Message::user("go"),
             Message::Assistant {
                 content: Some("x".into()),
                 reasoning: None,
@@ -1831,9 +1823,7 @@ mod tests {
     #[test]
     fn reasoning_maps_to_native_fields() {
         let body = |model: &str, effort: Option<Effort>| {
-            let mut req = request(vec![Message::User {
-                content: "go".into(),
-            }]);
+            let mut req = request(vec![Message::user("go")]);
             req.model = model.into();
             req.reasoning.effort = effort;
             let p = prepare(&req, &HashMap::new()).unwrap();
@@ -1863,9 +1853,7 @@ mod tests {
 
     #[test]
     fn long_names_get_a_stable_alias_and_session_ids_are_stable() {
-        let mut req = request(vec![Message::User {
-            content: "go".into(),
-        }]);
+        let mut req = request(vec![Message::user("go")]);
         req.tools[0].name = "a".repeat(60);
         let p = prepare(&req, &HashMap::new()).unwrap();
         let native = &p.names[&"a".repeat(60)];

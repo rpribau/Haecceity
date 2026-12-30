@@ -1,0 +1,54 @@
+/* Settings › Team and forges (ST6d): the forge list, "Add your own Gitea" and a forge's sheet, as the approved mock
+   (docs/design/ui-mock-3/settings/settings.css) draws them. Tokens only. */
+.st-forges h3 {
+  margin: var(--space-5) 0 var(--space-2);
+}
+
+.st-steps {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-1) var(--space-4);
+  margin: 0 0 var(--space-5);
+  padding: 0;
+  list-style: none;
+  color: var(--ink-3);
+  font-size: var(--t-meta);
+}
+
+.st-step-on {
+  color: var(--ink);
+  font-weight: 500;
+}
+
+.st-field {
+  display: grid;
+  justify-items: start;
+  gap: var(--space-1);
+  margin: 0 0 var(--space-4);
+  color: var(--ink-2);
+}
+
+.st-field .fine2 {
+  margin: 0;
+}
+
+.st-field .st-text {
+  width: 420px;
+}
+
+.st-link {
+  color: inherit;
+  text-align: left;
+}
+
+.st-link:hover {
+  text-decoration: underline;
+  text-decoration-color: var(--line-2);
+  text-underline-offset: 3px;
+}
+
+@media (max-width: 860px) {
+  .st-field .st-text {
+    width: 100%;
+  }
+}

@@ -39,7 +39,7 @@ impl Provider for Router {
 
 #[tokio::test]
 async fn subagent_runs_on_another_provider() {
-    let task = json!({"description": "Review", "subagent_type": "review", "prompt": "Review."});
+    let task = json!({"description": "Review", "subagent_type": "review", "prompt": "Review in this project."});
     let nvidia = ScriptedProvider::new(vec![
         calls(&[("t1", "task", &task.to_string())]),
         text("Finished."),

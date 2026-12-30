@@ -10,7 +10,9 @@ use std::time::{Duration, Instant};
 
 use hae_config::child::Class;
 use hae_config::{Config, HookConfig, HookEvent};
-use process_wrap::tokio::{CommandWrap, KillOnDrop};
+use process_wrap::tokio::CommandWrap;
+#[cfg(windows)]
+use process_wrap::tokio::KillOnDrop;
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWriteExt};
 use tokio_util::sync::CancellationToken;
 
@@ -56,7 +58,9 @@ pub(crate) struct Hooks {
     check: Option<(HookConfig, bool)>,
     /// Project hooks: each runs only while the trust state approves its current definition.
     project: BTreeSet<String>,
+    /// Where they run: the project folder, or the home in a chat with no folder.
     dir: PathBuf,
+    no_project: bool,
     /// Changed by [`Hooks::set_session`] when the engine switches sessions (CM6).
     session_id: Mutex<String>,
     /// The key's variables (`LoadedConfig::key_names`): removed from every hook's environment
@@ -105,9 +109,21 @@ impl Hooks {
             check,
             project,
             dir: dir.to_path_buf(),
+            no_project: false,
             session_id: Mutex::new(session_id.to_owned()),
             hidden_env: hidden_env.iter().cloned().collect(),
             outside: (config.isolation).outside_of("hook", config.hooks.keys(), project_hooks),
+        }
+    }
+
+    /// In a chat with no folder: they run in `home` and get no `HAE_PROJECT_DIR` (SIDEBAR.md
+    /// [S104]); there is no project to check either.
+    pub fn with_no_project(self, home: &Path) -> Self {
+        Self {
+            dir: home.to_path_buf(),
+            no_project: true,
+            check: None,
+            ..self
         }
     }
 
@@ -140,7 +156,10 @@ impl Hooks {
     pub fn files(&self, hook: &HookConfig) -> BTreeMap<String, String> {
         let project = self.dir.to_string_lossy();
         let plugin = hook.plugin_dir.as_ref().map(|d| d.to_string_lossy());
-        let mut vars = vec![("HAE_PROJECT_DIR", project.as_ref())];
+        let mut vars = Vec::new();
+        if !self.no_project {
+            vars.push(("HAE_PROJECT_DIR", project.as_ref()));
+        }
         let mut dirs = vec![self.dir.as_path()];
         if let (Some(dir), Some(name)) = (&hook.plugin_dir, &plugin) {
             vars.push(("HAE_PLUGIN_DIR", name.as_ref()));
@@ -221,17 +240,14 @@ impl Hooks {
             duration_ms: started.elapsed().as_millis() as u64,
             stdout,
         };
-        let (class, line, git) = match class {
+        let (class, line) = match class {
             // T84-003: a line whose program a command could replace starts inside, as a server
-            // does. T91-001: one that runs git gets Haecceity's own git environment, or starts
-            // inside.
-            Class::Outside => match crate::isolation::outside_line(&hook.command).and_then(|line| {
-                crate::isolation::outside_git(&hook.command, &self.dir).map(|git| (line, git))
-            }) {
-                Ok((line, git)) => (class, Some(line), git),
-                Err(_) => (Class::Model, None, Vec::new()),
+            // does; T118-001: so does one that runs git.
+            Class::Outside => match crate::isolation::outside_line(&hook.command) {
+                Ok(line) => (class, Some(line)),
+                Err(_) => (Class::Model, None),
             },
-            _ => (class, None, Vec::new()),
+            _ => (class, None),
         };
         // shortcut: POSIX `sh` only, as `command.rs::run_shell`; add `cmd /C` with Windows.
         let mut cmd = CommandWrap::from(hae_config::child::command_as("sh", class));
@@ -240,22 +256,20 @@ impl Hooks {
             c.arg("-c")
                 .arg(line.as_ref().unwrap_or(&hook.command))
                 .current_dir(&self.dir)
-                .env("HAE_PROJECT_DIR", &self.dir)
                 .env("HAE_SESSION_ID", self.session_id())
                 .env("HAE_HOOK_EVENT", hook.event.as_str())
                 .stdin(Stdio::piped())
                 .stdout(Stdio::piped())
                 .stderr(Stdio::piped());
+            if self.no_project {
+                c.env_remove("HAE_PROJECT_DIR");
+            } else {
+                c.env("HAE_PROJECT_DIR", &self.dir);
+            }
             for name in &self.hidden_env {
                 c.env_remove(name);
             }
             c.env(hae_protocol::UNDER_SESSION, "1");
-            for (name, value) in &git {
-                match value {
-                    Some(value) => c.env(name, value),
-                    None => c.env_remove(name),
-                };
-            }
             if let Some(dir) = &hook.plugin_dir {
                 c.env("HAE_PLUGIN_DIR", dir);
             }
@@ -263,6 +277,7 @@ impl Hooks {
         // T54B: no controlling terminal (`hae_config::child`); its pid is its group id.
         #[cfg(unix)]
         cmd.wrap(hae_config::child::OwnGroup);
+        #[cfg(windows)]
         cmd.wrap(KillOnDrop);
         let mut child = match cmd.spawn() {
             Ok(child) => child,
@@ -271,8 +286,15 @@ impl Hooks {
                 return finish(outcome, None, false, None, String::new());
             }
         };
-        // The shell's pid is the group id; `KillOnDrop` kills the shell only.
-        let group = GroupGuard(child.id());
+        // T114: a dropped hook takes its whole tree with it.
+        #[cfg(unix)]
+        let mut running = hae_config::tree::Running::new(child.id());
+        #[cfg(unix)]
+        {
+            use std::os::fd::AsFd;
+            running.output(child.stdout().as_ref().map(AsFd::as_fd));
+            running.output(child.stderr().as_ref().map(AsFd::as_fd));
+        }
         if let Some(mut stdin) = child.stdin().take() {
             let line = format!("{input}\n");
             // A hook that never reads its stdin must not block the engine on a full pipe.
@@ -303,12 +325,25 @@ impl Hooks {
                 None
             }
         };
+        // A background job a finished hook left goes with it.
+        #[cfg(unix)]
+        if status.is_some() {
+            if let Some(left) = running.ended() {
+                hae_config::tree::stop_detached(left);
+            }
+        } else if let Some(stop) = running.stop()
+            && timed_out
+        {
+            let _ = tokio::task::spawn_blocking(|| stop.join()).await;
+        }
+        #[cfg(windows)]
         if status.is_none() {
             let _ = child.start_kill();
-            let _ = child.wait().await;
+        }
+        if status.is_none() {
+            let _ = tokio::time::timeout(Duration::from_secs(1), child.wait()).await;
         }
         drop(child);
-        drop(group);
         let read = |reader: Option<tokio::task::JoinHandle<()>>, kept: Arc<Mutex<Kept>>| async move {
             if let Some(mut reader) = reader
                 && tokio::time::timeout(PIPE_GRACE, &mut reader).await.is_err()
@@ -367,19 +402,6 @@ async fn read_capped(mut reader: impl AsyncRead + Unpin, kept: Arc<Mutex<Kept>>)
         let room = OUTPUT_CAP - kept.bytes.len();
         kept.truncated |= n > room;
         kept.bytes.extend_from_slice(&buf[..n.min(room)]);
-    }
-}
-
-/// Kills a hook's process group (SIGKILL) when dropped.
-struct GroupGuard(Option<u32>);
-
-impl Drop for GroupGuard {
-    fn drop(&mut self) {
-        #[cfg(unix)]
-        if let Some(pgid) = self.0 {
-            use nix::sys::signal::{Signal, killpg};
-            let _ = killpg(nix::unistd::Pid::from_raw(pgid as i32), Signal::SIGKILL);
-        }
     }
 }
 
@@ -534,6 +556,40 @@ mod tests {
             .unwrap()
             .success();
         assert!(!alive, "background sleep {pid} survived");
+    }
+
+    /// T114: a child of a child that ignores TERM, on a timeout and on a dropped hook.
+    #[tokio::test]
+    async fn a_stopped_hook_takes_its_grandchildren() {
+        let dir = tempfile::tempdir().unwrap();
+        let h = hooks(dir.path(), json!({}), &[]);
+        let command = r#"trap '' TERM; sh -c 'sleep 30 & echo $! >> pid; wait' & wait"#;
+        let alive = || {
+            std::process::Command::new("sh")
+                .args([
+                    "-c",
+                    "for p in $(cat pid); do kill -0 $p && exit 0; done; exit 1",
+                ])
+                .current_dir(dir.path())
+                .stderr(std::process::Stdio::null())
+                .status()
+                .unwrap()
+                .success()
+        };
+        let mut slow = hook(command);
+        slow.timeout_ms = 1000;
+        let (input, cancel) = (json!({}), CancellationToken::new());
+        assert!(h.run(&slow, &input, &cancel).await.timed_out);
+        assert!(!alive(), "after the timeout");
+
+        std::fs::remove_file(dir.path().join("pid")).unwrap();
+        let slow = hook(command);
+        let _ = tokio::time::timeout(Duration::from_secs(1), h.run(&slow, &input, &cancel)).await;
+        let start = Instant::now();
+        while alive() {
+            assert!(start.elapsed() < Duration::from_secs(8), "after the drop");
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
     }
 
     #[tokio::test]

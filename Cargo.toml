@@ -3,7 +3,7 @@ members = ["crates/*"]
 resolver = "3"
 
 [workspace.package]
-version = "0.3.1"
+version = "0.3.2"
 edition = "2024"
 rust-version = "1.89"  # WE0: rusqlite 0.44 needs 1.89 (web engine §2.5)
 license = "MIT"
@@ -77,6 +77,14 @@ tree-sitter-swift = "=0.7.4"
 tree-sitter-c = "=0.24.2"
 tree-sitter-cpp = "=0.23.4"
 tree-sitter-c-sharp = "=0.25.0"
+# Java, Kotlin, Ruby, PHP (LG1, checked 2026-12-28 on crates.io and in the crates): MIT each, tree-sitter-language
+# ^0.1 only, parser ABI 14, 14, 14, 15; exact pins. Kotlin is the tree-sitter-grammars crate (`-ng`): the older
+# `tree-sitter-kotlin` depends on tree-sitter itself. PHP 0.26.0 needs Rust 1.90, over this
+# workspace's 1.89.
+tree-sitter-java = "=0.23.5"
+tree-sitter-kotlin-ng = "=1.1.0"
+tree-sitter-ruby = "=0.23.1"
+tree-sitter-php = "=0.25.3"
 petgraph = { version = "0.8", default-features = false }
 
 # team knowledge core (TK0, docs/design/KNOWLEDGE-CORE-2.md §13.2; checked 2026-12-18).
@@ -158,6 +166,8 @@ wiremock = "0.6"
 insta = { version = "1.49", features = ["json", "redactions"] }
 vt100 = "0.18"
 portable-pty = "0.9"
+# `poll` on a descriptor without `unsafe` (T124-004); `portable-pty` already builds it
+filedescriptor = "0.8"
 rstest = "0.28"
 tempfile = "3.27"
 assert_cmd = "2"

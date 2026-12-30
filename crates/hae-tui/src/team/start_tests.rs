@@ -221,7 +221,7 @@ fn every_state_draws() {
         ("enterprise", "GitHub Enterprise is not supported for teams"),
         ("not_signed_in", "Start a team for acme/tamarind"),
         ("ready", "Start a team for acme/tamarind"),
-        ("configured", "Join the team your config names"),
+        ("configured", "Join the team your settings name"),
     ] {
         for (w, h) in [(120, 40), (80, 24), (40, 24)] {
             let (mut s, _) = opened(start_data(state, SOME));

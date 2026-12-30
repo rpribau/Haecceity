@@ -17,11 +17,14 @@ use std::process::Stdio;
 use std::time::{Duration, Instant};
 
 use common::*;
+use futures::{SinkExt, StreamExt};
 use hae_fixture_forge::{FakeForge, GITEA_ACCESS_TOKEN, GITEA_CLIENT_ID, GITEA_REFRESH_TOKEN};
 use hae_team::views::Lane;
 use serde_json::{Value, json};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::process::{Child, Command};
+use tokio_tungstenite::tungstenite::Message;
+use tokio_tungstenite::tungstenite::client::IntoClientRequest;
 
 const BILLING: &str = "repo:localhost/acme/billing";
 const LEDGER: &str = "repo:localhost/acme/ledger";
@@ -432,6 +435,142 @@ impl Engine {
     }
 }
 
+/// `hae serve` with a paired page: a person at the front end, so `/note` and `/card new` run
+/// ([`Engine`]'s stdio has none).
+struct Paged {
+    _child: Child,
+    ws: tokio_tungstenite::WebSocketStream<
+        tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>,
+    >,
+    id: u64,
+    slot: String,
+}
+
+impl Paged {
+    async fn start(p: &Person, config: &Value) -> Self {
+        let mut cmd = Command::new(BIN);
+        cmd.args(["serve", "--port", "0"])
+            .current_dir(&p.p.dir)
+            .env_clear()
+            .env("PATH", std::env::var("PATH").unwrap_or_default())
+            .env("SHELL", "/bin/sh")
+            .env("HOME", p.p.home.path())
+            .env("HAE_CONFIG_CONTENT", config.to_string())
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::piped())
+            .kill_on_drop(true);
+        for (var, dir) in [
+            ("XDG_CONFIG_HOME", "config"),
+            ("XDG_DATA_HOME", "data"),
+            ("XDG_STATE_HOME", "state"),
+        ] {
+            cmd.env(var, p.p.home.path().join(dir));
+        }
+        let mut child = cmd.spawn().unwrap();
+        let mut lines = BufReader::new(child.stderr.take().unwrap()).lines();
+        let (port, secret) = loop {
+            let line = tokio::time::timeout(Duration::from_secs(60), lines.next_line())
+                .await
+                .expect("the pairing link within 60 s")
+                .unwrap()
+                .expect("hae serve ended before the link");
+            if let Some(link) = line.trim().strip_prefix("http://127.0.0.1:") {
+                let (port, secret) = link.split_once("/#pair=").unwrap();
+                break (port.to_owned(), secret.to_owned());
+            }
+        };
+        tokio::spawn(async move { while let Ok(Some(_)) = lines.next_line().await {} });
+        let at = format!("127.0.0.1:{port}");
+        let body = json!({ "secret": secret }).to_string();
+        let mut stream = tokio::net::TcpStream::connect(&at).await.unwrap();
+        let head = format!(
+            "POST /pair HTTP/1.1\r\nHost: {at}\r\nOrigin: http://{at}\r\n\
+             Sec-Fetch-Site: same-origin\r\nContent-Type: application/json\r\nUser-Agent: e2e\r\n\
+             Content-Length: {}\r\nConnection: close\r\n\r\n{body}",
+            body.len()
+        );
+        stream.write_all(head.as_bytes()).await.unwrap();
+        let mut reply = String::new();
+        tokio::io::AsyncReadExt::read_to_string(&mut stream, &mut reply)
+            .await
+            .unwrap();
+        let paired: Value =
+            serde_json::from_str(reply.split("\r\n\r\n").nth(1).unwrap().trim()).unwrap();
+        let mut request = format!("ws://{at}/ws").into_client_request().unwrap();
+        request
+            .headers_mut()
+            .insert("origin", format!("http://{at}").parse().unwrap());
+        let (ws, _) = tokio_tungstenite::connect_async(request).await.unwrap();
+        let mut page = Self {
+            _child: child,
+            ws,
+            id: 0,
+            slot: String::new(),
+        };
+        let init = json!({"wire": 1, "token": paired["token"],
+                          "client": {"name": "e2e", "version": "1"},
+                          "capabilities": {"interactive": true, "trust_screen": true}});
+        page.call("initialize", init).await;
+        let opened = page.call("session/open", json!({})).await;
+        page.slot = opened["result"]["slot"].as_str().unwrap().to_owned();
+        page
+    }
+
+    async fn read(&mut self) -> Value {
+        loop {
+            let frame = tokio::time::timeout(Duration::from_secs(60), self.ws.next())
+                .await
+                .expect("a frame within 60 s")
+                .expect("the server ended")
+                .unwrap();
+            if let Message::Text(t) = frame {
+                for s in secrets() {
+                    assert!(!t.as_str().contains(&s), "a secret on the wire: {t}");
+                }
+                return serde_json::from_str(t.as_str()).unwrap();
+            }
+        }
+    }
+
+    /// The answer of `method`; the events before it are dropped.
+    async fn call(&mut self, method: &str, params: Value) -> Value {
+        self.id += 1;
+        let id = self.id;
+        let frame = json!({"jsonrpc": "2.0", "id": id, "method": method, "params": params});
+        let sent = self.ws.send(Message::text(frame.to_string()));
+        sent.await.unwrap();
+        loop {
+            let v = self.read().await;
+            if v["id"] == id {
+                return v;
+            }
+        }
+    }
+
+    /// `/name args`: `(text, is_error, data)` of its reply, which may come before the answer to
+    /// the call.
+    async fn command(&mut self, name: &str, args: &str) -> (String, bool, Value) {
+        self.id += 1;
+        let op = json!({"type": "command", "name": name, "args": args});
+        let frame = json!({"jsonrpc": "2.0", "id": self.id, "method": "session/op",
+                           "params": {"slot": self.slot, "op": op}});
+        let sent = self.ws.send(Message::text(frame.to_string()));
+        sent.await.unwrap();
+        loop {
+            let v = self.read().await;
+            if event_type(&v) == "command_reply" {
+                let e = &v["params"]["event"];
+                return (
+                    e["text"].as_str().unwrap_or("").to_owned(),
+                    e["is_error"].as_bool().unwrap_or(false),
+                    e["data"].clone(),
+                );
+            }
+        }
+    }
+}
+
 // ------------------------------------------------------------------------ the story
 
 #[tokio::test(flavor = "multi_thread")]
@@ -478,7 +617,7 @@ async fn a_team_on_the_fake_gitea_end_to_end() {
         !run.success
             && run
                 .stderr
-                .contains(&format!("set forge.\"{host}\".kind = \"gitea\"")),
+                .contains("Settings › Team and forges › Add your own Gitea"),
         "{run:?}"
     );
     let mut entry = alice.config(false);
@@ -487,7 +626,7 @@ async fn a_team_on_the_fake_gitea_end_to_end() {
     assert!(
         !run.success
             && run.stderr.contains(&format!(
-                "add \"allow_private\": true to forge.\"{host}\" in your own config"
+                "Settings › Team and forges › {host} (or Add your own Gitea) › It is on my own network"
             )),
         "{run:?}"
     );
@@ -908,7 +1047,9 @@ async fn a_team_on_the_fake_gitea_end_to_end() {
     let run = bob.cli(&bare, &["team", "sync"]).await;
     assert!(
         run.stdout.contains("(offline: git does not trust ")
-            && run.stdout.contains(".ca_file")
+            && run
+                .stdout
+                .contains("choose its certificate in the web page")
             && !run.stdout.contains("the clone as it is")
             && !run.stdout.contains(GITEA_ACCESS_TOKEN),
         "{run:?}"
@@ -922,7 +1063,7 @@ async fn a_team_on_the_fake_gitea_end_to_end() {
     // The sync's own line names the sign-in (git's 401 ends the fetch), as `forge status` does.
     assert!(
         run.stdout.contains(&format!(
-            "(offline: needs sign-in (run hae forge login {host} again))"
+            "(offline: needs sign-in (web page: Settings › Team and forges › {host}, or hae forge login {host}))"
         )) && !run.stdout.contains(GITEA_ACCESS_TOKEN),
         "{run:?}"
     );
@@ -938,7 +1079,7 @@ async fn a_team_on_the_fake_gitea_end_to_end() {
     let run = bob.cli(&bob.config(true), &["forge", "status"]).await;
     assert!(
         run.stdout
-            .contains(&format!("needs sign-in (run hae forge login {host} again)")),
+            .contains(&format!("needs sign-in (web page: Settings › Team and forges › {host}, or hae forge login {host})")),
         "{run:?}"
     );
     let before = f.seen().len();
@@ -1407,4 +1548,83 @@ async fn what_one_person_publishes_serves_the_other() {
     ] {
         assert!(got.contains(part), "{part}: {got}");
     }
+}
+
+/// FI1 (docs/design/V0.3.2-PART-B.md §1): a note becomes an issue of the project's repository on
+/// the Gitea, only with the hash of what was shown, and the next sync puts it on the board.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_note_becomes_an_issue_and_a_card_on_the_board() {
+    let tmp = tempfile::tempdir().unwrap();
+    let f = FakeForge::start_tls().await;
+    gitea_repo(&f, &tmp.path().join("srv"), "alice", "team-knowledge");
+    f.with(|s| s.gitea.root_url = format!("{}/", f.url()));
+    let alice = Person::new(&f, "main-work");
+    assert!(alice.login(&f, "alice").await.success);
+    let run = alice
+        .cli(
+            &alice.config(false),
+            &["team", "init", &alice.remote, "--as", "localhost/alice"],
+        )
+        .await;
+    assert!(run.success, "{run:?}");
+    let scope = ["roster", "scope", "add", "localhost/acme"];
+    alice.team(&scope).await;
+    alice.sync().await;
+    let posts = || -> Vec<(String, u16, String)> {
+        (f.seen().into_iter())
+            .filter(|s| s.method == "POST" && s.uri.starts_with("/api/v1/"))
+            .map(|s| (s.uri, s.status, s.body))
+            .collect()
+    };
+
+    let idle = MockNvidia::start(vec![]).await;
+    let mut page = Paged::start(&alice, &config(&idle, alice.config(true))).await;
+    let text = "Retry three times before failing the export\nAsk @bob";
+    let (said, error, note) = page.command("note", text).await;
+    assert!(!error, "{said}");
+    let id = note["id"].as_str().unwrap().to_owned();
+    let new = format!("new --forge --from {id}");
+    let (view, error, data) = page.command("card", &new).await;
+    assert!(!error, "{view}");
+    let to = format!(
+        "This issue would be opened in acme/billing on {}, as you (alice):",
+        alice.host
+    );
+    assert!(view.starts_with(&to), "{view}");
+    assert!(view.contains("will notify: @bob"), "{view}");
+    let (said, error, _) = page
+        .command("card", &format!("{new} --yes 000000000000"))
+        .await;
+    assert!(error && said.contains("changed since"), "{said}");
+    assert_eq!(posts(), vec![]);
+
+    let hash = data["hash"].as_str().unwrap();
+    let (said, error, data) = page.command("card", &format!("{new} --yes {hash}")).await;
+    let address = format!("{}/acme/billing/issues/7", f.url());
+    assert_eq!(
+        (said, error),
+        (
+            format!("opened acme/billing#7: {address} · from note {id}"),
+            false
+        )
+    );
+    assert_eq!(data["card"], card(7));
+    let posts = posts();
+    assert_eq!(posts.len(), 1, "{posts:?}");
+    let (uri, status, body) = &posts[0];
+    assert_eq!(
+        (uri.as_str(), *status),
+        ("/api/v1/repos/acme/billing/issues", 201)
+    );
+    assert_eq!(
+        serde_json::from_str::<Value>(body).unwrap(),
+        json!({"title": "Retry three times before failing the export", "body": text})
+    );
+    let (list, _, _) = page.command("note", "").await;
+    assert!(list.contains(&card(7)), "{list}");
+
+    alice.sync().await;
+    let board = hae_team::kanban::board(&alice.store(), Some(BILLING), 7, now()).unwrap();
+    let row = (board.lanes.iter().flat_map(|l| &l.cards)).find(|c| c.number == Some(7));
+    assert!(row.is_some(), "{board:?}");
 }

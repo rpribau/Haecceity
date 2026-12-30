@@ -417,9 +417,17 @@ fn rank(
                 .sum();
             *score.entry(key).or_default() += text;
             let named: Vec<&str> = shared.iter().take(3).map(|w| w.as_str()).collect();
+            // Say where the words are (T119-005).
+            let mut title = BTreeSet::new();
+            words_into(&candidates[*key].label, &mut title);
+            let place = match named.iter().filter(|w| title.contains(**w)).count() {
+                0 => "text matches",
+                n if n == named.len() => "title matches",
+                _ => "title and text match",
+            };
             why.entry(key)
                 .or_default()
-                .insert(format!("title matches {}", named.join(", ")), text);
+                .insert(format!("{place} {}", named.join(", ")), text);
         }
         if let Some(n) = candidates.get(*key).and_then(crate::kanban::card_number)
             && s.refs.contains(&n)

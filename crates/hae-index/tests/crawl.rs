@@ -500,6 +500,40 @@ async fn a_killed_run_resumes_without_fetching_again() {
     assert!(again <= 1, "{all:?}");
 }
 
+/// WE14 row 16: two crawlers on one frontier, each with a fetcher and a cache of its own as in two processes.
+#[tokio::test(start_paused = true)]
+async fn two_crawlers_ask_for_each_url_once() {
+    let env = Env::new().await;
+    // Links, so that the second one has work while the first one reads the sitemap.
+    let links: Vec<String> = (2..10)
+        .map(|n| format!("https://blog.fixture.test/posts/{n}.html"))
+        .collect();
+    let links: Vec<&str> = links.iter().map(String::as_str).collect();
+    env.session_page("https://blog.fixture.test/posts/1.html", &links);
+    let net = Net::for_tests(
+        NetConfig {
+            allow: DomainList::default(),
+            deny: DomainList::default(),
+            cache_dir: env.dir.path().join("cache2"),
+            cache_max_bytes: 50 << 20,
+            log_file: None,
+            global_inflight: 16,
+        },
+        env.web.resolver(),
+    );
+    let a = env.crawler(CrawlConfig::default());
+    let b = Crawler::new(net, env.index.clone(), &env.db(), CrawlConfig::default()).unwrap();
+    let (ra, rb) = tokio::join!(run(&a, 8), run(&b, 8));
+    assert!(ra.pages > 0 && rb.pages > 0, "both worked: {ra:?} {rb:?}");
+    let mut sent = env.targets("blog.fixture.test");
+    let all = sent.len();
+    sent.sort();
+    sent.dedup();
+    assert_eq!(sent.len(), all, "asked twice: {sent:?}");
+    let held: i64 = env.sql("SELECT COUNT(*) FROM urls WHERE claimed_until <> 0", &[]);
+    assert_eq!(held, 0, "every claim was given back");
+}
+
 #[tokio::test(start_paused = true)]
 async fn noindex_and_search_no_pages_are_not_stored() {
     let env = Env::new().await;

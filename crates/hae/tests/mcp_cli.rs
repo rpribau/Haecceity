@@ -108,7 +108,7 @@ async fn round_trip_never_touches_your_config() {
     let run = mcp(&p, &["remove", "mine"]).await;
     assert_eq!(run.code, Some(1), "{run:?}");
     assert!(
-        run.stderr.contains("defined in your config file"),
+        run.stderr.contains("defined in your settings file"),
         "{run:?}"
     );
     assert_eq!(std::fs::read_to_string(&user).unwrap(), text);

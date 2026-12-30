@@ -7,11 +7,12 @@ use std::collections::{HashMap, HashSet, VecDeque};
 use std::fs::File;
 use std::io::{BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant, SystemTime};
 
-use hae_protocol::{AgentEvent, Evidence, PermissionReply, Verdict};
+use hae_protocol::{AgentEvent, Evidence, PermissionReply, RewindWhat, Verdict};
 
+use crate::checkpoints::Checkpoints;
 use crate::permission::wildcard_match;
 use serde::{Deserialize, Serialize};
 
@@ -22,9 +23,8 @@ pub const MAX_TRACE_BYTES: u64 = 4 * 1024 * 1024;
 const MAX_PATHS: usize = 32;
 const MAX_PROGRAMS: usize = 16;
 const MAX_COMMAND: usize = 256;
-/// Records kept for the compaction digest (the session's changes, runs and checks).
-// shortcut: a fixed window over the whole session; a parent with chatty subagents may push its
-// own older entries out. Upgrade if the digest is measured to miss them.
+/// Records kept for the compaction digest (the session's changes, runs and checks), per writer:
+/// the parent is one, each subagent another, so none pushes another's out (SUBAGENTS §6.4).
 const MAX_DIGEST_RECORDS: usize = 256;
 /// Working-tree scan budget per `bash` call (§B2).
 pub const SCAN_MAX_ENTRIES: usize = 20_000;
@@ -134,6 +134,80 @@ pub struct TreeDelta {
     pub capped: bool,
 }
 
+/// The records of the turns that are still in the chat (docs/design/REWIND.md §6.2), its `rewind`
+/// and `redo` records too. Every reader but `/knowledge forget` and `hae trace show` takes these.
+pub fn standing(records: Vec<TraceRecord>) -> Vec<TraceRecord> {
+    let left = left(&records);
+    (records.into_iter().zip(left))
+        .filter_map(|(record, left)| (!left).then_some(record))
+        .collect()
+}
+
+/// Of each record whether its turn left the chat: a fold in order. A `rewind` takes the standing
+/// records of the turns from its number on and remembers them as one set; a `redo` gives the
+/// newest set back; a turn with a message ends Redo. A turn without one is a refused command,
+/// which leaves the chat, and so Redo, as it was.
+pub fn left(records: &[TraceRecord]) -> Vec<bool> {
+    let mut left = vec![false; records.len()];
+    let mut taken: Vec<Vec<usize>> = Vec::new();
+    for (i, record) in records.iter().enumerate() {
+        match record {
+            TraceRecord::Rewind { from, what, .. } => {
+                let set: Vec<usize> = match what {
+                    RewindWhat::Files => Vec::new(),
+                    _ => (0..i)
+                        .filter(|&r| !left[r] && !records[r].marks() && records[r].turn() >= *from)
+                        .collect(),
+                };
+                set.iter().for_each(|&r| left[r] = true);
+                taken.push(set);
+            }
+            TraceRecord::Redo { .. } => {
+                (taken.pop().into_iter().flatten()).for_each(|r| left[r] = false);
+            }
+            TraceRecord::Turn {
+                child: None,
+                message: Some(_),
+                ..
+            } => taken.clear(),
+            _ => {}
+        }
+    }
+    left
+}
+
+impl TraceRecord {
+    /// The top-level turn the record is of.
+    pub fn turn(&self) -> u32 {
+        match self {
+            Self::Turn { turn, .. }
+            | Self::Call { turn, .. }
+            | Self::Hook { turn, .. }
+            | Self::Reminder { turn, .. }
+            | Self::Compaction { turn, .. }
+            | Self::Subagent { turn, .. }
+            | Self::Check { turn, .. }
+            | Self::Verdict { turn, .. }
+            | Self::Note { turn, .. }
+            | Self::Rewind { turn, .. }
+            | Self::Redo { turn, .. } => *turn,
+        }
+    }
+
+    /// A going-back or a redo: of the chat, not of a turn.
+    fn marks(&self) -> bool {
+        matches!(self, Self::Rewind { .. } | Self::Redo { .. })
+    }
+}
+
+fn is_zero_u32(n: &u32) -> bool {
+    *n == 0
+}
+
+fn is_zero_u64(n: &u64) -> bool {
+    *n == 0
+}
+
 /// One line after the header.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
@@ -142,6 +216,10 @@ pub enum TraceRecord {
         turn: u32,
         ts: u64,
         child: Option<String>,
+        /// The index in the session's messages of the turn's first message (0.3.2). Absent for a
+        /// refused command, which has none, and for a subagent.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        message: Option<u32>,
     },
     Call {
         turn: u32,
@@ -207,6 +285,25 @@ pub enum TraceRecord {
         end: String,
         /// The child's verdict class; `None` when its turn got none (it did not complete).
         evidence: Option<Evidence>,
+        /// SUBAGENTS SA0 (§9.3, additive under trace 1): filled by SA2 to SA4; absent when unset.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        agent: Option<String>,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        read_only: bool,
+        /// `"person"` for `/task`; absent for the model.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        by: Option<String>,
+        #[serde(default, skip_serializing_if = "is_zero_u32")]
+        steps: u32,
+        #[serde(default, skip_serializing_if = "is_zero_u64")]
+        prompt_tokens: u64,
+        #[serde(default, skip_serializing_if = "is_zero_u64")]
+        completion_tokens: u64,
+        #[serde(default, skip_serializing_if = "is_zero_u64")]
+        seconds: u64,
+        /// `"timeout"` or `"budget"`: a cap stopped the child.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        cut: Option<String>,
     },
     /// The declared check that ran at turn end (`hook:<id>` or `verify.command`).
     Check {
@@ -228,6 +325,25 @@ pub enum TraceRecord {
         turn: u32,
         text: String,
     },
+    /// The person went back (0.3.2, REWIND.md §6.2): unless `what` is `files`, every earlier
+    /// top-level turn numbered `from` or higher has left the chat ([`standing`]). `turn` is
+    /// `from - 1`; `cut` the index of the first message that left.
+    Rewind {
+        turn: u32,
+        from: u32,
+        cut: u32,
+        what: RewindWhat,
+        turns: u32,
+        back: u32,
+        left: u32,
+        ts: u64,
+    },
+    /// `/redo`: what the newest `rewind` took stands again.
+    Redo {
+        turn: u32,
+        from: u32,
+        ts: u64,
+    },
 }
 
 /// The open trace of a top-level session, shared with its subagents.
@@ -235,6 +351,8 @@ pub struct Trace {
     path: PathBuf,
     header: TraceHeader,
     state: Mutex<State>,
+    /// Says when the chat was taken back in another window (D22).
+    guard: OnceLock<Arc<Checkpoints>>,
 }
 
 #[derive(Default)]
@@ -259,8 +377,12 @@ struct State {
 impl State {
     fn remember(&mut self, record: &TraceRecord) {
         if crate::compaction::in_digest(record) {
-            if self.digest.len() == MAX_DIGEST_RECORDS {
-                self.digest.pop_front();
+            let writer = crate::run::record_child(record);
+            let own = |r: &TraceRecord| crate::run::record_child(r) == writer;
+            if self.digest.iter().filter(|r| own(r)).count() == MAX_DIGEST_RECORDS
+                && let Some(oldest) = self.digest.iter().position(own)
+            {
+                self.digest.remove(oldest);
             }
             self.digest.push_back(record.clone());
         }
@@ -272,6 +394,7 @@ impl Trace {
     /// is appended to, its turn and call numbering continued.
     pub fn new(path: PathBuf, header: TraceHeader) -> Self {
         let mut state = State::default();
+        let mut records = Vec::new();
         if let Ok(file) = File::open(&path) {
             for line in BufReader::new(file).lines().map_while(Result::ok) {
                 state.bytes += line.len() as u64 + 1;
@@ -279,11 +402,18 @@ impl Trace {
                     continue;
                 };
                 let number = |key| value[key].as_u64().unwrap_or(0) as u32;
-                state.turn = state.turn.max(number("turn"));
+                let turn = number("turn");
                 state.seq = state.seq.max(number("seq"));
-                if let Ok(record) = serde_json::from_value(value) {
-                    state.remember(&record);
+                match serde_json::from_value(value) {
+                    Ok(record) => records.push(record),
+                    // A newer version's record still counts its turn.
+                    Err(_) => state.turn = state.turn.max(turn),
                 }
+            }
+            // A number that left is the next turn's (REWIND.md D5).
+            for record in standing(records) {
+                state.turn = state.turn.max(record.turn());
+                state.remember(&record);
             }
             state.capped = state.bytes >= MAX_TRACE_BYTES;
         }
@@ -291,6 +421,7 @@ impl Trace {
             path,
             header,
             state: Mutex::new(state),
+            guard: OnceLock::new(),
         }
     }
 
@@ -299,6 +430,11 @@ impl Trace {
         let trace = Self::new(PathBuf::new(), header);
         crate::run::lock(&trace.state).dead = true;
         trace
+    }
+
+    /// Nothing more is written once another window went back in the chat.
+    pub(crate) fn guard(&self, checkpoints: Arc<Checkpoints>) {
+        let _ = self.guard.set(checkpoints);
     }
 
     pub fn path(&self) -> &Path {
@@ -324,6 +460,19 @@ impl Trace {
         state.turn += 1;
         state.records.clear();
         state.turn
+    }
+
+    /// No file holds this trace, so the engine cannot open it again.
+    pub(crate) fn only_in_memory(&self) -> bool {
+        self.path.as_os_str().is_empty()
+    }
+
+    /// The chat of a trace [`Trace::only_in_memory`] now ends with the turn `last`; after a
+    /// going-back the digest loses the turns after it. A redo does not give them to the digest again.
+    pub(crate) fn ends_at(&self, last: u32) {
+        let mut state = crate::run::lock(&self.state);
+        state.turn = last;
+        state.digest.retain(|r| r.turn() <= last);
     }
 
     /// The records of the running top-level turn so far, its subagents' included.
@@ -363,7 +512,8 @@ impl Trace {
         let mut state = crate::run::lock(&self.state);
         state.records.push(record.clone());
         state.remember(record);
-        if state.dead {
+        let stale = |c: &Arc<Checkpoints>| c.stale(&self.header.session);
+        if state.dead || self.guard.get().is_some_and(stale) {
             return;
         }
         let droppable = matches!(
@@ -461,10 +611,10 @@ impl Trace {
     }
 
     /// A trace file's records split into top-level turns (each starts at a `turn` record without
-    /// `child`); records before the first turn are dropped.
+    /// `child`); records before the first turn, and those of turns that left the chat, are dropped.
     pub fn turns(records: Vec<TraceRecord>) -> Vec<Vec<TraceRecord>> {
         let mut turns: Vec<Vec<TraceRecord>> = Vec::new();
-        for record in records {
+        for record in standing(records) {
             match (&record, turns.last_mut()) {
                 (TraceRecord::Turn { child: None, .. }, _) => turns.push(vec![record]),
                 (_, Some(turn)) => turn.push(record),
@@ -502,6 +652,7 @@ impl Replay {
                     turn: self.turn(),
                     ts: 0,
                     child: session,
+                    message: None,
                 });
             }
             AgentEvent::StepStarted { step } => {
@@ -534,6 +685,22 @@ impl Replay {
             } => {
                 let (tool, args) = self.started.remove(call_id).unwrap_or_default();
                 self.seq += 1;
+                // The child's record came first (its `TurnFinished`); `read_only` is in the call's.
+                for child in metadata["children"].as_array().into_iter().flatten() {
+                    for r in self.turns.iter_mut().flatten() {
+                        if let TraceRecord::Subagent {
+                            call_id: id,
+                            session,
+                            read_only,
+                            ..
+                        } = r
+                            && id == call_id
+                            && child["session"] == session.as_str()
+                        {
+                            *read_only = child["read_only"] == true;
+                        }
+                    }
+                }
                 let record = replay_call(ReplayCall {
                     turn,
                     step,
@@ -608,6 +775,14 @@ impl Replay {
                         session: session.to_owned(),
                         end: crate::run::end_tag(reason),
                         evidence,
+                        agent: None,
+                        read_only: false,
+                        by: None,
+                        steps: 0,
+                        prompt_tokens: 0,
+                        completion_tokens: 0,
+                        seconds: 0,
+                        cut: None,
                     });
                 }
             }
@@ -730,7 +905,7 @@ fn replay_call(c: ReplayCall<'_>) -> TraceRecord {
 }
 
 /// A call whose effect Haecceity cannot see (VD1, T43-007). Never for a declined call (it never
-/// ran). Always for `task`. For a call that failed (`failed_mcp: Some(_)`): whether it went to an
+/// ran). For `task` unless every child was read-only (SUBAGENTS §4.5). For a call that failed (`failed_mcp: Some(_)`): whether it went to an
 /// MCP tool, as the caller knows it (an MCP tool may act and then report an error or time out);
 /// the `mcp` metadata, when a result carries it, also says so. For a call that returned: an MCP
 /// result (metadata `mcp`, as `hae-mcp` sets it) unless [`believably_read_only`]. `name` is
@@ -744,8 +919,11 @@ pub(crate) fn outside_effect(
     if declined {
         return false;
     }
+    // SUBAGENTS SA2 (§4.5, N3): not when every child was read-only, as the harness recorded it.
     if name == "task" {
-        return true;
+        let children = metadata["children"].as_array();
+        return !children
+            .is_some_and(|c| !c.is_empty() && c.iter().all(|c| c["read_only"] == true));
     }
     let mcp = &metadata["mcp"];
     match failed_mcp {
@@ -767,7 +945,7 @@ fn believably_read_only(annotations: &serde_json::Value) -> bool {
 }
 
 /// A tool of Haecceity itself (`hae-tools` built-ins, `task`, `exit_plan`, `ask_user`,
-/// `skill`, `memory`, `web_search`, `webfetch`): its effect is in the trace or nowhere. Replay uses it to tell a failed MCP call,
+/// `skill`, `memory`, `snippet`, `web_search`, `webfetch`): its effect is in the trace or nowhere. Replay uses it to tell a failed MCP call,
 /// which carries no metadata, from a failed built-in.
 pub(crate) fn hae_tool(name: &str) -> bool {
     static NAMES: std::sync::OnceLock<Vec<String>> = std::sync::OnceLock::new();
@@ -778,6 +956,7 @@ pub(crate) fn hae_tool(name: &str) -> bool {
             hae_protocol::keys::ASK_USER,
             hae_protocol::keys::SKILL,
             crate::memory::TOOL,
+            hae_protocol::keys::SNIPPET,
             crate::session_search::NAME,
             crate::knowledge::NAME,
             // WE9: no longer in `builtin::all()` (they need the engine); still Haecceity's own.
@@ -1626,6 +1805,49 @@ fn change_time(_: &std::fs::Metadata) -> Option<SystemTime> {
 mod tests {
     use super::*;
 
+    /// SUBAGENTS SA0 (§9.3, additive under trace 1): a `subagent` line of today reads and writes
+    /// byte-equal; the new fields round-trip when set.
+    #[test]
+    fn subagent_record_fields_are_optional() {
+        let old = r#"{"kind":"subagent","turn":1,"step":2,"call_id":"t","session":"ses_c","end":"completed","evidence":"no_change"}"#;
+        let record: TraceRecord = serde_json::from_str(old).unwrap();
+        assert_eq!(serde_json::to_string(&record).unwrap(), old);
+        let TraceRecord::Subagent {
+            turn,
+            step,
+            call_id,
+            session,
+            end,
+            evidence,
+            ..
+        } = record
+        else {
+            panic!("{record:?}");
+        };
+        let full = TraceRecord::Subagent {
+            turn,
+            step,
+            call_id,
+            session,
+            end,
+            evidence,
+            agent: Some("explore".into()),
+            read_only: true,
+            by: Some("person".into()),
+            steps: 7,
+            prompt_tokens: 17_000,
+            completion_tokens: 1_400,
+            seconds: 41,
+            cut: Some("timeout".into()),
+        };
+        let text = serde_json::to_string(&full).unwrap();
+        assert!(
+            text.ends_with(r#""agent":"explore","read_only":true,"by":"person","steps":7,"prompt_tokens":17000,"completion_tokens":1400,"seconds":41,"cut":"timeout"}"#),
+            "{text}"
+        );
+        assert_eq!(serde_json::from_str::<TraceRecord>(&text).unwrap(), full);
+    }
+
     /// T43-007: the live engine passes `Some(is_mcp)` for a failed call; hints never clear it.
     #[test]
     fn outside_effect_rule() {
@@ -1736,6 +1958,137 @@ mod tests {
             bash_class(&names(&["echo"]), Some(&moved)),
             CallClass::Change
         );
+    }
+
+    /// A trace line by line: `turn n` (its message `2 * (n - 1)`), `refused n`, `back n`, `files n`,
+    /// `redo n`.
+    fn records(script: &[&str]) -> Vec<TraceRecord> {
+        (script.iter())
+            .flat_map(|line| {
+                let (what, n) = line.split_once(' ').unwrap();
+                let n: u32 = n.parse().unwrap();
+                let turn = |message| TraceRecord::Turn {
+                    turn: n,
+                    ts: 1,
+                    child: None,
+                    message,
+                };
+                let note = TraceRecord::Note {
+                    turn: n,
+                    text: format!("of {n}"),
+                };
+                let back = |what| TraceRecord::Rewind {
+                    turn: n - 1,
+                    from: n,
+                    cut: 2 * (n - 1),
+                    what,
+                    turns: 1,
+                    back: 0,
+                    left: 0,
+                    ts: 1,
+                };
+                match what {
+                    "turn" => vec![turn(Some(2 * (n - 1))), note],
+                    "refused" => vec![turn(None)],
+                    "back" => vec![back(RewindWhat::All)],
+                    "files" => vec![back(RewindWhat::Files)],
+                    _ => vec![TraceRecord::Redo {
+                        turn: n - 1,
+                        from: n,
+                        ts: 1,
+                    }],
+                }
+            })
+            .collect()
+    }
+
+    /// The turns whose note still stands.
+    fn stand(script: &[&str]) -> Vec<u32> {
+        (standing(records(script)).iter())
+            .filter(|r| matches!(r, TraceRecord::Note { .. }))
+            .map(TraceRecord::turn)
+            .collect()
+    }
+
+    #[test]
+    fn standing_voids_and_redo_unvoids() {
+        let chat = ["turn 1", "turn 2", "turn 3"];
+        let with = |more: &[&str]| stand(&[&chat[..], more].concat());
+        assert_eq!(with(&[]), [1, 2, 3]);
+        assert_eq!(with(&["back 2"]), [1]);
+        assert_eq!(with(&["back 2", "redo 2"]), [1, 2, 3]);
+        assert_eq!(with(&["back 3", "back 2", "redo 2"]), [1, 2]);
+        assert_eq!(with(&["back 3", "back 2", "redo 2", "redo 3"]), [1, 2, 3]);
+        // The files only form voids nothing, and its redo gives nothing else back.
+        assert_eq!(with(&["back 3", "files 2", "redo 2"]), [1, 2]);
+        // A number is used again: what left stays gone, whatever comes after.
+        assert_eq!(with(&["back 2", "turn 2"]), [1, 2]);
+        assert_eq!(with(&["back 2", "turn 2", "redo 2"]), [1, 2]);
+        assert_eq!(with(&["back 2", "turn 2", "back 2"]), [1]);
+        assert_eq!(with(&["back 2", "turn 2", "back 2", "redo 2"]), [1, 2]);
+        // A command that was refused is no message.
+        assert_eq!(with(&["back 2", "refused 2", "redo 2"]), [1, 2, 3]);
+        // The records of the going-back itself stay.
+        let all = records(&["turn 1", "back 1", "redo 1", "back 1"]);
+        assert_eq!(standing(all).len(), 3);
+    }
+
+    fn trace_header() -> TraceHeader {
+        TraceHeader {
+            v: TRACE_FORMAT_VERSION,
+            session: "s".into(),
+            model: "m".into(),
+            agent: "build".into(),
+            protocol_version: 5,
+            started_at: 0,
+        }
+    }
+
+    #[test]
+    fn numbering_continues_at_the_turn_that_left() {
+        let dir = tempfile::tempdir().unwrap();
+        for (i, (script, next)) in [
+            (&["turn 1", "turn 2", "turn 3"][..], 4),
+            (&["turn 1", "turn 2", "turn 3", "back 2"], 2),
+            (&["turn 1", "turn 2", "turn 3", "back 2", "redo 2"], 4),
+            (&["turn 1", "back 1"], 1),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let path = dir.path().join(i.to_string());
+            let trace = Trace::new(path.clone(), trace_header());
+            records(script).iter().for_each(|r| trace.append(r));
+            assert_eq!(
+                Trace::new(path, trace_header()).begin_turn(),
+                next,
+                "{script:?}"
+            );
+        }
+    }
+
+    /// 0.3.1's reader skips a record whose `kind` it does not know, and a turn's `message`.
+    #[test]
+    fn an_older_reader_skips_the_new_records() {
+        #[derive(serde::Deserialize)]
+        #[serde(tag = "kind", rename_all = "snake_case")]
+        enum Of031 {
+            Turn { turn: u32, child: Option<String> },
+            Note { turn: u32 },
+        }
+        let lines = records(&["turn 1", "turn 2", "back 2", "redo 2", "turn 3"]);
+        let read: Vec<Of031> = (lines.iter())
+            .map(|r| serde_json::to_string(r).unwrap())
+            .filter_map(|l| serde_json::from_str(&l).ok())
+            .collect();
+        let turns: Vec<u32> = (read.iter())
+            .filter_map(|r| match r {
+                Of031::Turn { turn, child: None } => Some(*turn),
+                Of031::Turn { .. } => None,
+                Of031::Note { turn } => Some(*turn),
+            })
+            .collect();
+        assert_eq!(turns, [1, 1, 2, 2, 3, 3]);
     }
 
     #[test]
@@ -1914,6 +2267,7 @@ mod tests {
             turn: 5,
             ts: 1,
             child: None,
+            message: None,
         });
         let written = std::fs::read_to_string(&path).unwrap();
         let tail = &written[content.len()..];
@@ -1938,5 +2292,61 @@ mod tests {
         assert_eq!(written.lines().count(), 1, "{written}");
         assert!(written.contains("\"kind\":\"note\""));
         assert!(trace.capped());
+    }
+
+    /// SUBAGENTS SA4 (§6.4): the digest's window is per writer.
+    #[test]
+    fn interleaved_children_do_not_push_the_parents_records_out() {
+        let trace = Trace::in_memory(TraceHeader {
+            v: TRACE_FORMAT_VERSION,
+            session: "s".into(),
+            model: "m".into(),
+            agent: "build".into(),
+            protocol_version: 3,
+            started_at: 0,
+        });
+        let change = |seq: usize, child: Option<&str>| TraceRecord::Call {
+            turn: 1,
+            step: 1,
+            seq: seq as u32,
+            call_id: "c".into(),
+            tool: "edit".into(),
+            class: CallClass::Change,
+            paths: vec![format!("{seq}.rs")],
+            programs: Vec::new(),
+            command: None,
+            exit: ExitStatus::Unknown,
+            error_text: false,
+            truncated: false,
+            duration_ms: 0,
+            tree: None,
+            lsp_errors: 0,
+            child: child.map(str::to_owned),
+            outside: false,
+        };
+        trace.append(&change(0, None));
+        for seq in 1..=MAX_DIGEST_RECORDS + 1 {
+            trace.append(&change(seq, Some("a")));
+            trace.append(&change(seq, Some("b")));
+        }
+        let kept = trace.digest_records();
+        let of = |child: Option<&str>| -> Vec<u32> {
+            (kept.iter())
+                .filter(|r| crate::run::record_child(r) == child)
+                .map(|r| match r {
+                    TraceRecord::Call { seq, .. } => *seq,
+                    other => panic!("{other:?}"),
+                })
+                .collect()
+        };
+        assert_eq!(of(None), [0], "the parent's own change is still there");
+        for child in ["a", "b"] {
+            let own = of(Some(child));
+            assert_eq!(
+                (own.len(), own[0]),
+                (MAX_DIGEST_RECORDS, 2),
+                "its oldest left"
+            );
+        }
     }
 }

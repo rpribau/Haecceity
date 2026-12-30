@@ -1,10 +1,12 @@
 // The Team place's state (KNOWLEDGE-CORE-2 §10.3): the last `/team` status (the sidebar shows the place whenever the build
 // has `/team`; with no team open the reply carries the start page's data, V0.3.1 §12), the open view, and the queues every command of the place goes through: one per command name (`team`, `kanban`, `card`,
 // `ontology`, `directive`, `knowledge`), since a reply is matched by its name, so replies of a name come back in the
-// order asked and a slow `/team` holds no `/card` (T93-003). Only `session/op` `Command` is used (TK5's Must-not: no other wire method).
+// order asked and a slow `/team` holds no `/card` (T93-003). Only `session/op` `Command` is used
+// (TK5's Must-not: no other wire method), but for the exported board (`team/export`, 0.3.2 TX1).
 import { app, commandInTurn, teamUpdates, type CommandReplyEvent } from "../../state/app";
 import { createStore } from "../../state/store";
 import { controller } from "../../start";
+import { teamExport } from "../../wire/client";
 import { parseStart, parseStatus, type TeamStart, type TeamStatus } from "./data";
 
 export const VIEWS = ["map", "board", "triage", "directives", "ontology"] as const;
@@ -31,6 +33,20 @@ export function teamCommand(name: string, args = ""): Promise<CommandReplyEvent>
     if (reply.is_error) throw new Error(reply.text);
     return reply;
   });
+}
+
+/** `team/export`: the browser saves the board as the file the host made; its name. */
+export async function exportBoard(repository: string | null): Promise<string> {
+  const c = controller;
+  if (!c) throw new Error("Not connected.");
+  const { name, html } = await teamExport(c, repository === null ? {} : { repository });
+  const url = URL.createObjectURL(new Blob([html], { type: "text/html" }));
+  const link = document.createElement("a");
+  link.href = url;
+  link.download = name;
+  link.click();
+  setTimeout(() => URL.revokeObjectURL(url), 5000);
+  return name;
 }
 
 /** The catalog has `/team` (a build with the team layer). */

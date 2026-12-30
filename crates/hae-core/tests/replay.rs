@@ -317,3 +317,39 @@ impl hae_tools::Tool for PauseTool {
         })
     }
 }
+
+/// SUBAGENTS SA2 (§4.5): a replayed stream reads `read_only` from the `task` call's record, so a
+/// read-only child that changed nothing is no gap and no outside effect, as in the live verdict.
+#[test]
+fn a_replayed_read_only_child_leaves_no_gap() {
+    let stream = |read_only: bool| {
+        format!(
+            r#"{{"type":"turn_started"}}
+{{"type":"step_started","step":1}}
+{{"type":"tool_call_started","call":{{"id":"t","name":"task","arguments":"{{}}"}}}}
+{{"type":"subagent","parent_call_id":"t","session_id":"ses_c","agent":"explore","event":{{"type":"turn_started"}}}}
+{{"type":"subagent","parent_call_id":"t","session_id":"ses_c","agent":"explore","event":{{"type":"turn_verdict","verdict":{{"evidence":"no_change","flags":[],"gaps":[],"last_change":null,"last_run":null,"check":null,"changed_files":0,"flagged_paths":[],"backoff_ms":0,"tool_timeout_ms":0,"wall_ms":1,"summary":"no_change"}}}}}}
+{{"type":"subagent","parent_call_id":"t","session_id":"ses_c","agent":"explore","event":{{"type":"turn_finished","reason":{{"type":"completed"}}}}}}
+{{"type":"tool_call_finished","call_id":"t","title":"explore: x","output":"<task>","is_error":false,"metadata":{{"children":[{{"session":"ses_c","read_only":{read_only}}}]}}}}
+{{"type":"turn_finished","reason":{{"type":"completed"}}}}
+"#
+        )
+    };
+    for (read_only, gaps, outside) in [
+        (true, json!([]), json!([])),
+        (false, json!(["subagent_unknown"]), json!(["task"])),
+    ] {
+        let turns = Trace::from_events(&events(&stream(read_only)), None);
+        let verdict = judge(&turns[0], &VerifyConfig::default(), None);
+        assert_eq!(
+            serde_json::to_value(&verdict.gaps).unwrap(),
+            gaps,
+            "{verdict:?}"
+        );
+        assert_eq!(
+            serde_json::to_value(&verdict.outside_calls).unwrap(),
+            outside,
+            "{verdict:?}"
+        );
+    }
+}

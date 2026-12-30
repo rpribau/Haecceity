@@ -1,0 +1,34 @@
+---
+source: crates/hae-team/tests/export.rs
+expression: "format!(\"{head}{body}\")"
+---
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'">
+<meta name="referrer" content="no-referrer">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>team-knowledge: the board on 14 November 2023, 22:13 UTC</title>
+
+</head>
+<body>
+<header>
+<h1>team-knowledge</h1>
+<p>The board of acme/tamarind as it was on 14 November 2023, 22:13 UTC. 5 cards.</p>
+<p>Read from git.example.com on 14 November 2023, 22:01 UTC.</p>
+<p>The team's files were last synced on 14 November 2023, 22:03 UTC.</p>
+</header>
+<main>
+<section aria-labelledby="l-backlog"><h2 id="l-backlog">Backlog <span>1</span></h2><ul><li><span class="n">#58</span><h3><a href="https://git.example.com/acme/tamarind/issues/58" rel="noopener noreferrer">The upload panel, the command line and the server each have their own idea of how long to wait</a></h3><p>in this lane since 12 Nov 2023</p></li></ul></section>
+<section aria-labelledby="l-next"><h2 id="l-next">Next <span>1</span></h2><ul><li><span class="n">team card</span><h3>Agree on one wording for “try again”</h3><p>in this lane since 12 Nov 2023</p></li></ul></section>
+<section aria-labelledby="l-doing"><h2 id="l-doing">Doing <span>1</span></h2><ul><li><span class="n">#42</span><h3><a href="https://git.example.com/acme/tamarind/issues/42" rel="noopener noreferrer">Retry budget for uploads</a></h3><p class="chips"><span class="warn">stalled</span><span>PR #88</span><span>uploads</span></p><p>alice, bob · in this lane since 12 Nov 2023</p></li></ul></section>
+<section aria-labelledby="l-review"><h2 id="l-review">Review <span>1</span></h2><ul><li><span class="n">PR #47</span><h3><a href="https://git.example.com/acme/tamarind/issues/47" rel="noopener noreferrer">The message is cut off</a></h3><p class="chips"><span>pinned</span></p></li></ul></section>
+<section aria-labelledby="l-done"><h2 id="l-done">Done <span>1</span></h2><ul><li><span class="n">#36 · closed</span><h3><a href="https://git.example.com/acme/tamarind/issues/36" rel="noopener noreferrer">Read Retry-After when it is a date</a></h3><p>in this lane since 12 Nov 2023</p></li></ul></section>
+</main>
+<footer>
+<p>A copy, not the live board: it does not change after it is saved.</p>
+<p>Saved with Haecceity.</p>
+</footer>
+</body>
+</html>

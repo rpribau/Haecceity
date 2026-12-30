@@ -1,6 +1,7 @@
 //! The answer to each call the filter sends here. The supervisor does the work itself on the file
-//! it judged; only a change of mode, owner, times or attributes, a `connect` and an attach go
-//! back to the kernel after the check, since none of these can show a file's content.
+//! it judged, and connects the program's own socket to the address it judged; only a change of
+//! mode, owner, times or attributes and an attach go back to the kernel after the check, since none
+//! of these can show a file's content.
 #![forbid(unsafe_code)]
 
 use std::ffi::CString;
@@ -161,6 +162,7 @@ fn answer(server: &Arc<Server>, caller: Caller, nr: libc::c_long, args: [u64; 6]
                 server.find(caller, from.0, &from.1, follow)?
             };
             allowed(server.judge.link(&node.path, kind(&node.stat)))?;
+            allowed(!server.session(&node.path, &node.stat))?;
             allowed(server.judge.create(&to.0.child(&to.1)))?;
             server.still(caller)?;
             // The file that was judged, not its name, which may be another's by now.
@@ -202,7 +204,9 @@ fn answer(server: &Arc<Server>, caller: Caller, nr: libc::c_long, args: [u64; 6]
             let file = sys::openat(server.numbers.as_raw_fd(), &name, flags, 0)?;
             sys::ftruncate(file.as_raw_fd(), args[1] as i64).map(done)
         }
-        Call::Connect => connect(server, caller, args[1], args[2]),
+        Call::Connect => connect(server, caller, args),
+        Call::Bind => bind(server, caller, args),
+        Call::Listen => listen(server, caller, fd(0), fd(1)),
         Call::Attach => allowed(server.is_ours(args[1] as i32)).map(|()| Answer::GoOn),
         Call::Memory => allowed(server.is_ours(args[0] as i32)).map(|()| Answer::GoOn),
         Call::Change {
@@ -227,6 +231,7 @@ fn answer(server: &Arc<Server>, caller: Caller, nr: libc::c_long, args: [u64; 6]
             // What is not there is the kernel's to say.
             if let Ok(node) = node {
                 allowed(server.judge.change(&node.path))?;
+                allowed(!server.anothers_terminal(&node.stat))?;
             }
             Ok(Answer::GoOn)
         }
@@ -237,7 +242,7 @@ fn answer(server: &Arc<Server>, caller: Caller, nr: libc::c_long, args: [u64; 6]
 fn loses_its_name(server: &Server, dir: &Node, name: &CString) -> Res<bool> {
     let path = dir.child(name);
     match sys::lstatat(dir.fd.as_raw_fd(), &trimmed(name)?) {
-        Ok(stat) => Ok(server.judge.remove(&path, kind(&stat))),
+        Ok(stat) => Ok(server.judge.remove(&path, kind(&stat)) && !server.session(&path, &stat)),
         Err(libc::ENOENT) => Ok(server.judge.create(&path)),
         Err(e) => Err(e),
     }
@@ -336,6 +341,7 @@ fn open_node(
     if has(libc::O_DIRECTORY) && what != libc::S_IFDIR {
         return Err(libc::ENOTDIR);
     }
+    allowed(!server.anothers_terminal(&node.stat))?;
     let mode = flags & libc::O_ACCMODE;
     let kind = kind(&node.stat);
     // A pipe, a socket and the like have no path: the caller holds them already.
@@ -346,6 +352,9 @@ fn open_node(
         // In a folder (`O_TMPFILE`) nothing is changed until the file gets a name.
         if (mode != libc::O_RDONLY || has(libc::O_TRUNC)) && kind != Kind::Folder {
             allowed(server.judge.write(&node.path, kind))?;
+        }
+        if what == libc::S_IFIFO {
+            allowed(!server.session(&node.path, &node.stat))?;
         }
         server.proc_open(node)?;
     }
@@ -372,43 +381,56 @@ fn open_node(
     sys::openat(server.numbers.as_raw_fd(), &path, flags, bits).map(Answer::Open)
 }
 
-/// Opens a named pipe, which waits for its other end: in a thread of its own, so that the program
-/// at the other end can be answered meanwhile. Gives up when the caller does.
+/// Opens a named pipe, which waits for its other end.
 fn pipe(server: &Arc<Server>, caller: Caller, flags: i32, node: &Node) -> Res<Answer> {
     // `node` closes with this call.
     let held = node.fd.try_clone().map_err(|_| libc::EMFILE)?;
     let path = number(held.as_raw_fd())?;
     let cloexec = flags & libc::O_CLOEXEC != 0;
+    let one = server.clone();
+    let open = move || {
+        let _held = &held;
+        sys::openat(one.numbers.as_raw_fd(), &path, flags | libc::O_CLOEXEC, 0)
+    };
+    later(server, caller, open, move |listener, opened| match opened {
+        Ok(fd) => hand_over(listener, caller.id, &fd, cloexec),
+        Err(e) => sys::reply(listener, caller.id, Err(e), false),
+    })
+}
+
+/// Does `work`, which waits for another program, in a thread of its own, so that the program at the
+/// other end can be answered meanwhile, and gives what came of it to `answer`. Gives up when the
+/// caller does.
+fn later<T>(
+    server: &Arc<Server>,
+    caller: Caller,
+    work: impl Fn() -> Res<T> + Send + 'static,
+    answer: impl FnOnce(i32, Res<T>) -> Res<i32> + Send + 'static,
+) -> Res<Answer> {
     let (one, two) = (server.clone(), server.clone());
-    let opener = move || {
+    let worker = move || {
         sys::interruptible();
-        let listener = one.listener.as_raw_fd();
-        loop {
-            match sys::openat(one.numbers.as_raw_fd(), &path, flags | libc::O_CLOEXEC, 0) {
-                Ok(fd) => {
-                    let _ = hand_over(listener, caller.id, &fd, cloexec);
-                    break;
-                }
+        let done = loop {
+            match work() {
                 Err(libc::EINTR) if one.still(caller).is_ok() => {}
-                Err(e) => {
-                    let _ = sys::reply(listener, caller.id, Err(e), false);
-                    break;
-                }
+                done => break done,
             }
-        }
-        drop(held);
+        };
+        // What it held is closed before the caller goes on: a socket the caller closes next is.
+        drop(work);
+        let _ = answer(one.listener.as_raw_fd(), done);
     };
     let spawn = || std::thread::Builder::new().stack_size(STACK);
-    let opener = spawn().spawn(opener).map_err(|_| libc::EAGAIN)?;
+    let worker = spawn().spawn(worker).map_err(|_| libc::EAGAIN)?;
     let watcher = move || {
-        while !opener.is_finished() {
+        while !worker.is_finished() {
             std::thread::sleep(Duration::from_millis(50));
             if two.still(caller).is_err() {
-                sys::interrupt(&opener);
+                sys::interrupt(&worker);
             }
         }
     };
-    // Without the watcher the opener waits on, also for a caller that is gone.
+    // Without the watcher the worker waits on, also for a caller that is gone.
     let _ = spawn().spawn(watcher);
     Ok(Answer::Later)
 }
@@ -416,26 +438,117 @@ fn pipe(server: &Arc<Server>, caller: Caller, flags: i32, node: &Node) -> Res<An
 /// The stack of a thread here: paths are on the heap.
 pub const STACK: usize = 256 * 1024;
 
-/// A socket of the brokers' folders is refused; every other address goes on.
-// shortcut: another thread of the program can change the address after the check. A program that
-// aims at the person's `tmux` that way can as well use `systemd-run --user` (docs/PROVIDERS.md);
-// connecting for the caller, when that is closed too.
-fn connect(server: &Server, caller: Caller, at: u64, len: u64) -> Res<Answer> {
-    let mut address = [0u8; 110];
-    let len = (len as usize).min(address.len());
-    let Ok(n) = sys::read_memory(caller.tid, at, &mut address[..len]) else {
+/// The longest address the kernel takes (`sockaddr_storage`).
+const ADDRESS: usize = 128;
+
+/// The address argument of `connect` and `bind`, copied from the caller's memory.
+fn given(server: &Server, caller: Caller, args: [u64; 6]) -> Res<Vec<u8>> {
+    let len = usize::try_from(args[2] as i32).map_err(|_| libc::EINVAL)?;
+    if len > ADDRESS {
+        return Err(libc::EINVAL);
+    }
+    let mut address = vec![0u8; len];
+    server.bytes(caller, args[1], &mut address)?;
+    Ok(address)
+}
+
+fn family(address: &[u8]) -> Option<i32> {
+    (address.first_chunk()).map(|f| i32::from(u16::from_ne_bytes(*f)))
+}
+
+/// The port in an internet address. `bind` takes one with no family for IPv4 too.
+fn port(address: &[u8]) -> Option<u16> {
+    match (family(address)?, address.get(2..)?) {
+        (libc::AF_INET | libc::AF_INET6 | libc::AF_UNSPEC, [high, low, ..]) => {
+            Some(u16::from_be_bytes([*high, *low]))
+        }
+        _ => None,
+    }
+}
+
+/// Rule N for the listening side: an internet address is bound for the caller, from the copy that
+/// was judged. Any other goes on: a local name is made in the caller's folder with its umask, and is
+/// what `getsockname` says. A socket that got a port by a race with that is refused in [`listen`].
+fn bind(server: &Server, caller: Caller, args: [u64; 6]) -> Res<Answer> {
+    let address = given(server, caller, args)?;
+    let Some(port) = port(&address) else {
         return Ok(Answer::GoOn);
     };
-    let address = &address[..n];
-    let unix = (libc::AF_UNIX as u16).to_ne_bytes();
-    // An abstract name (its first byte is 0) is no file.
-    if n < 3 || address[..2] != unix || address[2] == 0 {
+    allowed(server.judge.port_open(port))?;
+    if !server.copies {
         return Ok(Answer::GoOn);
     }
-    let path = &address[2..];
-    let end = path.iter().position(|b| *b == 0).unwrap_or(path.len());
-    if let Ok(node) = server.find(caller, libc::AT_FDCWD, &path[..end], true) {
-        allowed(server.judge.connect(&node.path))?;
+    let socket = server.copy(caller, args[0] as i32)?;
+    server.still(caller)?;
+    sys::bind(socket.as_raw_fd(), &address).map(|_| Answer::Value(0))
+}
+
+/// Judges the port the socket has, however it got it, and listens for the caller on that very socket.
+fn listen(server: &Server, caller: Caller, fd: i32, backlog: i32) -> Res<Answer> {
+    if !server.copies {
+        return Ok(Answer::GoOn);
     }
-    Ok(Answer::GoOn)
+    let socket = server.copy(caller, fd)?;
+    server.still(caller)?;
+    let socket = socket.as_raw_fd();
+    let open = || -> Res<bool> {
+        Ok(port(&sys::address_of(socket)?).is_none_or(|port| server.judge.port_open(port)))
+    };
+    allowed(open()?)?;
+    sys::listen(socket, backlog)?;
+    // Another thread of the caller may have bound it since; a socket that listens keeps its port.
+    if !open()? {
+        sys::shutdown(socket);
+        return Err(REFUSED);
+    }
+    Ok(Answer::Value(0))
+}
+
+/// Refuses a socket of the brokers' folders, one of a multiplexer outside (T117-004) and the ports
+/// of `hae serve` (rule N, T67-002), and connects the caller's own socket to every other address: to the copy that was judged, since
+/// another thread of the caller can change the address, or what its descriptor is, after the check.
+/// So every kind of address goes this way, not only those with a port.
+// shortcut: where the system lends no socket (Docker's default profile) the kernel does it after
+// the check, and such a thread can win; asking for `pidfd_getfd` as for `process_vm_readv` closes
+// that, and turns the whole isolation off there.
+fn connect(server: &Arc<Server>, caller: Caller, args: [u64; 6]) -> Res<Answer> {
+    let address = given(server, caller, args)?;
+    allowed(port(&address).is_none_or(|port| server.judge.port_open(port)))?;
+    let rest = address.get(2..).unwrap_or_default();
+    let mut file = None;
+    match (family(&address), rest) {
+        // An abstract name (its first byte is 0) is no file.
+        (Some(libc::AF_UNIX), [first, ..]) if *first != 0 => {
+            let end = rest.iter().position(|b| *b == 0).unwrap_or(rest.len());
+            let node = server.find(caller, libc::AT_FDCWD, &rest[..end], true)?;
+            allowed(server.judge.connect(&node.path))?;
+            allowed(!server.session(&node.path, &node.stat))?;
+            file = Some(node);
+        }
+        _ => {}
+    }
+    if !server.copies {
+        return Ok(Answer::GoOn);
+    }
+    let address = match &file {
+        // The socket that was judged, not its name, which may be another's by now.
+        Some(node) => {
+            let name = format!("/proc/self/fd/{}\0", node.fd.as_raw_fd());
+            [&address[..2], name.as_bytes()].concat()
+        }
+        None => address,
+    };
+    let socket = server.copy(caller, args[0] as i32)?;
+    server.still(caller)?;
+    let waits = sys::blocks(socket.as_raw_fd());
+    let connect = move || {
+        let _file = &file;
+        sys::connect(socket.as_raw_fd(), &address).map(i64::from)
+    };
+    if !waits {
+        return connect().map(Answer::Value);
+    }
+    later(server, caller, connect, move |listener, done| {
+        sys::reply(listener, caller.id, done, false)
+    })
 }

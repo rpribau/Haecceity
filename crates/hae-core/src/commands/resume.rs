@@ -110,9 +110,7 @@ mod tests {
                 id: id.into(),
                 title: title.map(Into::into),
                 project: Some(project.into()),
-                messages: vec![Message::User {
-                    content: "hi".into(),
-                }],
+                messages: vec![Message::user("hi")],
                 updated_at: at,
                 ..Session::default()
             })

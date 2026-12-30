@@ -1,6 +1,7 @@
 //! WE12 (docs/design/WEB-ENGINE.md §1.3): `hae web …` from the real binary. Nothing here reaches a
 //! host: the commands tested either make no request (`sources`, `log`, `index`, a crawl of an empty index)
-//! or are refused before one (web off, a planted key, a non-http URL).
+//! or are refused before one (web off, a planted key, a non-http URL), or ask only a search server of this test on
+//! 127.0.0.1.
 
 mod common;
 
@@ -145,4 +146,101 @@ async fn index_and_crawl() {
     let off = json!({"web": {"index": {"record": false}}});
     let run = hae(&p, &off, &["web", "index", "stats"]).await;
     assert!(run.stdout.starts_with("local index: off"), "{run:?}");
+}
+
+/// WE14 row 32: `hae web search --json` and the server's own answer are both `/v1/search` answers, by the one schema.
+/// The only source asked is a `hae-search` in this test, and `--no-read` keeps the result's page from being fetched.
+#[tokio::test(flavor = "multi_thread")]
+async fn search_json_and_the_server_answer_fit_the_schema() {
+    use hae_index::{IndexLimits, LocalIndex};
+    use hae_search::api::{self, App};
+    use hae_web::{Index, Kind, Page, Url};
+
+    let schema: serde_json::Value = serde_json::from_str(include_str!(
+        "../../hae-search/schema/search-v1.schema.json"
+    ))
+    .unwrap();
+    let schema = jsonschema::validator_for(&schema).unwrap();
+    let fits = |v: &serde_json::Value| {
+        let wrong: Vec<String> = schema.iter_errors(v).map(|e| e.to_string()).collect();
+        assert!(wrong.is_empty(), "{wrong:?}\n{v:#}");
+    };
+
+    let p = Project::new();
+    let index = LocalIndex::open(&p.home.path().join("server"), IndexLimits::default()).unwrap();
+    let url = Url::parse("https://docs.example.org/guide").unwrap();
+    // the index keeps no page under 200 characters
+    let markdown = format!(
+        "# Permits\n\n{}",
+        "A semaphore hands out permits, and a task waits until one is free. ".repeat(4)
+    );
+    index.record(&Page {
+        canonical: url.clone(),
+        url,
+        title: "The semaphore guide".into(),
+        lang: Some("en".into()),
+        kind: Kind::Docs,
+        published: Some("2026-12-01T00:00:00Z".parse().unwrap()),
+        fetched: "2026-12-28T10:00:00.5Z".parse().unwrap(),
+        headings: vec!["Permits".into()],
+        markdown: markdown.clone(),
+        links: Vec::new(),
+        signals: Default::default(),
+        source: "crawl".into(),
+        simhash: hae_web::extract::simhash(&markdown),
+    });
+    index.flush();
+    let app = std::sync::Arc::new(App {
+        index: std::sync::Arc::new(index),
+        crawler: None,
+        keys: hae_search::keys::Keys::new(Vec::new()),
+        lists: Default::default(),
+        withheld: Default::default(),
+        operator_contact: None,
+    });
+    let served = api::answer(&app, "semaphore permits", 5, None, None);
+    fits(&served);
+    assert!(
+        served["results"][0]["passages"][0]["text"].is_string(),
+        "{served:#}"
+    );
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let config =
+        json!({"web": {"server": {"url": format!("http://{}", listener.local_addr().unwrap())}}});
+    let router = api::router(app).into_make_service_with_connect_info::<std::net::SocketAddr>();
+    tokio::spawn(async move { axum::serve(listener, router).await });
+    let run = hae(
+        &p,
+        &config,
+        &[
+            "web",
+            "search",
+            "semaphore permits",
+            "--sources",
+            "remote-index",
+            "--no-read",
+            "--json",
+        ],
+    )
+    .await;
+    assert!(run.success, "{run:?}");
+    let printed: serde_json::Value = serde_json::from_str(&run.stdout).unwrap();
+    fits(&printed);
+    assert_eq!(
+        printed["results"][0]["url"], "https://docs.example.org/guide",
+        "{printed:#}"
+    );
+    assert!(
+        printed["results"][0]["passages"][0]["text"].is_string(),
+        "{printed:#}"
+    );
+
+    // the schema is closed: a field that is lost, renamed or new does not pass
+    let mut bad = served;
+    let title = bad["results"][0].as_object_mut().unwrap().remove("title");
+    assert!(!schema.is_valid(&bad));
+    bad["results"][0]["title"] = title.unwrap();
+    bad["results"][0]["body"] = json!("a whole page");
+    assert!(!schema.is_valid(&bad));
 }

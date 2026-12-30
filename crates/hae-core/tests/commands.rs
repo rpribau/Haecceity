@@ -52,7 +52,11 @@ async fn now_commands_answer_during_a_turn_and_help_lists_the_front_ends() {
     );
     deps.commands = vec![SCREEN];
     let mut h = Harness::from_deps(deps, provider, dir).await;
-    h.send(Op::UserInput { text: "go".into() }).await;
+    h.send(Op::UserInput {
+        text: "go".into(),
+        attachments: Vec::new(),
+    })
+    .await;
     loop {
         if let AgentEvent::ToolCallStarted { .. } = recv(&mut h.handle).await {
             break;
@@ -90,12 +94,13 @@ async fn now_commands_answer_during_a_turn_and_help_lists_the_front_ends() {
     h.send(Op::RunCommand {
         name: "pdw".into(),
         arguments: String::new(),
+        attachments: Vec::new(),
     })
     .await;
     loop {
         if let AgentEvent::Error { message } = recv(&mut h.handle).await {
             assert!(
-                message.starts_with("unknown command /pdw; did you mean /new, /pwd?"),
+                message.starts_with("unknown command /pdw; did you mean /btw, /new, /pwd?"),
                 "{message}"
             );
             break;

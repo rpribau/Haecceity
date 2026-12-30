@@ -29,9 +29,7 @@ pub fn provider(base_url: &str, idle_ms: u64) -> NvidiaProvider {
 pub fn request() -> ChatRequest {
     ChatRequest {
         model: MODEL.into(),
-        messages: vec![Message::User {
-            content: "Reply with the single word: pong".into(),
-        }],
+        messages: vec![Message::user("Reply with the single word: pong")],
         ..ChatRequest::default()
     }
 }

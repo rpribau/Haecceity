@@ -64,6 +64,8 @@ test("the open chat's row says it is running while its turn runs, and nothing on
   await send(page, "and again");
   await expect(row).toContainText("running");
   await expect(row.locator(".state-dot.state-running")).toHaveAttribute("title", "running");
+  // The row says "running" before the model request arrives: a release then ends nothing (T115-003).
+  await provider.requested(2);
   provider.release();
   await expect(row).not.toContainText("running");
 });
@@ -109,4 +111,13 @@ test("a second hae serve in another project (same user): another port, only its 
     await second.stop();
     second.remove();
   }
+});
+
+// T86-002: until the new chat is open the slot on screen is the old one, which the page has left: the message waits.
+test("T86-002: a message sent right after New chat reaches the new chat", async ({ page, serve, provider }) => {
+  await pair(page, serve);
+  provider.push(answer("heard you"));
+  await send(page, "/new");
+  await send(page, "are you there");
+  await expect(transcript(page)).toContainText("heard you");
 });

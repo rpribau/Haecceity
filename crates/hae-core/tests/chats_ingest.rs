@@ -91,7 +91,7 @@ async fn a_scripted_chat_that_edits_and_commits_leaves_its_trail() {
     let lib = project.join("src/lib.rs").display().to_string();
     let new = project.join("src/new.rs").display().to_string();
     let commit = format!(
-        "cd {} && HOME={h} XDG_CONFIG_HOME={h} GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null \
+        "cd {} && touch src/lib.rs src/new.rs && HOME={h} XDG_CONFIG_HOME={h} GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null \
          git -c user.name=alice -c user.email=alice@example.invalid add -A && HOME={h} \
          XDG_CONFIG_HOME={h} GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null git -c \
          user.name=alice -c user.email=alice@example.invalid commit -qm 'chat change'",
@@ -152,7 +152,9 @@ async fn a_scripted_chat_that_edits_and_commits_leaves_its_trail() {
         panic!("{journal:?}");
     };
     match &session.messages[message as usize] {
-        Message::User { content } => assert!(content.starts_with("change two files"), "{content}"),
+        Message::User { content, .. } => {
+            assert!(content.starts_with("change two files"), "{content}")
+        }
         other => panic!("{other:?}"),
     }
     type Seen = (String, ChangeKind, Vec<(u32, u32)>);
@@ -171,7 +173,9 @@ async fn a_scripted_chat_that_edits_and_commits_leaves_its_trail() {
     // The two calls of the first step run in parallel and are journaled as they finish: compare
     // as a set.
     changes.sort_by_key(|(path, kind, _)| (path.clone(), format!("{kind:?}")));
-    // The `bash` call's tree delta names what changed since the scan's start (no lines).
+    // The `bash` call's tree delta names what changed since the scan's start (no lines): both
+    // files, which it touches itself. Without that it named them only when the edit and the write
+    // had ended within 100 ms before it (T115-001).
     assert_eq!(
         changes,
         [
@@ -218,6 +222,13 @@ async fn a_scripted_chat_that_edits_and_commits_leaves_its_trail() {
             (Some(6), Some(7), "edited".to_owned())
         ],
     );
+    // The `edit` and the `write` run in parallel and are ingested apart: wait for the second.
+    until("the created function's edge", || {
+        live_edges(&store, &format!("turn:{sid}/1"))
+            .iter()
+            .any(|(e, n)| e.relation == Relation::Touches && n.key == "sym:src/new.rs::fresh")
+    })
+    .await;
     let turn = live_edges(&store, &format!("turn:{sid}/1"));
     let mut symbols: Vec<&str> = (turn.iter())
         .filter(|(e, n)| e.relation == Relation::Touches && n.kind == NodeKind::Symbol)
@@ -397,6 +408,86 @@ async fn servers_pages_and_children_reach_the_store_and_the_journal() {
     }
 }
 
+/// SA7d: every child of a batch is linked to its call in the journal and the store, each with its
+/// own agent and task (scrubbed whole, before any cut), and holds its own calls; a refused item
+/// (no record) gives none.
+#[tokio::test]
+async fn every_child_of_a_batch_is_linked() {
+    let dir = tempfile::tempdir().unwrap();
+    let project = dir.path().join("p");
+    std::fs::create_dir(&project).unwrap();
+    let store = Arc::new(MemStore::new());
+    let (events, _rx) = tokio::sync::mpsc::channel(64);
+    let core = KnowledgeCore::new(store.clone(), options(dir.path()), events, None);
+    core.turn_started(&session("ses_b", &project), Some(1), "look in three places");
+    let null = serde_json::Value::Null;
+    for (seq, child) in [(1, "ses_b0"), (2, "ses_b2")] {
+        core.call_with(
+            &call(1, seq, "read", &[], Some(child)),
+            "ses_b",
+            CallFacts {
+                metadata: &null,
+                args: &null,
+                server: None,
+            },
+        );
+    }
+    let secret = concat!("gh", "p_PlantedUnknownToken0123456789abcdefXYZ");
+    let args = json!({"tasks": [
+        {"prompt": "Find the export code.", "subagent_type": "explore"},
+        {"prompt": "Short", "subagent_type": "explore"},
+        {"prompt": format!("Read what the docs say, with {secret}"), "subagent_type": "docs"},
+    ]});
+    let cut: String = args["tasks"][2]["prompt"]
+        .as_str()
+        .unwrap()
+        .chars()
+        .take(40)
+        .collect();
+    core.call_with(
+        &call(1, 3, "task", &[], None),
+        "ses_b",
+        CallFacts {
+            metadata: &json!({"session_id": "ses_b0", "agent": "explore", "children": [
+                {"session": "ses_b0", "agent": "explore", "label": "Find the export code.", "item": 0},
+                {"session": "ses_b2", "agent": "docs", "label": cut, "item": 2},
+                {"session": "../x", "agent": "docs", "item": 1},
+            ]}),
+            args: &args,
+            server: None,
+        },
+    );
+    core.settled().await;
+    let children = |store: &MemStore| {
+        let mut found: Vec<(String, String)> = (live_edges(store, "call:ses_b/1/3").iter())
+            .filter(|(e, n)| e.relation == Relation::Contains && n.kind == NodeKind::Session)
+            .map(|(_, n)| (n.key.clone(), n.label.clone()))
+            .collect();
+        found.sort();
+        found
+    };
+    let found = children(&store);
+    assert_eq!(found.len(), 2, "{found:?}");
+    assert_eq!(
+        found[0],
+        ("ses:ses_b0".into(), "explore: Find the export code.".into())
+    );
+    assert!(
+        found[1].0 == "ses:ses_b2" && found[1].1.starts_with("docs: Read what the docs say"),
+        "{found:?}"
+    );
+    for (child, seq) in [("ses:ses_b0", 1), ("ses:ses_b2", 2)] {
+        let own = format!("call:ses_b/1/{seq}");
+        assert!(
+            live_edges(&store, child).iter().any(|(_, n)| n.key == own),
+            "{child}"
+        );
+    }
+    let journal = std::fs::read_to_string(dir.path().join("chats/ses_b.jsonl")).unwrap();
+    assert_eq!(journal.matches(r#""t":"child""#).count(), 2, "{journal}");
+    assert!(!journal.contains("ghp_"), "{journal}");
+}
+
 /// `.env` and a path the walk ignores give no change, no journal line and no node.
 #[tokio::test]
 async fn a_refused_path_leaves_no_change() {
@@ -463,9 +554,7 @@ async fn an_interrupted_turn_keeps_its_changes() {
     );
     // A fresh store, rebuilt from the files: the session file holds no diff, the journal does.
     let mut saved = s.clone();
-    saved.messages = vec![Message::User {
-        content: "edit then crash".into(),
-    }];
+    saved.messages = vec![Message::user("edit then crash")];
     let records = [call(1, 1, "edit", &["src/a.rs"], None)];
     let os = chat_observations(&saved, &records, &journal, &project, &|_| true, &[]);
     assert!(
@@ -494,9 +583,7 @@ fn an_older_chat_gets_lines_pages_and_children_from_its_files() {
         arguments: args.to_string(),
     };
     s.messages = vec![
-        Message::User {
-            content: "fix it".into(),
-        },
+        Message::user("fix it"),
         assistant(vec![
             tc("c1", "edit", json!({"filePath": "/p/src/a.rs"})),
             tc(
@@ -562,13 +649,74 @@ fn an_older_chat_gets_lines_pages_and_children_from_its_files() {
     assert!(!os.iter().any(|o| matches!(o, Observation::Head { .. })));
 }
 
+/// SA7d: the same for a batch: each child of the trace gets the agent and the task of its item.
+#[test]
+fn an_older_chats_batch_gives_every_child_its_own_task() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut s = session("ses_old", dir.path());
+    let args = json!({"tasks": [
+        {"prompt": "Find the parser.", "subagent_type": "explore"},
+        {"prompt": "Read the docs."},
+    ]});
+    s.messages = vec![
+        Message::user("look"),
+        Message::Assistant {
+            content: None,
+            reasoning: None,
+            tool_calls: vec![hae_protocol::ToolCall {
+                id: "c1".into(),
+                name: "task".into(),
+                arguments: args.to_string(),
+            }],
+        },
+        Message::Tool {
+            tool_call_id: "c1".into(),
+            content: "two reports".into(),
+            is_error: false,
+            metadata: json!({"title": "2 tasks", "children": [
+                {"session": "ses_k0", "agent": "explore", "item": 0},
+                {"session": "ses_k1", "agent": "docs", "item": 1},
+            ]}),
+        },
+    ];
+    let child = |session: &str| -> TraceRecord {
+        serde_json::from_value(json!({
+            "kind": "subagent", "turn": 1, "step": 1, "call_id": "c1", "session": session,
+            "end": "completed", "evidence": null,
+        }))
+        .unwrap()
+    };
+    // The second child ended first.
+    let records = vec![
+        child("ses_k1"),
+        child("ses_k0"),
+        call(1, 1, "task", &[], None),
+    ];
+    let os = chat_observations(&s, &records, &[], dir.path(), &|_| true, &[]);
+    let found: Vec<[&str; 3]> = (os.iter())
+        .filter_map(|o| match o {
+            Observation::Child {
+                child, agent, task, ..
+            } => Some([child.as_str(), agent, task]),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        found,
+        [
+            ["ses_k1", "docs", "Read the docs."],
+            ["ses_k0", "explore", "Find the parser."],
+        ]
+    );
+}
+
 /// `[A2]` A chat with a journal is numbered by its `turn` lines: a user message the engine saved
 /// that is not a turn (here a hook's text without the reminder frame) is not counted.
 #[test]
 fn the_journal_numbers_the_turns() {
     let dir = tempfile::tempdir().unwrap();
     let mut s = session("ses_n", dir.path());
-    let user = |t: &str| Message::User { content: t.into() };
+    let user = |t: &str| Message::user(t);
     let answer = |t: &str| Message::Assistant {
         content: Some(t.into()),
         reasoning: None,
@@ -1085,9 +1233,7 @@ async fn a_pull_makes_nothing_and_a_commit_is_made() {
 fn saved(id: &str, project: &Path, turns: usize, text: &dyn Fn(usize, usize) -> String) -> Session {
     let mut s = session(id, project);
     for t in 0..turns {
-        s.messages.push(Message::User {
-            content: text(t, 0),
-        });
+        s.messages.push(Message::user(text(t, 0)));
         s.messages.push(Message::Assistant {
             content: Some(text(t, 1)),
             reasoning: None,
@@ -1383,4 +1529,35 @@ async fn a_live_mcp_call_names_its_server_and_keeps_no_argument() {
         "{call:?}"
     );
     let _ = h.shutdown().await;
+}
+
+/// T70-001's sibling: a subagent called as `Task` is still the chat's child in its journal.
+#[tokio::test]
+async fn a_task_call_in_another_case_is_still_a_child() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Arc::new(MemStore::new());
+    let (events, _rx) = tokio::sync::mpsc::channel(64);
+    let core = KnowledgeCore::new(store, options(dir.path()), events, None);
+    let s = session("ses_t", dir.path());
+    let metadata = json!({"session_id": "ses_kid", "agent": "explore"});
+    let args = json!({"description": "map it"});
+    core.turn_started(&s, Some(1), "go");
+    core.call_with(
+        &call(1, 1, "Task", &[], None),
+        "ses_t",
+        CallFacts {
+            metadata: &metadata,
+            args: &args,
+            server: None,
+        },
+    );
+    core.turn_finished("completed", "done", false);
+    core.settled().await;
+    let journal = hae_knowledge::journal::read(&dir.path().join("chats/ses_t.jsonl"));
+    assert!(
+        journal
+            .iter()
+            .any(|l| matches!(l, Line::Child { session, .. } if session == "ses_kid")),
+        "{journal:?}"
+    );
 }

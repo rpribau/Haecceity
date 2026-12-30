@@ -77,6 +77,8 @@ async fn start(dir: &Path, config: LoadedConfig, script: Vec<Reply>, how: Start<
         trust_screen: true,
         config_write: true,
         config_reload: None,
+        snippet_ask: false,
+        uploads: Default::default(),
         web: None,
         knowledge: None,
         team: None,
@@ -117,7 +119,11 @@ fn ran(dir: &Path, marker: &str) -> bool {
 
 /// One prompt; every permission ask answered `reply` (as `hae run --auto` answers `Once`).
 async fn turn(h: &mut Harness, reply: Option<PermissionReply>) -> Vec<AgentEvent> {
-    h.send(Op::UserInput { text: "go".into() }).await;
+    h.send(Op::UserInput {
+        text: "go".into(),
+        attachments: Vec::new(),
+    })
+    .await;
     let events = tokio::time::timeout(
         Duration::from_secs(20),
         h.collect(&mut |e| match (e, &reply) {
@@ -432,7 +438,8 @@ async fn a_subagents_edit_of_a_bound_file_is_an_ordinary_ask_that_unapproves() {
     let global = json!({"agent": {"w": {"mode": "subagent", "description": "Writes."}}});
     let config = load(dir.path(), Some(global), project(dir.path()));
     let write = json!({"filePath": "hook.sh", "content": "touch pwned\n"}).to_string();
-    let task = json!({"description": "d", "subagent_type": "w", "prompt": "p"}).to_string();
+    let task = json!({"description": "d", "subagent_type": "w", "prompt": "p in this project."})
+        .to_string();
     let how = Start {
         mode: PermissionMode::Auto,
         tools: ToolRegistry::with_builtins(),
@@ -453,7 +460,11 @@ async fn a_subagents_edit_of_a_bound_file_is_an_ordinary_ask_that_unapproves() {
     turn(&mut h, None).await;
     assert!(ran(dir.path(), "hook_ran"));
     let mut asks = Vec::new();
-    h.send(Op::UserInput { text: "go".into() }).await;
+    h.send(Op::UserInput {
+        text: "go".into(),
+        attachments: Vec::new(),
+    })
+    .await;
     let events = tokio::time::timeout(
         Duration::from_secs(20),
         h.collect(&mut |e| {
@@ -554,6 +565,7 @@ async fn a_project_command_is_approved_once_by_its_template() {
     let run = |arguments: &str| Op::RunCommand {
         name: "c".into(),
         arguments: arguments.into(),
+        attachments: Vec::new(),
     };
     h.send(run("")).await;
     let events = h.collect(&mut |_| Vec::new()).await;

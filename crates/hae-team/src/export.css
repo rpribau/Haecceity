@@ -1,0 +1,27 @@
+:root{color-scheme:light dark;--paper:#fafaf8;--card:#fff;--ink:#1b1b19;--ink-2:#4f4f4b;--ink-3:#686863;--line:rgb(27 27 25/.12);--attn:#8f5200;--attn-bg:#fff3df;--focus:#2563d6}
+@media (prefers-color-scheme:dark){:root{--paper:#161615;--card:#1e1e1c;--ink:#ecece8;--ink-2:#bdbdb7;--ink-3:#9a9a93;--line:rgb(255 255 255/.13);--attn:#f0b75e;--attn-bg:#3a2c12;--focus:#7aa7ff}}
+*{box-sizing:border-box}
+body{margin:0;padding:32px;background:var(--paper);color:var(--ink);font:14px/1.45 ui-sans-serif,system-ui,-apple-system,"Segoe UI",Roboto,"Helvetica Neue",Arial,sans-serif}
+header{max-width:72ch;margin:0 0 28px}
+h1{margin:0;font-size:22px;line-height:1.25;font-weight:600;letter-spacing:-.014em;overflow-wrap:anywhere}
+header p{margin:6px 0 0;color:var(--ink-2)}
+.old{padding:8px 12px;border-radius:8px;background:var(--attn-bg);color:var(--attn)}
+main{display:grid;grid-template-columns:repeat(5,minmax(0,1fr));gap:20px;align-items:start}
+h2{margin:0 0 10px;font-size:13px;font-weight:600}
+h2 span{color:var(--ink-3);font-weight:400}
+ul{display:grid;gap:8px;margin:0;padding:0;list-style:none}
+li{padding:9px 11px;border:1px solid var(--line);border-radius:8px;background:var(--card);overflow-wrap:anywhere}
+h3{margin:0;font-size:14px;line-height:1.4;font-weight:500}
+.n{color:var(--ink-3);font-size:12.5px;font-variant-numeric:tabular-nums}
+li p{margin:4px 0 0;color:var(--ink-3);font-size:12.5px}
+.chips{display:flex;flex-wrap:wrap;gap:4px}
+.chips span{padding:1px 6px;border-radius:6px;box-shadow:inset 0 0 0 1px var(--line);color:var(--ink-2)}
+.chips .warn{background:var(--attn-bg);box-shadow:none;color:var(--attn)}
+a{color:inherit;text-underline-offset:2px}
+a:focus-visible{outline:2px solid var(--focus);outline-offset:2px;border-radius:3px}
+.none{margin:0;color:var(--ink-3)}
+footer{max-width:72ch;margin-top:32px;padding-top:12px;border-top:1px solid var(--line);color:var(--ink-3);font-size:12.5px}
+footer p{margin:0 0 4px}
+@media (max-width:900px){body{padding:20px 16px}main{grid-template-columns:minmax(0,1fr);gap:28px}}
+@media print{:root{color-scheme:light;--paper:#fff;--card:#fff;--ink:#000;--ink-2:#333;--ink-3:#555;--line:rgb(0 0 0/.35);--attn:#000;--attn-bg:#fff}
+@page{size:landscape;margin:12mm}body{padding:0;font-size:10pt}main{grid-template-columns:repeat(5,minmax(0,1fr));gap:4mm}li{break-inside:avoid}h2{break-after:avoid}h3{font-size:10pt}.n,li p,footer{font-size:8.5pt}.old{padding:2mm 3mm;border:1px solid #000}a{text-decoration:none}}

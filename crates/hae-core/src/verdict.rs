@@ -171,6 +171,13 @@ pub fn judge(turn: &[TraceRecord], cfg: &VerifyConfig, root: Option<&Path>) -> V
         gaps.push(Gap::TreeScanCapped);
     }
     let subagent_unknown = turn.iter().any(|r| match r {
+        // SUBAGENTS SA2 (§4.5, N2): a read-only child always changes nothing; that is no gap.
+        TraceRecord::Subagent {
+            end,
+            evidence,
+            read_only: true,
+            ..
+        } if end == "completed" && *evidence == Some(Evidence::NoChange) => false,
         TraceRecord::Subagent { end, evidence, .. } => {
             end != "completed"
                 || matches!(

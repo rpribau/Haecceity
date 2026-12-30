@@ -531,7 +531,7 @@ mod gitea {
         assert!(!run.success, "{run:?}");
         assert!(
             run.stderr.contains(&format!(
-                "{host} is a private name. If it is your own Gitea, add \"allow_private\": true to forge.\"{host}\""
+                "{host} is a private name. If it is your own Gitea, say so in the web page: Settings › Team and forges › {host}"
             )),
             "{run:?}"
         );
@@ -718,7 +718,9 @@ mod check {
         let (lvl, detail) = level(&rows, "tls");
         assert_eq!(lvl, "fail");
         assert!(
-            detail.contains(&format!("set forge.\"{host}\".ca_file")),
+            detail.contains(&format!(
+                "Settings › Team and forges › {host} › It uses our own certificate"
+            )),
             "{detail}"
         );
         assert!(
@@ -732,7 +734,7 @@ mod check {
         assert_eq!(run.code, Some(1));
         let (lvl, detail) = level(&rows, "addresses");
         assert_eq!(lvl, "fail");
-        assert!(detail.contains("\"allow_private\": true"), "{detail}");
+        assert!(detail.contains("It is on my own network"), "{detail}");
         assert_eq!(f.seen().len(), before);
         // No entry at all.
         let (run, rows) = check(&p, &json!({}), &[&host]).await;

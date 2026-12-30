@@ -233,17 +233,15 @@ async fn in_pty(
 /// start through the launcher: no controlling terminal, like the same server with an absolute command.
 #[tokio::test(flavor = "multi_thread")]
 async fn t54d_024_a_relative_mcp_command_with_a_cwd_has_no_terminal() {
-    use std::os::unix::fs::PermissionsExt;
     let p = Project::new();
     let log = p.home.path().join("srv.tty");
-    let script = p.write(
+    let script = p.program(
         "tools/srv.sh",
         format!(
             "#!/bin/sh\necho \"$1 $(ps -o tty= -p $$)\" >> '{}'\n",
             log.display()
         ),
     );
-    std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
     let server = MockNvidia::start(vec![answer("done")]).await;
     let tools = p.path("tools");
     let cfg = config(
@@ -283,17 +281,15 @@ fn no_terminal(line: &str) -> bool {
 /// `bash` first on `PATH` records its terminal, then runs the real one.
 #[tokio::test(flavor = "multi_thread")]
 async fn t54d_017_the_syntax_check_has_no_terminal() {
-    use std::os::unix::fs::PermissionsExt;
     let p = Project::new();
     let log = p.home.path().join("bash.tty");
-    let fake = p.write(
+    p.program(
         "fakebin/bash",
         format!(
             "#!/bin/sh\necho \"$1 $(ps -o tty= -p $$)\" >> '{}'\nexec /bin/bash \"$@\"\n",
             log.display()
         ),
     );
-    std::fs::set_permissions(&fake, std::fs::Permissions::from_mode(0o755)).unwrap();
     // The check has 5 s (`syntax_error`); a busy host can spend them starting the launcher, and a
     // check that ran out lets the command ask (`--auto` allows it, and its shell is checked below
     // too). So the model tries again and the run ends at the first check's record (the event),

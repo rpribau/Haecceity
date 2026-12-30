@@ -10,12 +10,17 @@ use std::sync::{Arc, Mutex};
 
 use hae_protocol::wire::ProjectInfo;
 
+pub mod app;
 pub mod http;
+mod hub;
 mod methods;
+mod mux;
 pub mod pair;
 pub mod rpc;
 pub mod run;
 pub mod stdio;
+pub mod term;
+mod update;
 mod web_commands;
 pub mod ws;
 
@@ -72,6 +77,12 @@ pub struct Server {
     pub pairing: Mutex<Pairing>,
     /// The host's slots (UI4b); `None` answers every method after `initialize` -32601.
     pub slots: Option<hae_host::Slots>,
+    /// 0.3.2 TM2: the page's terminals; `None` where there are none (stdio, D2): the methods
+    /// answer `off`.
+    pub(crate) terminals: Option<Arc<term::Terminals>>,
+    /// SIDEBAR.md §2.2: this server runs no chat itself and carries each page to the engine of its
+    /// place; `slots` is `None` then.
+    pub(crate) hub: Option<Arc<hub::Hub>>,
     notice: Notice,
     /// Places of sockets not initialized yet ([`MAX_PENDING`]) and of initialized ones
     /// ([`MAX_CONNECTIONS`]); tokio's semaphore serves waiters in order.
@@ -82,19 +93,46 @@ pub struct Server {
 
 impl Server {
     pub fn new(options: Options, notice: Notice) -> Arc<Self> {
-        Self::build(options, notice, None)
+        Self::build(options, notice, None, None, None)
+    }
+
+    /// A server that is the parent of its engines.
+    pub(crate) fn with_hub(options: Options, notice: Notice, hub: Arc<hub::Hub>) -> Arc<Self> {
+        Self::build(options, notice, None, None, Some(hub))
     }
 
     /// A server whose methods run on `slots`.
     pub fn with_slots(options: Options, notice: Notice, slots: hae_host::Slots) -> Arc<Self> {
-        Self::build(options, notice, Some(slots))
+        Self::build(options, notice, Some(slots), None, None)
     }
 
-    fn build(options: Options, notice: Notice, slots: Option<hae_host::Slots>) -> Arc<Self> {
+    /// [`Self::with_slots`], with terminals for the pages a person drives.
+    pub fn with_terminals(
+        options: Options,
+        notice: Notice,
+        slots: hae_host::Slots,
+        terminals: Option<Arc<term::Terminals>>,
+    ) -> Arc<Self> {
+        Self::build(options, notice, Some(slots), terminals, None)
+    }
+
+    fn build(
+        options: Options,
+        notice: Notice,
+        slots: Option<hae_host::Slots>,
+        terminals: Option<Arc<term::Terminals>>,
+        hub: Option<Arc<hub::Hub>>,
+    ) -> Arc<Self> {
+        // 0.3.2 ST2: a confirmed settings change is said in this terminal (§6.5).
+        if let Some(slots) = &slots {
+            slots.host().settings().set_terminal(notice.clone());
+        }
         Arc::new(Self {
             options,
             pairing: Mutex::default(),
             slots,
+            terminals,
+            hub,
             notice,
             pending: Arc::new(tokio::sync::Semaphore::new(MAX_PENDING)),
             live: Arc::new(tokio::sync::Semaphore::new(MAX_CONNECTIONS)),
@@ -176,6 +214,22 @@ pub async fn bind(port: u16) -> std::io::Result<tokio::net::TcpListener> {
     tokio::net::TcpListener::bind(SocketAddr::from((Ipv4Addr::LOCALHOST, port))).await
 }
 
+/// Binds the first free of `ports` on `127.0.0.1`: by default those no command of an agent may
+/// connect to ([`hae_config::child::SERVE_PORTS`], rule N). All taken is an error, never another
+/// port: a command could take them itself to get one it can reach.
+pub async fn bind_first(
+    ports: impl IntoIterator<Item = u16>,
+) -> std::io::Result<tokio::net::TcpListener> {
+    let mut taken = std::io::ErrorKind::AddrInUse.into();
+    for port in ports {
+        match bind(port).await {
+            Err(e) => taken = e,
+            bound => return bound,
+        }
+    }
+    Err(taken)
+}
+
 /// Serves HTTP and the WebSocket on `listener` until the future is dropped: at most [`MAX_OPEN`]
 /// connections below the upgrade, each closed when a request's headers do not arrive within
 /// [`HEADERS_WITHIN`] (T44-010).
@@ -209,5 +263,21 @@ pub async fn serve(listener: tokio::net::TcpListener, server: Arc<Server>) -> st
             let _ = builder.serve_connection(io, service).with_upgrades().await;
             drop(place);
         });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn the_first_free_port_is_bound_and_none_free_is_an_error() {
+        let held = [bind(0).await.unwrap(), bind(0).await.unwrap()];
+        let [a, b] = held.each_ref().map(|l| l.local_addr().unwrap().port());
+        let free = bind(0).await.unwrap().local_addr().unwrap().port();
+        let bound = bind_first([a, b, free]).await.unwrap();
+        assert_eq!(bound.local_addr().unwrap().port(), free);
+        let error = bind_first([a, b]).await.unwrap_err();
+        assert_eq!(error.kind(), std::io::ErrorKind::AddrInUse);
     }
 }

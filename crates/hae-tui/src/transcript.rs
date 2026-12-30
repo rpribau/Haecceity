@@ -8,16 +8,17 @@
 //! commands) through `visible` (escaped, as the asks show them), prose and output through the
 //! markdown wrappers (controls and bidi stripped).
 
+use std::borrow::Cow;
 use std::collections::BTreeSet;
 use std::time::Instant;
 
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
-use hae_protocol::{Evidence, PermissionReply, Verdict, keys, visible};
+use hae_protocol::{Evidence, PermissionReply, PermissionRequest, Verdict, keys, visible};
 use ratatui::text::{Line, Span};
 use serde_json::Value;
 use unicode_width::UnicodeWidthStr;
 
-use crate::app::{AppState, Block, Entry, ToolRow};
+use crate::app::{AppState, Block, Child, Entry, ToolRow};
 use crate::chrome::{self, Grid, LABEL, MARGIN, lr, pad, pad_to, styled};
 use crate::markdown::{self, plain, wrap_chars};
 use crate::render::{diff_visible, exit_word};
@@ -73,6 +74,23 @@ struct Ctx {
     now: Instant,
     /// Configured MCP servers: a tool named `<server>_…` is an `mcp` row.
     mcp: Vec<String>,
+    /// The open asks, in order.
+    asks: Vec<OpenAsk>,
+    /// Subagents of running `task` calls that got their place, the first `task` call whose
+    /// child waits for one, and why it waits.
+    queue: (usize, Option<String>, String),
+}
+
+/// What an open ask says of who waits on it.
+struct OpenAsk {
+    /// The call it waits on.
+    call: Option<String>,
+    /// From a subagent: its `task` call.
+    task: Option<String>,
+    /// The session that asks: a subagent's own.
+    session: String,
+    /// A `task` ask's agent and brief: which item of a batch it is about.
+    brief: Option<(String, String)>,
 }
 
 /// One turn being assembled: its lines and what its ledger line says.
@@ -95,7 +113,7 @@ impl Turn {
         if lines.is_empty() {
             return;
         }
-        if !self.lines.is_empty() && !(work && self.work) {
+        if !self.lines.is_empty() && !(work && self.work) && !theme::reader() {
             self.lines.push(Line::default());
         }
         self.lines.extend(lines);
@@ -192,6 +210,19 @@ impl AppState {
             busy: self.busy,
             now: (self.clock)(),
             mcp: self.mcp.keys().cloned().collect(),
+            asks: (self.pending.iter())
+                .filter(|r| !self.replied.contains(&r.id))
+                .map(|r| {
+                    let text = |k: &str| Some(r.metadata.get(k)?.as_str()?.to_owned());
+                    OpenAsk {
+                        call: r.tool_call_id.clone(),
+                        task: r.child.as_ref().map(|c| c.call_id.clone()),
+                        session: r.session_id.clone(),
+                        brief: text("agent").zip(text("brief")),
+                    }
+                })
+                .collect(),
+            queue: self.queue(),
         };
         let last = self.entries.len().saturating_sub(1);
         // §4.5: the ask stands in place of the row it waits on, so that row is not drawn; a
@@ -199,20 +230,24 @@ impl AppState {
         let asked = (self.trust_screen.is_none())
             .then(|| self.front_request())
             .flatten()
-            .filter(|r| !crate::app::is_plan(r))
+            // a child's call is no row of this transcript, whatever its id (T82-006)
+            .filter(|r| !crate::app::is_plan(r) && r.child.is_none())
             .and_then(|r| r.tool_call_id.clone());
-        let is_asked =
-            |e: &Entry| matches!(&e.block, Block::Tool(r) if Some(&r.call.id) == asked.as_ref());
+        // A batch's row stays: the ask is about one of its items, and the others may run.
+        let is_asked = |e: &Entry| matches!(&e.block, Block::Tool(r) if Some(&r.call.id) == asked.as_ref() && batch_rows(r).is_none());
         let evidence = self
             .evidence_open
-            .then(|| evidence_lines(g, self.verdict.as_ref()));
+            .then(|| evidence_lines(g, self.verdict.as_ref()))
+            .map(|l| if theme::reader() { linear(l) } else { l });
         let evidence_at = (self.evidence_open && self.verdict.is_some())
             .then(|| (self.entries.iter()).rposition(|e| matches!(e.block, Block::Verdict(_))))
             .flatten();
+        let reader = theme::reader();
         let mut turns = vec![Turn::default()];
         let mut i = 0;
         while i < self.entries.len() {
-            let end = if ctx.open {
+            // for a screen reader every row is written once and stays: no groups, no ledger
+            let end = if ctx.open || reader {
                 i
             } else {
                 (i..self.entries.len())
@@ -245,7 +280,9 @@ impl AppState {
                 turns.push(Turn::default());
             }
             let number = turns.len() - 1;
-            let streaming = ctx.busy && i == last && matches!(entry.block, Block::Assistant(_));
+            let streaming = ctx.busy
+                && i == last
+                && matches!(entry.block, Block::Assistant(_) | Block::Reasoning(_));
             let live =
                 streaming || matches!(&entry.block, Block::Tool(r) if ctx.busy && running(r));
             // a live block is never cached, so the first frame after it ends draws it again
@@ -265,7 +302,15 @@ impl AppState {
             let work = matches!(entry.block, Block::Tool(_) | Block::Reasoning(_));
             if let Some(t) = turns.last_mut() {
                 t.note(&entry.block);
-                t.add(lines, work);
+                if matches!(
+                    entry.block,
+                    Block::Panel(crate::attach::Panel::Sent(_)) | Block::FromServer { .. }
+                ) {
+                    // what a message carries stands right under it
+                    t.lines.extend(lines);
+                } else {
+                    t.add(lines, work);
+                }
                 if Some(i) == evidence_at {
                     t.lines.extend(evidence.clone().unwrap_or_default());
                 }
@@ -280,7 +325,7 @@ impl AppState {
 
         let requests = turns.len() - 1;
         let total: usize = turns.iter().map(|t| t.lines.len() + 1).sum();
-        let fold = total > height && requests > LEDGER_KEEP;
+        let fold = total > height && requests > LEDGER_KEEP && !reader;
         let mut out: Vec<L> = Vec::new();
         let mut starts = vec![0; turns.len()];
         let mut folded = BTreeSet::new();
@@ -295,7 +340,7 @@ impl AppState {
                 folded.insert(k);
                 in_ledger = true;
             } else if !t.lines.is_empty() {
-                if !out.is_empty() {
+                if !out.is_empty() && !reader {
                     out.push(Line::default());
                 }
                 starts[k] = out.len();
@@ -313,13 +358,13 @@ impl AppState {
             }
         }
         // prompts still waiting for their turn sit below the transcript, marked as queued
-        for (text, _) in self.queued.iter().filter(|(_, shown)| !shown) {
-            if !out.is_empty() {
-                out.push(Line::default());
-            }
-            out.extend(request_lines(g, text, None));
-            out.push(Line::from(vec![pad(MARGIN), styled("queued", Role::Quiet)]));
+        let mut waiting = self.waiting_lines(g);
+        if reader {
+            waiting = linear(waiting);
+        } else if !out.is_empty() && !waiting.is_empty() {
+            out.push(Line::default());
         }
+        out.extend(waiting);
         self.td.turns = requests;
         self.td.starts = starts;
         self.td.folded = folded;
@@ -413,9 +458,87 @@ impl AppState {
         (n > 0).then(|| (self.td.focus.unwrap_or(n), n))
     }
 
+    /// The `task` calls still running: their rows.
+    fn running_tasks(&self) -> Vec<&ToolRow> {
+        (self.entries.iter())
+            .filter_map(|e| match &e.block {
+                Block::Tool(r) if self.busy && running(r) && keys::is_task(&r.call.name) => {
+                    Some(&**r)
+                }
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// [`Self::running_tasks`] with each batch as its items, those that ended left out.
+    fn running_children(&self) -> Vec<Cow<'_, ToolRow>> {
+        (self.running_tasks().into_iter())
+            .flat_map(|r| match batch_rows(r) {
+                Some(items) => items.into_iter().map(Cow::Owned).collect(),
+                None => vec![Cow::Borrowed(r)],
+            })
+            .filter(|r| running(r))
+            .collect()
+    }
+
+    /// Subagents that got their place, the first `task` call whose child waits for one (a
+    /// running call that has sent no event while another runs: SA7a W7), and the reason that
+    /// row gives: one child at a time is the engine's rule while only one runs.
+    fn queue(&self) -> (usize, Option<String>, String) {
+        let rows = self.running_children();
+        let started: usize = rows.iter().map(|r| r.subagent.len()).sum();
+        let first = (rows.iter().find(|r| r.subagent.is_empty())).map(|r| r.call.id.clone());
+        let provider = (self.models.iter())
+            .find(|m| m.answers_to(&self.model))
+            .map(|m| visible(&m.provider));
+        let why = match provider {
+            _ if self.one_at_a_time => "waits its turn: the provider limited requests".to_owned(),
+            _ if started != 1 => "waits its turn".to_owned(),
+            Some(p) => format!("waits its turn: {p} runs one subagent at a time"),
+            None => "waits its turn: one subagent runs at a time".to_owned(),
+        };
+        (started, first, why)
+    }
+
+    /// The status line while subagents run (SA7a W2): `1 subagent 12s`, `3 subagents 12s`, and
+    /// `1 of 3 subagents 12s` when some wait their turn; the seconds of the one running longest.
+    pub(crate) fn subagent_words(&self) -> Option<String> {
+        let rows = self.running_children();
+        let total: usize = rows.iter().map(|r| r.subagent.len().max(1)).sum();
+        let live: Vec<Instant> = rows
+            .iter()
+            .flat_map(|r| &r.subagent)
+            .map(|c| c.since)
+            .collect();
+        let since = live.iter().min()?;
+        let secs = shown_secs(*since, (self.clock)());
+        let n = live.len();
+        Some(match (n, total) {
+            (1, 1) => format!("1 subagent {secs}s"),
+            (n, total) if total > n => format!("{n} of {total} subagents {secs}s"),
+            (n, _) => format!("{n} subagents {secs}s"),
+        })
+    }
+
+    /// Running `task` calls' children, counted as `esc stops all 3` counts them.
+    pub(crate) fn subagents_running(&self) -> usize {
+        (self.running_children().iter())
+            .map(|r| r.subagent.len().max(1))
+            .sum()
+    }
+
+    /// The subagent behind an ask (§7.2): the harness's field alone. A server that numbers each
+    /// response's calls gives the parent and a child the same ids (T82-006).
+    pub(crate) fn child_of(&self, request: &PermissionRequest) -> Option<(String, String)> {
+        (request.child.as_ref()).map(|c| (c.agent.clone(), c.label.clone()))
+    }
+
     /// While a command runs, the status line says it in its own words (§4.11:
     /// `cargo test 12s`): its first two words and the seconds since it started.
     pub(crate) fn running_words(&self) -> Option<String> {
+        if let Some(words) = self.subagent_words() {
+            return Some(words);
+        }
         let row = (self.entries.iter().rev())
             .take_while(|e| !matches!(e.block, Block::User(_)))
             .find_map(|e| match &e.block {
@@ -444,13 +567,109 @@ impl ToolRow {
             output: None,
             is_error: false,
             diff: None,
-            subagent: None,
+            subagent: Vec::new(),
+            children: Vec::new(),
             started: None,
             secs: None,
             exit: None,
             allowed: None,
+            person: false,
+            picture: None,
         }
     }
+}
+
+/// CB3 (docs/design/V0.3.2-PART-B.md §3.4): a side question; `answer` is `None` while it waits.
+pub(crate) struct Aside {
+    question: String,
+    answer: Option<Answered>,
+}
+
+struct Answered {
+    text: String,
+    error: bool,
+    tokens: Option<u64>,
+}
+
+impl AppState {
+    /// `/btw <question>` was sent: its row waits.
+    pub(crate) fn aside_asked(&mut self, question: &str) {
+        self.push(Block::Aside(Aside {
+            question: question.trim().to_owned(),
+            answer: None,
+        }));
+    }
+
+    /// The reply of `/btw`: into the row that waits for it, else a row of its own.
+    pub(crate) fn aside_reply(&mut self, text: &str, error: bool, data: &Value) {
+        let Some(question) = data["question"].as_str() else {
+            // `/btw` alone: its usage line
+            return self.notice(text, error);
+        };
+        let answered = Answered {
+            text: text.to_owned(),
+            error,
+            tokens: data["usage"]["total_tokens"].as_u64(),
+        };
+        let mut waiting = self.entries.iter_mut().filter(
+            |e| matches!(&e.block, Block::Aside(a) if a.answer.is_none() && a.question == question),
+        );
+        // Of two equal questions the later one is refused.
+        let row = if error {
+            waiting.next_back()
+        } else {
+            waiting.next()
+        };
+        if let Some(entry) = row {
+            entry.cache = None;
+            if let Block::Aside(aside) = &mut entry.block {
+                aside.answer = Some(answered);
+            }
+            return;
+        }
+        self.push(Block::Aside(Aside {
+            question: question.to_owned(),
+            answer: Some(answered),
+        }));
+    }
+}
+
+fn aside_lines(g: Grid, aside: &Aside) -> Vec<L> {
+    let label = ("aside", Role::Quiet);
+    let question = (aside.question.as_str(), Role::Ink);
+    let Some(answer) = &aside.answer else {
+        let right = vec![styled("answering", Role::Quiet)];
+        return work(g, None, label, question, right, true);
+    };
+    let mark = (answer.error).then(|| styled(theme::glyph(theme::FAIL), Role::Fail));
+    let mut out = work(g, mark, label, question, Vec::new(), true);
+    let at = indent(g, label.0);
+    let width = g.w.saturating_sub(MARGIN + at).min(g.measure()).max(1);
+    let quiet = |text: &str| {
+        plain(
+            text,
+            theme::style(Role::Quiet),
+            at + width,
+            pad(at),
+            pad(at),
+        )
+    };
+    if answer.error {
+        out.extend(quiet(&answer.text));
+        return out;
+    }
+    out.extend(
+        (markdown::render(&answer.text, width, false).into_iter()).map(|mut l| {
+            l.spans.insert(0, pad(at));
+            l
+        }),
+    );
+    let unseen = format!("{} the agent does not see this", theme::glyph(theme::SEP));
+    out.extend(quiet(&match answer.tokens {
+        Some(n) => format!("{} tokens {unseen}", crate::map::count(n)),
+        None => "the agent does not see this".to_owned(),
+    }));
+    out
 }
 
 fn running(row: &ToolRow) -> bool {
@@ -483,10 +702,258 @@ fn read_only(row: &ToolRow) -> bool {
     reads.contains(&row.call.name.as_str()) && !(row.is_error && row.output.is_some())
 }
 
+/// V0.3.2-PART-B §10.2: rows of the grid as lines of words, one for one: no columns and no marks. The
+/// gutter stays, because it says whose words follow.
+pub(crate) fn linear(lines: Vec<L>) -> Vec<L> {
+    let gutter = theme::glyph(theme::GUTTER);
+    let marks = [theme::WAIT, theme::RUN, theme::OK, theme::HOLLOW].map(theme::glyph);
+    let one = |line: L| {
+        let at = (line.spans.iter()).position(|s| s.content == gutter);
+        let (own, theirs) = line.spans.split_at(at.unwrap_or(line.spans.len()));
+        let words: String = (own.iter().enumerate())
+            .map(|(i, s)| match s.content.as_ref() {
+                m if i < 3 && marks.contains(&m.trim_end()) => " ",
+                m if i < 3 && m == theme::glyph(theme::FAIL) => "failed:",
+                text => text,
+            })
+            .collect();
+        let mut out = words.split_whitespace().collect::<Vec<_>>().join(" ");
+        if !theirs.is_empty() {
+            if !out.is_empty() {
+                out.push(' ');
+            }
+            out.extend(theirs.iter().map(|s| s.content.as_ref()));
+        }
+        Line::from(styled(out, Role::Ink))
+    };
+    lines.into_iter().map(one).collect()
+}
+
+/// The words the harness starts a line with; a later line of anybody's text that starts with one
+/// stands behind the gutter, so that no answer writes a question or a verdict of its own.
+const SPOKEN: [&str; 17] = [
+    "you:",
+    "answer:",
+    "question:",
+    "choices:",
+    "note:",
+    "error:",
+    "plan:",
+    "thinking:",
+    "aside:",
+    "status:",
+    "verified:",
+    "checked:",
+    "unchecked:",
+    "failing:",
+    "no change:",
+    "ran ",
+    "waiting for",
+];
+
+fn unforged(mut lines: Vec<L>) -> Vec<L> {
+    for line in lines.iter_mut().skip(1) {
+        let text: String = line.spans.iter().map(|s| s.content.as_ref()).collect();
+        let text = text.trim_start().to_lowercase();
+        if SPOKEN.iter().any(|w| text.starts_with(w)) {
+            let gutter = format!("{} ", theme::glyph(theme::GUTTER));
+            line.spans.insert(0, styled(gutter, Role::Quiet));
+        }
+    }
+    lines
+}
+
+/// `You: …`: a word that says whose line it is, then the text whole.
+fn say(g: Grid, label: &str, text: &str) -> Vec<L> {
+    let style = theme::style(Role::Ink);
+    let w = g.w.saturating_sub(MARGIN).max(1);
+    unforged(plain(&format!("{label}: {text}"), style, w, pad(0), pad(0)))
+}
+
+/// [`say`] for text in markdown; a list, a heading or a code block starts on its own line.
+fn say_markdown(g: Grid, label: &str, text: &str) -> Vec<L> {
+    let text = text.trim();
+    let number = text.trim_start_matches(|c: char| c.is_ascii_digit());
+    let prose = text.starts_with(char::is_alphanumeric)
+        && !(number.len() < text.len() && number.starts_with(['.', ')']));
+    let sep = if prose { " " } else { "\n\n" };
+    let w = g.w.saturating_sub(MARGIN).max(1);
+    let lines = markdown::render(&format!("{label}:{sep}{text}"), w, false);
+    let bare =
+        |l: &L| (l.spans.iter()).all(|s| s.content.chars().all(|c| " ─┌┬┐├┼┤└┴┘".contains(c)));
+    let mut lines: Vec<L> = lines.into_iter().filter(|l| !bare(l)).collect();
+    for span in lines.iter_mut().flat_map(|l| &mut l.spans) {
+        // the renderer's own bullets and borders, which a reader spells out
+        if !span.content.is_ascii() {
+            span.content = (span.content.replace(['•', '◦', '▪'], "-"))
+                .replace('│', "|")
+                .into();
+        }
+    }
+    unforged(lines)
+}
+
+/// One block for a screen reader: written once, when it is whole.
+fn spoken(block: &Block, ctx: &Ctx, streaming: bool) -> Vec<L> {
+    let g = ctx.g;
+    match block {
+        Block::Assistant(_) | Block::Reasoning(_) if streaming => Vec::new(),
+        Block::Reasoning(_) if !ctx.thinking => Vec::new(),
+        Block::User(text) => say(g, "You", text),
+        Block::Assistant(text) if text.trim().is_empty() => Vec::new(),
+        Block::Assistant(text) => say_markdown(g, "Answer", text),
+        Block::Reasoning(text) => say(g, "Thinking", text.trim()),
+        Block::Tool(row) => spoken_tool(row, ctx),
+        Block::Verdict(v) => {
+            let (_, word, _) = verdict_mark(v.evidence);
+            say(g, &capital(word), &verdict_words(v))
+        }
+        Block::Notice { text, error } => say(g, if *error { "Error" } else { "Note" }, text),
+        Block::Aside(aside) => {
+            let mut out = say(g, "Aside", &aside.question);
+            if let Some(answer) = &aside.answer {
+                out.extend(if answer.error {
+                    say(g, "Error", &answer.text)
+                } else {
+                    say_markdown(g, "Answer to the aside", &answer.text)
+                });
+            }
+            out
+        }
+        _ => linear(grid_lines(block, ctx, 0, false)),
+    }
+}
+
+fn capital(word: &str) -> String {
+    let mut chars = word.chars();
+    (chars.next()).map_or(String::new(), |c| c.to_uppercase().chain(chars).collect())
+}
+
+/// A tool call: one line when it starts and how it ended. A command and a subagent can take long, so
+/// their end is a line of its own; the others end on theirs.
+fn spoken_tool(row: &ToolRow, ctx: &Ctx) -> Vec<L> {
+    let g = ctx.g;
+    let line = |text: String| {
+        let w = g.w.saturating_sub(MARGIN).max(1);
+        plain(&text, theme::style(Role::Ink), w, pad(0), pad(0))
+    };
+    let finished = row.output.is_some();
+    if keys::is_task(&row.call.name) {
+        let batch = batch_rows(row);
+        let items = batch.as_deref().unwrap_or(std::slice::from_ref(row));
+        let start = |r: &ToolRow| {
+            line(format!(
+                "task {}: {}",
+                task_agent(r),
+                visible(&task_label(r))
+            ))
+        };
+        let mut out: Vec<L> = items.iter().flat_map(start).collect();
+        let call = batch.is_some().then_some(&row.call.id);
+        for r in items.iter().filter(|r| r.output.is_some()) {
+            out.extend(linear(task_lines(r, ctx, call)));
+        }
+        return out;
+    }
+    let args = args(row);
+    if row.call.name == keys::EXIT_PLAN
+        && let Some(plan) = args.get("plan").and_then(Value::as_str)
+    {
+        return say_markdown(g, "Plan", plan);
+    }
+    let (label, object) = verb(row, &args, &ctx.mcp);
+    let start = format!("{label} {object}");
+    if !finished {
+        return line(start);
+    }
+    if ctx.open || row.picture.is_some() {
+        // ctrl+o: the row with its diff or its output
+        return linear(tool_lines(row, ctx));
+    }
+    let bash = row.call.name == keys::BASH;
+    let output = row.output.as_deref().unwrap_or("");
+    let mut how = Vec::new();
+    match output.trim() {
+        INTERRUPTED if row.is_error => how.push("stopped by you".to_owned()),
+        crate::attach::NOT_RUN if row.is_error => how.push("not run, you steered".to_owned()),
+        _ => {
+            how.push(if row.is_error { "failed" } else { "ok" }.to_owned());
+            if let Some(e) = row.exit.filter(|e| bash && *e != 0) {
+                how.push(format!("exit {e}"));
+            }
+            if let Some(diff) = row_diff(row, &args).filter(|_| !row.is_error) {
+                let (a, r) = counts(&diff);
+                how.push(format!("{a} lines added, {r} removed"));
+            }
+        }
+    }
+    if let Some(secs) = row
+        .secs
+        .map(|s| s.round() as u64)
+        .filter(|s| bash && *s > 0)
+    {
+        how.push(if secs >= 60 {
+            format!("{} min {} s", secs / 60, secs % 60)
+        } else {
+            format!("{secs} s")
+        });
+    }
+    let how = how.join(", ");
+    let mut out = if bash {
+        [line(start), line(format!("ran {object}: {how}"))].concat()
+    } else {
+        line(format!("{start}: {how}"))
+    };
+    if row.is_error
+        && let Some(first) = output
+            .lines()
+            .find(|l| !l.trim().is_empty() && !how.contains("you"))
+    {
+        let text = format!("{} {}", theme::glyph(theme::GUTTER), visible(first.trim()));
+        out.push(Line::from(styled(chrome::cut(&text, g.w), Role::Ink)));
+    }
+    out
+}
+
 fn block_lines(block: &Block, ctx: &Ctx, number: usize, streaming: bool) -> Vec<L> {
+    if theme::reader() {
+        spoken(block, ctx, streaming)
+    } else {
+        grid_lines(block, ctx, number, streaming)
+    }
+}
+
+fn grid_lines(block: &Block, ctx: &Ctx, number: usize, streaming: bool) -> Vec<L> {
     let g = ctx.g;
     match block {
         Block::User(text) => request_lines(g, text, Some(number)),
+        Block::FromServer { server, text } => {
+            let n = text.lines().count();
+            let s = if n == 1 { "" } else { "s" };
+            let dot = theme::glyph(theme::SEP);
+            let what = format!("from the server \"{}\" {dot} {n} line{s}", visible(server));
+            let shows = styled("ctrl+o shows", Role::Quiet);
+            if !ctx.thinking && MARGIN + what.width() + 2 + shows.width() + MARGIN <= g.w {
+                return vec![lr(
+                    vec![pad(MARGIN), styled(what, Role::Quiet)],
+                    vec![shows],
+                    g.w,
+                )];
+            }
+            let style = theme::style(Role::Quiet);
+            let mut out = plain(
+                &what,
+                style,
+                g.w - MARGIN.min(g.w),
+                pad(MARGIN),
+                pad(MARGIN),
+            );
+            if ctx.thinking {
+                let text = crate::ask::lines_visible(text);
+                out.extend(chrome::quoted(g, None, "text", &text, false));
+            }
+            out
+        }
         Block::Assistant(text) => {
             // §3.5: with reduced motion, streaming text is drawn a line at a time
             let text = if streaming && theme::look().motion == theme::Motion::Reduced {
@@ -515,6 +982,7 @@ fn block_lines(block: &Block, ctx: &Ctx, number: usize, streaming: bool) -> Vec<
             out
         }
         Block::Tool(row) => tool_lines(row, ctx),
+        Block::Rewind(parts) => crate::rewind::part_lines(g, parts),
         Block::Diff(text) => at_margin(crate::diff::lines(text, g.inner())),
         Block::Verdict(v) => outcome(g, v),
         // §4.12: engine lines at the margin with their label; one that reports a failure (or the
@@ -539,6 +1007,8 @@ fn block_lines(block: &Block, ctx: &Ctx, number: usize, streaming: bool) -> Vec<
             true,
         ),
         Block::Compacted(n) => compacted(g, *n),
+        Block::Panel(panel) => crate::attach::panel_lines(g, panel),
+        Block::Aside(aside) => aside_lines(g, aside),
     }
 }
 
@@ -554,7 +1024,7 @@ fn at_margin(lines: Vec<L>) -> Vec<L> {
 
 /// The person's request: the turn's heading, bold, at the margin where it was typed, the turn's
 /// number ranged right (§4.4). A queued prompt has no number yet.
-fn request_lines(g: Grid, text: &str, number: Option<usize>) -> Vec<L> {
+pub(crate) fn request_lines(g: Grid, text: &str, number: Option<usize>) -> Vec<L> {
     let num = number.map(|n| n.to_string()).unwrap_or_default();
     let room = g
         .measure()
@@ -642,20 +1112,39 @@ fn work(
 
 /// A tool call as a work row (§4.4).
 fn tool_lines(row: &ToolRow, ctx: &Ctx) -> Vec<L> {
+    if keys::is_task(&row.call.name) {
+        return match batch_rows(row) {
+            Some(items) => (items.iter())
+                .flat_map(|item| task_lines(item, ctx, Some(&row.call.id)))
+                .collect(),
+            None => task_lines(row, ctx, None),
+        };
+    }
     let g = ctx.g;
     let args = args(row);
     let (label, object) = verb(row, &args, &ctx.mcp);
     let dot = theme::glyph(theme::SEP);
     let finished = row.output.is_some();
-    let failed = finished && row.is_error;
+    // AT6: Esc or a steer cut it, or a steer came before it: no failure
+    let cut = match row.output.as_deref().map(str::trim) {
+        Some(INTERRUPTED) if row.is_error => Some("stopped by you"),
+        Some(crate::attach::NOT_RUN) if row.is_error => Some("not run: you steered"),
+        _ => None,
+    };
+    let failed = finished && row.is_error && cut.is_none();
     let live = ctx.busy && running(row);
     let bash = row.call.name == keys::BASH;
-    let diff = row_diff(row, &args).filter(|_| !failed);
+    let diff = row_diff(row, &args).filter(|_| !failed && cut.is_none());
     let mut parts: Vec<(String, Role)> = Vec::new();
     if live && let Some(started) = row.started {
         parts.push((format!("{}s", shown_secs(started, ctx.now)), Role::Quiet));
     }
-    if finished {
+    if let Some(words) = cut {
+        parts.push((words.to_owned(), Role::Quiet));
+        if let Some(secs) = row.secs.filter(|_| words.starts_with("stopped")) {
+            parts.push((duration(secs as u64), Role::Quiet));
+        }
+    } else if finished {
         if let Some(d) = &diff {
             let (a, r) = counts(d);
             let minus = theme::glyph(theme::MINUS);
@@ -708,22 +1197,6 @@ fn tool_lines(row: &ToolRow, ctx: &Ctx) -> Vec<L> {
     let at = indent(g, &label);
     let avail = g.w.saturating_sub(at + MARGIN).max(1);
 
-    if let Some((_, step, call)) = row.subagent.as_deref() {
-        let mut status = Vec::new();
-        if *step > 0 {
-            status.push(format!("step {step}"));
-        }
-        if let Some(call) = call {
-            let args = serde_json::from_str(&call.arguments).unwrap_or_default();
-            let arg = arg_summary(&args);
-            let arg = arg.lines().next().unwrap_or("");
-            status.push(visible(&format!("{} {arg:?}", call.name)));
-        }
-        if !status.is_empty() {
-            let text = chrome::cut(&status.join(&format!(" {dot} ")), avail);
-            out.push(Line::from(vec![pad(at), styled(text, Role::Quiet)]));
-        }
-    }
     // the plan stays in the transcript, drawn by the markdown renderer (controls and bidi stripped)
     if row.call.name == keys::EXIT_PLAN
         && let Some(plan) = args.get("plan").and_then(Value::as_str)
@@ -740,17 +1213,683 @@ fn tool_lines(row: &ToolRow, ctx: &Ctx) -> Vec<L> {
         }
     } else if let Some(diff) = diff {
         out.extend(diff_block(&diff, ctx, at));
-    } else if let Some(output) = row.output.as_deref().filter(|_| bash && ctx.open) {
-        let all: Vec<&str> = output.trim_end().lines().collect();
+    } else if let Some(output) =
+        (row.output.as_deref()).filter(|_| bash && ctx.open && cut.is_none())
+    {
+        // T91-012: the shared rule (`visible_lines`), as the page and the editor draw an output.
+        let shown = hae_protocol::text::visible_lines(output.trim_end());
+        let all: Vec<&str> = shown.lines().collect();
         let w = g.w.saturating_sub(MARGIN);
         for l in all.iter().take(MAX_OUTPUT_LINES) {
-            let span = vec![styled((*l).to_owned(), Role::Quiet)];
-            out.extend(wrap_chars(span, w, pad(at), pad(at)));
+            for piece in unsplit_escapes(l, w.saturating_sub(at)) {
+                let span = vec![styled(piece, Role::Quiet)];
+                out.extend(wrap_chars(span, w, pad(at), pad(at)));
+            }
         }
         if all.len() > MAX_OUTPUT_LINES {
             let more = format!("{} more lines", all.len() - MAX_OUTPUT_LINES);
             out.push(Line::from(vec![pad(at), styled(more, Role::Quiet)]));
         }
+    }
+    if let Some(picture) = &row.picture {
+        // AT8: a tool's picture has no file, so its name is the tool's title
+        let title = (row.call.name != keys::READ).then_some(row.title.as_deref());
+        let title = title.flatten().filter(|t| !t.is_empty()).map(visible);
+        let name = title.as_deref().unwrap_or(&object);
+        out.extend(crate::attach::picture_lines(
+            g,
+            name,
+            picture,
+            row.call.name == keys::READ,
+        ));
+    }
+    out
+}
+
+/// What a `task` call returns when Esc stopped it (`ToolError::Cancelled`).
+pub(crate) const INTERRUPTED: &str = "[Tool execution was interrupted]";
+
+/// SUBAGENTS SA5: a batch (`tasks` instead of `prompt`) as one `task` row per item, each with its
+/// own child, record and part of the result, so an item is drawn as a single call is. `None` for
+/// any other call, and for a batch that returned something else than one block per item (refused
+/// or rejected whole): that is one row.
+fn batch_rows(row: &ToolRow) -> Option<Vec<ToolRow>> {
+    if !keys::is_task(&row.call.name) {
+        return None;
+    }
+    let args = args(row);
+    let prompt = args.get("prompt").and_then(Value::as_str).unwrap_or("");
+    let tasks =
+        (args.get("tasks")?.as_array()).filter(|t| !t.is_empty() && prompt.trim().is_empty())?;
+    let stopped = row.is_error && row.output.as_deref().map(str::trim) == Some(INTERRUPTED);
+    let blocks = match &row.output {
+        Some(output) if !stopped => Some(task_blocks(output)).filter(|b| b.len() == tasks.len()),
+        _ => Some(Vec::new()),
+    }?;
+    let mut rows = Vec::new();
+    for (i, task) in tasks.iter().enumerate() {
+        let mut item = ToolRow::new(hae_protocol::ToolCall {
+            id: format!("{}#{i}", row.call.id),
+            name: row.call.name.clone(),
+            arguments: task.to_string(),
+        });
+        let mine = |n: Option<u64>| n == Some(i as u64);
+        item.subagent = (row.subagent.iter())
+            .filter(|c| mine(c.start.item.map(u64::from)))
+            .cloned()
+            .collect();
+        item.children = (row.children.iter())
+            .filter(|r| mine(r.get("item").and_then(Value::as_u64)))
+            .cloned()
+            .collect();
+        (item.started, item.secs) = (row.started, row.secs);
+        if let Some((failed, text)) = blocks.get(i) {
+            item.output = Some(text.clone());
+            item.is_error = *failed;
+        } else if stopped {
+            item.output.clone_from(&row.output);
+            item.is_error = true;
+        } else if let Some(end) = item.subagent.first().and_then(|c| c.end.clone()) {
+            // its report comes with the whole result
+            let failed = match end {
+                hae_protocol::TurnEnd::Failed { message } => Some(message),
+                _ => None,
+            };
+            item.is_error = failed.is_some();
+            item.output = Some(failed.unwrap_or_default());
+        }
+        rows.push(item);
+    }
+    Some(rows)
+}
+
+/// The blocks of a batch's result, each `(it is an error, its text)`: a report whole, an error
+/// without the lines around it. The engine writes the tags; no child's text holds one
+/// (`task.rs`, `escape_body`).
+fn task_blocks(output: &str) -> Vec<(bool, String)> {
+    let mut blocks: Vec<Vec<&str>> = Vec::new();
+    for line in output.lines() {
+        if line.starts_with("<task ") {
+            blocks.push(Vec::new());
+        }
+        if let Some(block) = blocks.last_mut() {
+            block.push(line);
+        }
+    }
+    (blocks.into_iter())
+        .map(|lines| {
+            let status =
+                (lines[0].split_once("\" status=\"")).and_then(|(_, s)| s.split('"').next());
+            let failed = matches!(status, Some("refused" | "failed"));
+            if !failed {
+                return (false, lines.join("\n"));
+            }
+            let text = (lines[1..].iter().copied())
+                .take_while(|l| *l != "</task>")
+                .filter(|l| !l.starts_with("<files "));
+            (true, text.collect::<Vec<_>>().join("\n"))
+        })
+        .collect()
+}
+
+/// The agent of a `task` row, for the label column: the record's, the child's, the call's.
+fn task_agent(row: &ToolRow) -> String {
+    let record = row.children.first().and_then(|r| r.get("agent")?.as_str());
+    let agent = (record.map(str::to_owned))
+        .or_else(|| row.subagent.first().map(|c| c.agent.clone()))
+        .or_else(|| args(row).get("subagent_type")?.as_str().map(str::to_owned))
+        .unwrap_or_else(|| "agent".to_owned());
+    chrome::cut(&visible(&agent), LABEL - 1)
+}
+
+/// A `task` call's label as the engine makes it (`task.rs`): the record's, else the call's
+/// `description`, else the first 40 characters of its brief. Model text, not cleaned here.
+pub(crate) fn task_label(row: &ToolRow) -> String {
+    if let Some(label) = row.children.first().and_then(|r| r.get("label")?.as_str()) {
+        return label.to_owned();
+    }
+    let args = args(row);
+    let s = |k: &str| args.get(k).and_then(Value::as_str).unwrap_or_default();
+    if !s("description").trim().is_empty() {
+        return s("description").to_owned();
+    }
+    if let Some(tasks) = args.get("tasks").and_then(Value::as_array)
+        && s("prompt").trim().is_empty()
+    {
+        return format!("{} tasks", tasks.len());
+    }
+    s("prompt").chars().take(40).collect()
+}
+
+/// `41s`, `3m 12s`.
+fn duration(secs: u64) -> String {
+    if secs >= 60 {
+        format!("{}m {:02}s", secs / 60, secs % 60)
+    } else {
+        format!("{secs}s")
+    }
+}
+
+fn calls_word(n: u64) -> String {
+    if n == 1 {
+        "1 call".to_owned()
+    } else {
+        format!("{n} calls")
+    }
+}
+
+fn read_word(n: usize) -> String {
+    match n {
+        0 => "read nothing".to_owned(),
+        1 => "read 1 file".to_owned(),
+        n => format!("read {n} files"),
+    }
+}
+
+/// Files a child read, as the result's harness-written `<files read="a, b, +9 more"/>` line
+/// counts them (8 paths, then the rest; `task.rs`, `path_list`). The body cannot forge the line:
+/// its `<files` is escaped, and only the line right after the opening tag is read.
+fn header_reads(output: &str) -> Option<usize> {
+    let mut lines = output.lines();
+    lines.next().filter(|l| l.starts_with("<task "))?;
+    let read = lines.next()?.strip_prefix("<files read=\"")?;
+    let read = &read[..read.find('"')?];
+    let more = read
+        .rsplit_once(", +")
+        .and_then(|(_, m)| m.strip_suffix(" more"));
+    Some(match more.and_then(|m| m.parse::<usize>().ok()) {
+        Some(n) => 8 + n,
+        None => read.split(", ").count(),
+    })
+}
+
+/// A line under a row at the value column: its left part cut to fit, its right part at the
+/// right edge, or on a line of its own when both do not fit (the SA7a mock's `under`).
+fn under(g: Grid, left: Vec<Span<'static>>, right: Vec<Span<'static>>) -> Vec<L> {
+    let at = g.vcol();
+    let avail = g.w.saturating_sub(at + MARGIN);
+    let fit = |spans: Vec<Span<'static>>| {
+        let mut out = vec![pad(at)];
+        let mut used = 0;
+        for s in spans {
+            let w = s.content.width();
+            if used + w <= avail {
+                used += w;
+                out.push(s);
+            } else {
+                let rest = avail.saturating_sub(used);
+                if rest > 0 {
+                    out.push(Span::styled(chrome::cut(&s.content, rest), s.style));
+                }
+                break;
+            }
+        }
+        out
+    };
+    let rw = chrome::width(&right);
+    if rw == 0 || chrome::width(&left) + rw + 2 <= avail {
+        return vec![lr(fit(left), right, g.w)];
+    }
+    vec![Line::from(fit(left)), lr(vec![pad(at)], right, g.w)]
+}
+
+/// One subagent's facts as its record keeps them (SUBAGENTS §4.4), else as its live events told
+/// them (a failed or stopped child has no record).
+struct Facts {
+    agent: String,
+    status: Option<String>,
+    secs: u64,
+    tokens: u64,
+    prompt: u64,
+    completion: u64,
+    steps: u64,
+    calls: u64,
+    read: Vec<String>,
+    /// Files read: the record keeps 16 paths; the result's header counts them all.
+    reads: usize,
+    changed: Vec<String>,
+    person: bool,
+    /// The limit it hit: seconds or tokens, as `status` says.
+    limit: Option<u64>,
+    /// Its model when it is not the chat's, as `on <model>`.
+    on: String,
+}
+
+/// `on glm-5.3-flash`: a subagent's own model, or nothing. Config text.
+fn on_model(id: Option<&str>) -> String {
+    id.map_or(String::new(), |id| {
+        format!("on {}", visible(crate::render::model_label(id)))
+    })
+}
+
+impl Facts {
+    fn of_record(r: &Value, output: &str) -> Self {
+        let n = |v: Option<&Value>| v.and_then(Value::as_u64).unwrap_or(0);
+        let list = |k: &str| -> Vec<String> {
+            (r.get(k).and_then(Value::as_array).into_iter().flatten())
+                .filter_map(|p| p.as_str().map(visible))
+                .collect()
+        };
+        let usage = r.get("usage");
+        let (prompt, completion) = (
+            n(usage.and_then(|u| u.get("prompt_tokens"))),
+            n(usage.and_then(|u| u.get("completion_tokens"))),
+        );
+        let total = n(usage.and_then(|u| u.get("total_tokens")));
+        let calls = (r.get("calls").and_then(Value::as_array)).map_or(0, |c| c.len() as u64);
+        Facts {
+            agent: chrome::cut(
+                &visible(r.get("agent").and_then(Value::as_str).unwrap_or("agent")),
+                LABEL - 1,
+            ),
+            status: r.get("status").and_then(Value::as_str).map(str::to_owned),
+            secs: n(r.get("seconds")),
+            tokens: if total > 0 {
+                total
+            } else {
+                prompt + completion
+            },
+            prompt,
+            completion,
+            steps: n(r.get("steps")),
+            calls: calls + n(r.get("more_calls")),
+            reads: header_reads(output).unwrap_or(list("read").len()),
+            read: list("read"),
+            changed: list("changed"),
+            person: r.get("by").and_then(Value::as_str) == Some("person"),
+            limit: r.get("limit").and_then(Value::as_u64),
+            on: on_model(r.get("model").and_then(Value::as_str)),
+        }
+    }
+
+    fn of_child(c: &Child, row: &ToolRow) -> Self {
+        Facts {
+            agent: chrome::cut(&visible(&c.agent), LABEL - 1),
+            status: None,
+            secs: c.secs.or(row.secs.map(|s| s as u64)).unwrap_or(0),
+            tokens: c.tokens,
+            prompt: 0,
+            completion: 0,
+            steps: u64::from(c.step),
+            calls: u64::from(c.calls),
+            read: c.read.iter().map(|p| visible(p)).collect(),
+            reads: c.read.len(),
+            changed: Vec::new(),
+            person: false,
+            limit: None,
+            on: on_model(c.start.model.as_deref()),
+        }
+    }
+
+    /// How it ended, in words (SA7a W4, W5), and their role; `None` for `completed`.
+    fn ended(&self) -> Option<(String, Role)> {
+        let words = match self.status.as_deref()? {
+            "completed" => return None,
+            "needs_input" => "came back with a question".to_owned(),
+            "max_steps" => format!("hit its step limit ({})", self.steps),
+            "timeout" => match self.limit {
+                Some(s) if s >= 60 && s % 60 == 0 => format!("hit its time limit ({} min)", s / 60),
+                Some(s) => format!("hit its time limit ({})", duration(s)),
+                None => "hit its time limit".to_owned(),
+            },
+            "budget" => match self.limit {
+                Some(n) => format!(
+                    "hit this turn's {} token limit",
+                    crate::render::tokens(n).replace(".0k", "k")
+                ),
+                None => "hit this turn's token limit".to_owned(),
+            },
+            other => visible(other),
+        };
+        Some((words, Role::Attn))
+    }
+
+    fn changed_words(&self) -> String {
+        match self.changed.len() {
+            0 => "changed nothing".to_owned(),
+            1 => "changed 1 file".to_owned(),
+            n => format!("changed {n} files"),
+        }
+    }
+}
+
+/// A `task` row (SUBAGENTS §8.3, drawn to the SA7a mock): the agent in the label column, its
+/// task as the object, and under it where the child is while it runs (its step and call, or
+/// that it waits its turn or for you) and, once it ended, what it read and changed, how it ended
+/// and what it cost; ctrl+o opens the report the model read. Every value through `visible`.
+///
+/// `batch`: the call `row` is an item of.
+fn task_lines(row: &ToolRow, ctx: &Ctx, batch: Option<&String>) -> Vec<L> {
+    let g = ctx.g;
+    let dot = theme::glyph(theme::SEP);
+    let q = |t: String| styled(t, Role::Quiet);
+    let finished = row.output.is_some();
+    let output = row.output.as_deref().unwrap_or("");
+    let stopped = finished && row.is_error && output.trim() == INTERRUPTED;
+    let failed = finished && row.is_error && !stopped;
+    let live = ctx.busy && running(row);
+    let agent = task_agent(row);
+    // the built-in `explore` has a fixed read-only tool list no layer widens (§2.2, S14)
+    let read_only = (row.children.first())
+        .and_then(|r| r.get("read_only")?.as_bool())
+        .or_else(|| {
+            row.subagent
+                .first()
+                .map(|c| c.start.read_only)
+                .filter(|r| *r)
+        })
+        .unwrap_or(agent == "explore");
+    let ro = if read_only { "read-only" } else { "" };
+    let ask = (ctx.asks.iter()).position(|a| match batch {
+        // of a batch: the child whose session asks, or the item the call itself asks about
+        Some(_) if a.task.is_some() => {
+            a.task.as_ref() == batch && row.subagent.iter().any(|c| c.session == a.session)
+        }
+        Some(_) => {
+            let brief = args(row)
+                .get("prompt")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .to_owned();
+            a.call.as_ref() == batch
+                && row.subagent.is_empty()
+                && (a.brief.as_ref()).is_some_and(|(who, text)| {
+                    brief.starts_with(text) && (*who == agent || agent == "agent")
+                })
+        }
+        None => a.task.as_ref() == Some(&row.call.id),
+    });
+    let ask = ask.filter(|_| live);
+    let waiting = live && ask.is_none() && row.subagent.is_empty() && ctx.queue.0 > 0;
+
+    let mut facts: Vec<Facts> = (row.children.iter())
+        .map(|r| Facts::of_record(r, if row.children.len() == 1 { output } else { "" }))
+        .collect();
+    if facts.is_empty() && finished {
+        facts = (row.subagent.iter())
+            .map(|c| Facts::of_child(c, row))
+            .collect();
+    }
+    let by = |f: &Facts| {
+        if f.person {
+            format!(" {dot} by you")
+        } else {
+            String::new()
+        }
+    };
+    let join = |parts: Vec<String>| {
+        let parts: Vec<String> = parts.into_iter().filter(|p| !p.is_empty()).collect();
+        parts.join(&format!(" {dot} "))
+    };
+    let right = if live {
+        let secs = (row.subagent.iter().map(|c| c.since).min())
+            .map(|t| format!("{}s", shown_secs(t, ctx.now)));
+        let by = if row.person { "by you" } else { "" };
+        q(join(vec![
+            ro.to_owned(),
+            secs.unwrap_or_default(),
+            by.to_owned(),
+        ]))
+    } else if let [f] = facts.as_slice() {
+        if stopped {
+            q(format!("{}{}", duration(f.secs), by(f)))
+        } else {
+            q(format!(
+                "{} {dot} {} tokens{}",
+                duration(f.secs),
+                crate::render::tokens(f.tokens),
+                by(f)
+            ))
+        }
+    } else {
+        q(String::new())
+    };
+    let mark = if ask.is_some() {
+        Some(styled(theme::glyph(theme::WAIT), Role::Attn))
+    } else if live {
+        Some(styled(theme::glyph(theme::RUN), Role::Quiet))
+    } else if failed {
+        Some(styled(theme::glyph(theme::FAIL), Role::Fail))
+    } else {
+        None
+    };
+
+    // the head: the agent, the task wrapped whole, the right part where it fits (the mock's
+    // `work`: the label column at every width)
+    let label = visible(&task_label(row));
+    let at = g.vcol();
+    let avail = g.w.saturating_sub(at + MARGIN).max(1);
+    let head = head(mark, &agent, Role::Quiet);
+    let right = if right.content.is_empty() {
+        Vec::new()
+    } else {
+        vec![right]
+    };
+    let rw = chrome::width(&right);
+    let mut out = Vec::new();
+    if label.width() + rw + 2 <= avail {
+        let mut left = head;
+        left.push(styled(label, Role::Ink));
+        out.push(lr(left, right, g.w));
+    } else {
+        for (i, piece) in chrome::exact(&label, avail).into_iter().enumerate() {
+            let mut spans = if i == 0 { head.clone() } else { vec![pad(at)] };
+            spans.push(styled(piece.trim_end().to_owned(), Role::Ink));
+            out.push(Line::from(spans));
+        }
+        if rw > 0 {
+            out.push(lr(Vec::new(), right, g.w));
+        }
+    }
+
+    if live {
+        if waiting {
+            let why = if ctx.queue.1.as_ref() == Some(&row.call.id) {
+                ctx.queue.2.clone()
+            } else {
+                "waits its turn".to_owned()
+            };
+            out.extend(under(g, vec![q(why)], Vec::new()));
+        }
+        let asks_you = |n: usize, lead: String| {
+            let of = ctx.asks.len();
+            let mut left = vec![q(lead), styled("waits for you", Role::Attn)];
+            if of > 1 {
+                left.push(q(format!(" {dot} {} of {of}", n + 1)));
+            }
+            under(g, left, Vec::new())
+        };
+        if let Some(n) = ask.filter(|_| row.subagent.is_empty() && batch.is_some()) {
+            out.extend(asks_you(n, String::new()));
+        }
+        let many = row.subagent.len() > 1;
+        for c in &row.subagent {
+            let who = if many {
+                format!("{} {dot} ", visible(&c.agent))
+            } else {
+                String::new()
+            };
+            let step = if c.step > 0 {
+                format!("step {}", c.step)
+            } else {
+                String::new()
+            };
+            if let Some(n) = ask {
+                let lead = if step.is_empty() {
+                    who
+                } else {
+                    format!("{who}{step} {dot} ")
+                };
+                out.extend(asks_you(n, lead));
+                continue;
+            }
+            let call = c.call.as_ref().map(|call| {
+                let r = ToolRow::new(call.clone());
+                let a = args(&r);
+                let (verb, object) = verb(&r, &a, &ctx.mcp);
+                let object = object.lines().next().unwrap_or("").to_owned();
+                if matches!(call.name.as_str(), keys::GREP | keys::GLOB) {
+                    let within = a.get("path").and_then(Value::as_str);
+                    let within = within.map_or(String::new(), |p| format!(" in {}", visible(p)));
+                    format!("{verb} \"{object}\"{within}")
+                } else {
+                    format!("{verb} {object}")
+                }
+            });
+            let left = format!(
+                "{who}{}",
+                join(vec![
+                    step,
+                    call.unwrap_or_default(),
+                    on_model(c.start.model.as_deref())
+                ])
+            );
+            let tokens =
+                (c.tokens > 0).then(|| format!("{} tokens", crate::render::tokens(c.tokens)));
+            out.extend(under(g, vec![q(left)], tokens.map(q).into_iter().collect()));
+        }
+        return out;
+    }
+
+    let many = facts.len() > 1;
+    for f in &facts {
+        let who = if many {
+            format!("{} {dot} ", f.agent)
+        } else {
+            String::new()
+        };
+        let mut list = vec![calls_word(f.calls), read_word(f.reads)];
+        let report = Vec::from([q("ctrl+o report".to_owned())]);
+        if stopped || failed {
+            let (word, role) = if stopped {
+                ("stopped by you", Role::Ink)
+            } else {
+                ("failed", Role::Fail)
+            };
+            out.extend(ended_lines(
+                g,
+                &who,
+                (word.to_owned(), role),
+                &join(list),
+                Vec::new(),
+            ));
+        } else if let Some(word) = f.ended() {
+            if !f.changed.is_empty() {
+                list.push(f.changed_words());
+            }
+            out.extend(ended_lines(g, &who, word, &join(list), report));
+        } else if row.children.is_empty() {
+            // ended, its call not yet: what it changed and its report come with the result
+            list.push(f.on.clone());
+            out.extend(under(
+                g,
+                vec![q(format!("{who}{}", join(list)))],
+                Vec::new(),
+            ));
+        } else {
+            list.extend([f.changed_words(), f.on.clone()]);
+            out.extend(under(g, vec![q(format!("{who}{}", join(list)))], report));
+        }
+        if many && !stopped && !failed {
+            out.extend(under(
+                g,
+                vec![q(format!(
+                    "{} {dot} {} tokens",
+                    duration(f.secs),
+                    crate::render::tokens(f.tokens)
+                ))],
+                Vec::new(),
+            ));
+        }
+    }
+    if failed && let Some(first) = output.lines().find(|l| !l.trim().is_empty()) {
+        // §4.12: the error's first line under the row
+        out.extend(under(
+            g,
+            vec![styled(visible(first.trim()), Role::Ink)],
+            Vec::new(),
+        ));
+    }
+    if ctx.open && !row.children.is_empty() && !failed {
+        out.extend(report_lines(g, output, &facts));
+    }
+    out
+}
+
+/// How a child ended and its facts under its row; narrow, the words get a line of their own.
+fn ended_lines(
+    g: Grid,
+    who: &str,
+    (word, role): (String, Role),
+    facts: &str,
+    right: Vec<Span<'static>>,
+) -> Vec<L> {
+    let dot = theme::glyph(theme::SEP);
+    let q = |t: String| styled(t, Role::Quiet);
+    if g.narrow {
+        let mut out = Vec::new();
+        for l in chrome::wrap(
+            &format!("{who}{word}"),
+            g.w.saturating_sub(g.vcol() + MARGIN),
+        ) {
+            out.extend(under(g, vec![styled(l, role)], Vec::new()));
+        }
+        out.extend(under(g, vec![q(facts.to_owned())], right));
+        return out;
+    }
+    let left = vec![
+        q(who.to_owned()),
+        styled(word, role),
+        q(format!(" {dot} {facts}")),
+    ];
+    under(g, left, right)
+}
+
+/// The report a `task` call returned, opened with ctrl+o (SA7a, Q-D): the child's text quoted as
+/// model text (the lines the harness wrote around it dropped: the record holds those facts),
+/// then what it read and changed and what it cost.
+fn report_lines(g: Grid, output: &str, facts: &[Facts]) -> Vec<L> {
+    let dot = theme::glyph(theme::SEP);
+    let lines: Vec<&str> = output.lines().collect();
+    let start = (lines.iter().position(|l| l.starts_with("<task "))).map_or(0, |i| i + 1);
+    let start = start + usize::from(lines.get(start).is_some_and(|l| l.starts_with("<files ")));
+    let end = (lines.iter().rposition(|l| *l == "</task>")).unwrap_or(lines.len());
+    let body: Vec<String> = (lines.get(start..end).unwrap_or_default().iter())
+        .map(|l| visible(l))
+        .collect();
+    let mut out = Vec::new();
+    if body.iter().any(|l| !l.trim().is_empty()) {
+        out.extend(chrome::quoted(g, None, "report", &body.join("\n"), false));
+    }
+    for f in facts {
+        let list = |paths: &[String], n: usize| match n {
+            0 => "nothing".to_owned(),
+            n if n > 3 => format!(
+                "{}, +{} more",
+                paths[..3.min(paths.len())].join(", "),
+                n - 3
+            ),
+            _ => paths.join(", "),
+        };
+        let ink = |t: String| vec![styled(t, Role::Ink)];
+        let (read, changed) = (list(&f.read, f.reads), list(&f.changed, f.changed.len()));
+        out.extend(chrome::row(g, None, "read", ink(read), Vec::new()));
+        out.extend(chrome::row(g, None, "changed", ink(changed), Vec::new()));
+        let t = crate::render::tokens;
+        let cost = format!(
+            "{} {dot} {} {dot} {} {dot} {} tokens ({} in, {} out)",
+            if f.steps == 1 {
+                "1 step".to_owned()
+            } else {
+                format!("{} steps", f.steps)
+            },
+            calls_word(f.calls),
+            duration(f.secs),
+            t(f.tokens),
+            t(f.prompt),
+            t(f.completion)
+        );
+        out.extend(chrome::row(g, None, "cost", ink(cost), Vec::new()));
     }
     out
 }
@@ -779,13 +1918,8 @@ fn verb(row: &ToolRow, args: &Value, mcp: &[String]) -> (String, String) {
         keys::EXIT_PLAN => ("plan", title),
         // the question itself is the ask's to show, once (§4.9)
         keys::ASK_USER => ("ask", title.or_else(|| Some("the model asks".to_owned()))),
-        keys::TASK => {
-            let agent = (row.subagent.as_deref().map(|a| a.0.clone()))
-                .or_else(|| s("subagent_type"))
-                .unwrap_or_else(|| "agent".to_owned());
-            let agent = chrome::cut(&visible(&agent), LABEL - 1);
-            let what = title.or_else(|| s("description")).unwrap_or_default();
-            return (agent, visible(&what));
+        n if keys::is_task(n) => {
+            return (task_agent(row), visible(&task_label(row)));
         }
         _ => {
             let server = mcp.iter().any(|m| name.starts_with(&format!("{m}_")));
@@ -916,14 +2050,19 @@ fn group_lines(rows: &[&ToolRow], ctx: &Ctx) -> Vec<L> {
     let mark = live.then(|| styled(theme::glyph(theme::RUN), Role::Quiet));
     let right = vec![styled("ctrl+o opens", Role::Quiet)];
     let text = parts.join(", ");
-    work(
+    let mut out = work(
         ctx.g,
         mark,
         ("read", Role::Quiet),
         (&text, Role::Ink),
         right,
         true,
-    )
+    );
+    let pictures: Vec<_> = (rows.iter())
+        .filter_map(|r| Some((verb(r, &args(r), &ctx.mcp).1, r.picture.as_ref()?)))
+        .collect();
+    out.extend(crate::attach::folded_pictures(ctx.g, &pictures));
+    out
 }
 
 /// A verdict's mark, word and role (§3.3, §4.4).
@@ -945,13 +2084,21 @@ fn tag(value: serde_json::Result<Value>) -> String {
     }
 }
 
+/// The engine's sentence without its own `checked:` prefix.
+fn verdict_words(v: &Verdict) -> String {
+    let summary = visible(&v.summary);
+    let prefix = format!("{}: ", tag(serde_json::to_value(v.evidence)));
+    match summary.strip_prefix(&prefix) {
+        Some(rest) => rest.to_owned(),
+        None => summary,
+    }
+}
+
 /// The outcome line (§4.4): the verdict's mark and word in its colour, then the engine's
 /// sentence (its own `checked:` prefix dropped: the word says it).
 fn outcome(g: Grid, v: &Verdict) -> Vec<L> {
     let (mark, word, role) = verdict_mark(v.evidence);
-    let summary = visible(&v.summary);
-    let prefix = format!("{}: ", tag(serde_json::to_value(v.evidence)));
-    let text = summary.strip_prefix(&prefix).unwrap_or(&summary);
+    let text = &verdict_words(v);
     let mark = mark.map(|m| styled(theme::glyph(m), role));
     work(g, mark, (word, role), (text, Role::Ink), Vec::new(), true)
 }
@@ -1067,6 +2214,34 @@ fn compacted(g: Grid, turns: usize) -> Vec<L> {
     out
 }
 
+/// `line` cut into pieces of at most `width` columns, never inside a `\u{…}` escape of
+/// `visible_lines` (T91-012: a wrap in the middle of one hides what it names).
+fn unsplit_escapes(line: &str, width: usize) -> Vec<String> {
+    use unicode_width::UnicodeWidthStr;
+    let (mut pieces, mut piece) = (Vec::new(), String::new());
+    let mut rest = line;
+    while !rest.is_empty() {
+        let escape = (rest
+            .strip_prefix("\\u{")
+            .and_then(|r| r.find('}').map(|end| (r, end))))
+        .filter(|(r, end)| {
+            (1..=6).contains(end) && r[..*end].chars().all(|c| c.is_ascii_hexdigit())
+        });
+        let len = match escape {
+            Some((_, end)) => end + 4,
+            None => rest.chars().next().map_or(1, char::len_utf8),
+        };
+        let (token, after) = rest.split_at(len);
+        if !piece.is_empty() && piece.width() + token.width() > width.max(1) {
+            pieces.push(std::mem::take(&mut piece));
+        }
+        piece.push_str(token);
+        rest = after;
+    }
+    pieces.push(piece);
+    pieces
+}
+
 #[cfg(test)]
 mod tests {
     use std::sync::{Arc, Mutex};
@@ -1095,6 +2270,66 @@ mod tests {
             reasoning_budget: None,
         });
         (s, clock)
+    }
+
+    fn btw(text: &str, is_error: bool, data: Value) -> AgentEvent {
+        AgentEvent::CommandReply {
+            name: "btw".into(),
+            format: Default::default(),
+            text: text.into(),
+            is_error,
+            data,
+        }
+    }
+
+    #[test]
+    fn a_side_question_has_a_row_of_its_own() {
+        let (mut s, _) = state();
+        s.set_builtins(vec![hae_protocol::commands::CommandDef {
+            name: "btw",
+            takes_args: true,
+            busy: hae_protocol::commands::Busy::Now,
+            ..hae_protocol::commands::CommandDef::DEFAULT
+        }]);
+        s.apply(&AgentEvent::TurnStarted);
+        for c in "/btw which file?".chars() {
+            key(&mut s, KeyCode::Char(c), KeyModifiers::NONE);
+        }
+        key(&mut s, KeyCode::Enter, KeyModifiers::NONE);
+        let waits = shown(&mut s);
+        assert!(waits.contains("aside") && waits.contains("which file?"));
+        assert!(waits.contains("answering"), "{waits}");
+        // A second one too soon has a row, refused; the first still waits.
+        s.apply(&btw(
+            "a side question is already being answered",
+            true,
+            json!({"question": "and why?"}),
+        ));
+        // `/btw` alone answers with its usage and touches no row.
+        s.apply(&btw("usage: /btw <question>", true, Value::Null));
+        assert!(shown(&mut s).contains("answering"));
+        s.apply(&btw(
+            "In **wait.rs**.\u{202e}",
+            false,
+            json!({"question": "which file?", "usage": {"total_tokens": 2310}}),
+        ));
+        let done = shown(&mut s);
+        assert!(!done.contains("answering") && !done.contains('\u{202e}'));
+        assert_eq!(done.matches("which file?").count(), 1, "{done}");
+        for part in [
+            "In wait.rs.",
+            "2,310 tokens · the agent does not see this",
+            "a side question is already being answered",
+            "usage: /btw <question>",
+        ] {
+            assert!(done.contains(part), "{part}: {done}");
+        }
+        assert!(
+            screen(&mut s, 40, 24)
+                .backend()
+                .to_string()
+                .contains("which file?")
+        );
     }
 
     fn screen(s: &mut AppState, w: u16, h: u16) -> Terminal<TestBackend> {
@@ -1202,6 +2437,7 @@ mod tests {
                 patterns: vec!["src/upload/retry.rs".into()],
                 always: vec!["*".into()],
                 metadata: json!({}),
+                child: None,
             },
         });
         s.apply(&AgentEvent::PermissionResolved {

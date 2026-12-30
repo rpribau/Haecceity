@@ -77,8 +77,12 @@ export async function search(c: Requester, query: string): Promise<void> {
 /** Asking again may help: the registry did not answer or answered something unreadable. A bad query (a token, the
  * length) and a refusal of this page do not change by asking again. */
 export function retryable(e: unknown): boolean {
-  return e instanceof RpcError && e.code === -32021 && (e.data as { reason?: string } | undefined)?.reason === "registry";
+  return e instanceof RpcError && e.code === -32021 && (e.data as { reason?: string } | undefined)?.reason === "registry" && !urlRefused(e);
 }
+
+/** The host refused `mcp_catalog.url` itself and asked no registry (T54-012): its message comes as `catalog: …`. */
+const URL_REFUSED = "mcp_catalog.url is refused";
+const urlRefused = (e: unknown) => said(e).includes(URL_REFUSED);
 
 /** The `data.reason` of a -32021 refusal, else null. */
 export function reasonOf(e: unknown): CatalogRefusal | null {
@@ -95,7 +99,7 @@ export function refusalWords(e: unknown): string {
   const message = said(e);
   switch (reason) {
     case "disabled":
-      return 'The catalog is off: "mcp_catalog": { "enabled": false } in your config. Nothing was sent.';
+      return 'The registry is off: turn on "Look for servers in the registry" in Settings › Connections. Nothing was sent.';
     case "not_paired":
       return "This window cannot add servers: only a paired browser window a person reads can. Open a new link from hae serve.";
     case "get_required":
@@ -106,15 +110,17 @@ export function refusalWords(e: unknown): string {
     case "not_addable":
       return `This server cannot be added from here: ${message}.`;
     case "bad_name":
-      return message.includes("hae mcp remove") ? `${message}.` : "That name cannot be used: letters, digits, - and _, 32 at most.";
+      return message.includes("was not added from the catalog") // the host's words name a terminal command
+        ? "This server is no longer as the registry added it. Open it by its name in Connections and use Remove there."
+        : "That name cannot be used: letters, digits, - and _, 32 at most.";
     case "name_taken":
-      return "That name is taken in your config: choose another.";
+      return "That name is taken in your settings: choose another.";
     case "bad_variable":
       return `${message}.`;
     case "file_refused":
-      return `Nothing was written: ${message}. Fix the file, or add the server with hae mcp add in a terminal.`;
+      return `Nothing was written: ${message}.`;
     case "registry":
-      if (message.startsWith("mcp_catalog.url")) return `${message}.`;
+      if (urlRefused(e)) return `${message.slice(message.indexOf("mcp_catalog.url"))}.`;
       return `The registry did not answer as expected: ${message}.`;
     default:
       return message;
@@ -171,7 +177,7 @@ export function localNameFor(name: string, taken: string[]): string {
 /** Why a local name cannot be used, in words; null when it can (the host checks again: `bad_name`, `name_taken`). */
 export function localNameProblem(name: string, taken: string[]): string | null {
   if (!LOCAL_NAME.test(name)) return "Letters, digits, - and _, 32 at most";
-  if (taken.some((t) => namesClash(t, name))) return `${name} is taken in your config`;
+  if (taken.some((t) => namesClash(t, name))) return `${name} is taken in your settings`;
   return null;
 }
 

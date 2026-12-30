@@ -79,6 +79,7 @@ async fn run(ruleset: Ruleset, command: &str, auto: bool) -> Outcome {
         call_id: "c".into(),
         project_root: dir.path().to_path_buf(),
         cwd: dir.path().to_path_buf(),
+        no_project: false,
         cancel: CancellationToken::new(),
         permissions: manager.clone(),
         todos: Arc::default(),

@@ -30,6 +30,8 @@ hae-fixture-web = { path = "../hae-fixture-web" }
 reqwest.workspace = true
 tempfile.workspace = true
 rusqlite = { workspace = true, features = ["bundled"] }
+# WF2: the server behind TLS, as hae-fixture-web serves it.
+tokio-rustls = "0.26"
 
 [lints]
 workspace = true

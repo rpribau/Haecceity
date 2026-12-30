@@ -66,6 +66,17 @@ pub struct Packet {
 }
 
 impl Packet {
+    /// T133-004: what `/team publish --yes` sends back of the record that was shown: all of it
+    /// but its id and its time, which every build makes anew.
+    pub fn view_hash(&self) -> String {
+        let mut shown = serde_json::to_value(self).unwrap_or_default();
+        if let Some(fields) = shown.as_object_mut() {
+            fields.remove("id");
+            fields.remove("built_at");
+        }
+        crate::cards::confirm_hash(&[&shown.to_string()])
+    }
+
     /// The card a screen names the record by: a decided one before a proposed one (T106-006).
     pub fn main_card(&self) -> Option<&PacketCard> {
         let decided = |c: &&PacketCard| c.trust != hae_knowledge::Trust::Proposed;
@@ -179,6 +190,9 @@ pub enum Refusal {
     /// The session's repository is not in the roster's scope (or has no remote): never asks.
     #[error("outside the team's scope")]
     OutOfScope,
+    /// git did not answer in time (T132-002): whether the repository is in scope is not known.
+    #[error("git did not answer in time, so this folder's repository could not be read: try again")]
+    GitSlow,
     /// Nothing to record (no repository, no touched file, no commit).
     #[error("nothing to publish")]
     Empty,
@@ -222,7 +236,7 @@ pub fn build(
             let glob = globset::GlobBuilder::new(g)
                 .literal_separator(false)
                 .build()
-                .map_err(|e| Refusal::Store(format!("team.redact {g:?}: {e}")))?;
+                .map_err(|e| Refusal::Store(format!("{} {g:?}: {e}", crate::NEVER_FILES)))?;
             set.add(glob);
         }
         set.build().map_err(|e| Refusal::Store(e.to_string()))?
@@ -230,7 +244,7 @@ pub fn build(
     let label_res = (input.redact_labels.iter())
         .map(|r| {
             regex::Regex::new(r)
-                .map_err(|e| Refusal::Store(format!("team.redact_labels {r:?}: {e}")))
+                .map_err(|e| Refusal::Store(format!("{} {r:?}: {e}", crate::NEVER_WORDS)))
         })
         .collect::<Result<Vec<_>, _>>()?;
     let clean = |text: &str, max: usize| -> String {
@@ -395,12 +409,31 @@ pub fn build(
             commits.push((n.valid_from, sha.to_owned()));
         }
     };
-    // Those it made, and those that hold what it wrote whoever committed it (CH2); a `probable`
-    // one is a guess and stays here.
+    // T133-003: a commit whose every changed file is kept out (`team.redact`) is not named.
+    let redacted = |n: &hae_knowledge::Node| -> Result<bool, Refusal> {
+        let mut files: Vec<String> =
+            serde_json::from_value(n.extra[hae_knowledge::OTHER_FILES_KEY].clone())
+                .unwrap_or_default();
+        for (e, file, o) in around(n.id)? {
+            if o && e.relation == Relation::Touches
+                && let Some(path) = file.key.strip_prefix("file:")
+            {
+                files.push(path.to_owned());
+            }
+        }
+        Ok(!files.is_empty() && files.iter().all(|p| globs.is_match(p)))
+    };
+    // Those it made, and those that hold what it wrote whoever committed it (CH2). A `probable` one
+    // is a guess and stays here, unless some of the chat's lines are proven in it (AR1): then its id
+    // goes, and only that. One guessed from a file kept out of the record (`team.redact`) stays.
     for (e, n, o) in &near {
         if *o && e.relation == Relation::Produced && n.kind == NodeKind::Commit {
             facts = true;
-            if e.trust != hae_knowledge::Trust::Proposed {
+            let partly = hae_knowledge::prov::partly(&e.extra).is_some() && {
+                let paths = hae_knowledge::prov::guessed_paths(&e.extra);
+                !paths.is_empty() && paths.iter().all(|p| path_ok(p))
+            };
+            if (e.trust != hae_knowledge::Trust::Proposed || partly) && !redacted(n)? {
                 commit(n);
             }
         }
@@ -414,6 +447,7 @@ pub fn build(
             if o && e.relation == Relation::Contains
                 && n.kind == NodeKind::Commit
                 && (session.valid_from..=end).contains(&n.valid_from)
+                && !redacted(&n)?
             {
                 commit(&n);
             }

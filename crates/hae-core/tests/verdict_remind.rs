@@ -38,7 +38,7 @@ fn evidence(events: &[AgentEvent]) -> Evidence {
 
 fn last_user(request: &ChatRequest) -> String {
     match request.messages.last() {
-        Some(Message::User { content }) => content.clone(),
+        Some(Message::User { content, .. }) => content.clone(),
         other => panic!("not a user message: {other:?}"),
     }
 }
@@ -156,8 +156,8 @@ async fn no_reminder_by_default() {
 /// change, gets its one.
 #[tokio::test]
 async fn a_subagent_gets_no_reminder() {
-    let task = json!({"description": "Edit", "subagent_type": "explore", "prompt": "Edit it."})
-        .to_string();
+    let task =
+        json!({"description": "Edit", "subagent_type": "scout", "prompt": "Edit it in this project."}).to_string();
     let mut h = Harness::start(
         vec![
             calls(&[("t", "task", &task)]),
@@ -170,7 +170,7 @@ async fn a_subagent_gets_no_reminder() {
         json!({
             "permission": "allow",
             "verify": {"remind": true},
-            "agent": {"explore": {"mode": "subagent", "description": "Edits."}},
+            "agent": {"scout": {"mode": "subagent", "description": "Edits."}},
         }),
     )
     .await;

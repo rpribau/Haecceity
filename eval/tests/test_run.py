@@ -1,6 +1,8 @@
 """Unit tests of eval/run.py that need no model: `python3 -m unittest discover -s eval/tests`."""
 
 import argparse
+import contextlib
+import io
 import json
 import sys
 import unittest
@@ -27,6 +29,27 @@ class SummarizeEventsTest(unittest.TestCase):
         self.assertEqual(s["prompt_tokens"], 600)
         self.assertEqual(s["end"], "completed")
         self.assertIsNone(s["verdict"], "a stream before protocol 4 has no verdict")
+
+    def test_subagent_counters_on_a_captured_stream(self):
+        # Captured from `hae run --format json --auto` (0.3.2) against a local mock server with `subagents.per_turn` 2:
+        # two `task` calls in one step, then a third that the limit refused.
+        s = run.summarize_events((FIXTURES / "subagents_events.jsonl").read_text().splitlines())
+        self.assertEqual((s["task_calls"], s["children"], s["subagent_tool_calls"]), (3, 2, 2))
+        self.assertEqual((s["child_tokens"], s["child_cached_tokens"]), (8080, 2048))
+        self.assertEqual((s["prompt_tokens"], s["cached_tokens"]), (8000, 3072), "the caller's own requests only")
+        self.assertEqual((s["needs_input"], s["cap_refusals"]), (1, 1))
+        self.assertEqual([c["status"] for c in s["child_runs"]], ["needs_input", "completed"])
+        self.assertEqual(s["child_runs"][1], {"agent": "explore", "status": "completed", "by": "model", "steps": 2,
+                                              "calls": 1, "seconds": 0, "tokens": 4040, "cached": 1024})
+
+    def test_only_a_task_call_counts_as_a_cap_refusal(self):
+        refused = "task: the subagents of this turn used 200,000 tokens (the limit). Do the rest yourself."
+        batch = f'<task agent=\\"explore\\" status=\\"refused\\">\\n{refused}\\n</task>\\n' * 2
+        lines = [f'{{"type": "tool_call_started", "call": {{"id": "{i}", "name": "{n}"}}}}\n'
+                 f'{{"type": "tool_call_finished", "call_id": "{i}", "output": "{o}"}}'
+                 for i, n, o in (("a", "task", batch), ("b", "read", refused))]
+        s = run.summarize_events("\n".join(lines).splitlines())
+        self.assertEqual((s["cap_refusals"], s["children"], s["child_runs"]), (2, 0, []))
 
     def test_the_verdict_is_recorded_and_tabled(self):
         lines = ['{"type": "subagent", "event": {"type": "turn_verdict", "verdict": {"evidence": "failing"}}}',
@@ -79,6 +102,24 @@ class CheckVisibleTest(unittest.TestCase):
         self.assertEqual(json.loads(run.hae_config(args, 25))["model"], "moonshotai/kimi-k3.1-pro")
         args.provider = "nvidia"
         self.assertEqual(json.loads(run.hae_config(args, 25))["model"], "nvidia/moonshotai/kimi-k3.1-pro")
+
+
+class ExploreTasksTest(unittest.TestCase):
+    IDS = ["explore-py-callers", "explore-py-questions"]
+
+    def test_they_are_a_tier_of_their_own_and_their_checks_hold(self):
+        tasks = run.load_tasks([], "explore")
+        self.assertEqual([t["id"] for t in tasks], self.IDS)
+        self.assertFalse(set(self.IDS) & {t["id"] for t in run.load_tasks([])}, "the base suite is unchanged")
+        with contextlib.redirect_stdout(io.StringIO()):
+            self.assertTrue(run.verify(tasks))
+
+    def test_explore_is_on_unless_the_config_file_says_off(self):
+        task = run.load_tasks(self.IDS[:1])[0]
+        args = argparse.Namespace(model="m", env_file="/x/.env", config=None)
+        self.assertEqual(json.loads(run.hae_config(args, 40, task))["subagents"], {"explore": "on"})
+        args.config = run.EVAL / "fixtures/subagents/off.json"
+        self.assertEqual(json.loads(run.hae_config(args, 40, task))["subagents"], {"explore": "off"})
 
 
 class DeepMergeTest(unittest.TestCase):

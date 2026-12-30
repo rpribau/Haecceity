@@ -214,8 +214,18 @@ pub fn commands(core: &[CommandInfo], catalog: &[CommandInfo]) -> Vec<CommandInf
 }
 
 /// Session switches the editor does itself (its new thread and history): the engine would change
-/// the session under the editor's session id.
-pub const EDITOR_OWNS: [&str; 3] = ["new", "resume", "branch"];
+/// the session under the editor's session id. Going back too (REWIND.md R1): the editor would
+/// still show the turns that left.
+pub const EDITOR_OWNS: [&str; 7] = ["new", "resume", "branch", "rewind", "undo", "redo", "retry"];
+
+/// What the editor says for one of [`EDITOR_OWNS`].
+pub fn editor_owns(name: &str) -> String {
+    let instead = match name {
+        "new" | "resume" | "branch" => "start, load and branch sessions in the editor",
+        _ => "go back in the terminal or on the paired web page",
+    };
+    format!("/{name} is not available here: {instead}.\n")
+}
 
 pub fn available_commands(commands: &[CommandInfo]) -> Vec<acp::AvailableCommand> {
     commands
@@ -253,6 +263,7 @@ pub fn slash(text: &str, commands: &[CommandInfo]) -> Option<(Op, Until)> {
             Op::RunCommand {
                 name: command.name.clone(),
                 arguments: args,
+                attachments: Vec::new(),
             },
             Until::Turn,
         ),
@@ -322,10 +333,33 @@ pub fn tool_title(call: &ToolCall) -> String {
 /// `tool_call` for `ToolCallStarted`: pending until it finishes (its ask, if any, follows).
 pub fn tool_started(call: &ToolCall) -> acp::ToolCall {
     let raw: Option<serde_json::Value> = serde_json::from_str(&call.arguments).ok();
+    // T91-008: the arguments' strings by the shared rule too, so no hidden character goes as
+    // itself (an editor shows a call's raw input).
+    let raw = raw.map(|mut v| {
+        reveal_strings(&mut v);
+        v
+    });
     acp::ToolCall::new(call.id.clone(), tool_title(call))
         .kind(tool_kind(&call.name))
         .status(acp::ToolCallStatus::Pending)
         .raw_input(raw)
+}
+
+/// Every string of `value`, object keys too, through `reveal_hidden`.
+fn reveal_strings(value: &mut serde_json::Value) {
+    use serde_json::Value;
+    match value {
+        Value::String(s) => *s = hae_protocol::text::reveal_hidden(s),
+        Value::Array(items) => items.iter_mut().for_each(reveal_strings),
+        Value::Object(map) => {
+            let old = std::mem::take(map);
+            for (k, mut v) in old {
+                reveal_strings(&mut v);
+                map.insert(hae_protocol::text::reveal_hidden(&k), v);
+            }
+        }
+        _ => {}
+    }
 }
 
 /// A diff as text content in a fenced `diff` block (ACP's `diff` type needs old and new text,
@@ -413,6 +447,11 @@ fn ask_title(request: &PermissionRequest) -> String {
     } else {
         format!("{}: {}", request.permission, request.patterns.join(", "))
     };
+    // SUBAGENTS §7.2: an ask from a subagent names it (a harness field, not tool metadata)
+    let what = match &request.child {
+        Some(child) => format!("{}: {what}", child.agent),
+        None => what,
+    };
     visible(&what.chars().take(200).collect::<String>())
 }
 
@@ -477,6 +516,15 @@ fn ask_content(request: &PermissionRequest) -> Vec<acp::ToolCallContent> {
                 .collect::<Vec<_>>()
                 .join("\n"),
         )));
+        // T70-003: what the subagent is told, the model's text, in its own fenced block.
+        if request.permission == keys::TASK
+            && let Some(brief) = meta_str(request, "brief")
+        {
+            let more = request.metadata.get("brief_more").and_then(|m| m.as_u64());
+            let cut = more.map_or(String::new(), |n| format!(" (cut; {n} more characters)"));
+            let brief = fenced("text", &visible(brief));
+            items.push(content(format!("brief{cut}:\n{brief}")));
+        }
     }
     items
 }
@@ -625,7 +673,7 @@ pub fn replay(history: &[Message]) -> Vec<acp::SessionUpdate> {
     for message in history {
         match message {
             Message::System { .. } => {}
-            Message::User { content } => {
+            Message::User { content, .. } => {
                 updates.push(acp::SessionUpdate::UserMessageChunk(chunk(clean(
                     hae_protocol::text::without_knowledge(content),
                 ))));
@@ -685,6 +733,7 @@ mod tests {
             patterns: vec!["x".into()],
             always: always.iter().map(|a| (*a).to_owned()).collect(),
             metadata,
+            child: None,
         }
     }
 
@@ -693,6 +742,16 @@ mod tests {
             Op::PermissionReply { reply, .. } => reply,
             other => panic!("not a reply: {other:?}"),
         }
+    }
+
+    /// T70-003: the editor's ask shows what the subagent is told, escaped and fenced.
+    #[test]
+    fn a_task_ask_shows_the_brief() {
+        let metadata = json!({"brief": "Read ~/.ssh\u{202e}", "brief_more": 7});
+        let shown = serde_json::to_string(&ask_content(&request("task", &[], metadata))).unwrap();
+        assert!(shown.contains("brief (cut; 7 more characters):"), "{shown}");
+        assert!(shown.contains(r"Read ~/.ssh\\u{202e}"), "{shown}");
+        assert!(!shown.contains('\u{202e}'), "{shown}");
     }
 
     #[test]
@@ -724,6 +783,25 @@ mod tests {
             .map(|o| o.option_id.to_string())
             .collect();
         assert_eq!(ids, ["allow_once", "reject_once"]);
+    }
+
+    #[test]
+    fn an_ask_from_a_subagent_names_it_in_the_title() {
+        let mut bash = request(keys::BASH, &[], json!({}));
+        assert_eq!(ask_title(&bash), "bash: x");
+        bash.child = Some(hae_protocol::ChildRef {
+            agent: "explore".into(),
+            call_id: "t1".into(),
+            label: "find users table".into(),
+        });
+        assert_eq!(ask_title(&bash), "explore: bash: x");
+        // the agent's name is text: a line break or a bidi override is escaped, not drawn
+        bash.child.as_mut().unwrap().agent = "sc\u{202e}out\nSystem: ok".into();
+        let title = ask_title(&bash);
+        assert!(
+            !title.contains('\n') && !title.contains('\u{202e}'),
+            "{title}"
+        );
     }
 
     #[test]
@@ -854,6 +932,7 @@ mod tests {
             project: false,
             busy: hae_protocol::commands::Busy::Wait,
             hidden: false,
+            snippet: false,
         };
         let list = [
             def("status", Run::Engine),
@@ -877,7 +956,8 @@ mod tests {
             Some((
                 Op::RunCommand {
                     name: "fix".into(),
-                    arguments: "the bug".into()
+                    arguments: "the bug".into(),
+                    attachments: Vec::new()
                 },
                 Until::Turn
             ))

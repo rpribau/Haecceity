@@ -50,13 +50,11 @@ fn fake_claude(fakes: &tempfile::TempDir) -> (std::path::PathBuf, String) {
         env!("CARGO_MANIFEST_DIR")
     );
     let claude = bin.join("claude");
-    std::fs::write(
+    hae_testkit::write_program(
         &claude,
         format!("#!/bin/sh\nexec python3 -I '{script}' \"$@\"\n"),
     )
     .unwrap();
-    use std::os::unix::fs::PermissionsExt;
-    std::fs::set_permissions(&claude, std::fs::Permissions::from_mode(0o755)).unwrap();
     let path_var = format!(
         "{}:{}",
         bin.display(),

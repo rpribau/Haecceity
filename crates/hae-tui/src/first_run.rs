@@ -300,11 +300,13 @@ impl Screen {
                     "key saved {}",
                     date(p.saved_at_ms.unwrap_or(self.setup.now * 1000) / 1000)
                 ),
-                Some(SetupKeySource::Config) => "key in your config".into(),
+                Some(SetupKeySource::Config) => "key in your settings file".into(),
                 Some(SetupKeySource::Env) => match p.key_vars.first() {
                     Some(var) => format!("key in {}", visible(var)),
                     None => "key in an env file".into(),
                 },
+                // A provider of your own that names no variable is used without a key.
+                None if p.key_vars.is_empty() => "no key saved".into(),
                 None => "needs a key".into(),
             };
             if self.setup.again && p.main && ready {
@@ -1229,7 +1231,11 @@ impl Screen {
             g,
             Mark::Run,
             "check",
-            &format!("asking {who} {}s", secs.max(1)),
+            &if theme::reader() {
+                format!("asking {who}")
+            } else {
+                format!("asking {who} {}s", secs.max(1))
+            },
         ));
         b.push(blank());
         if self.typed.is_some() {

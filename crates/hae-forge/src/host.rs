@@ -186,8 +186,8 @@ fn advice(rule: &HostRule) -> String {
         return "GitHub Enterprise on a private network is not supported.".to_owned();
     }
     format!(
-        "If it is your own Gitea, add \"allow_private\": true to forge.\"{}\" in your own config \
-         (~/.config/hae/hae.jsonc); a project's config cannot set it.",
+        "If it is your own Gitea, say so in the web page: Settings › Team and forges › {} (or Add \
+         your own Gitea) › It is on my own network. A project cannot say it for you.",
         auth::shown(&rule.host)
     )
 }
@@ -357,8 +357,9 @@ pub fn certificate_problem(e: &reqwest::Error) -> Option<String> {
     let host = e.url().map(authority).unwrap_or_default();
     let host = auth::shown(&host);
     let mut text = format!(
-        "{host}: its certificate is not trusted ({}). If it comes from your own authority, set \
-         forge.\"{host}\".ca_file to that authority's root certificate (PEM).",
+        "{host}: its certificate is not trusted ({}). If it comes from your own authority, \
+         give Haecceity that authority's root certificate (PEM) in the web page: Settings › Team \
+         and forges › {host} › It uses our own certificate.",
         auth::shown(&detail)
     );
     if detail.contains("CaUsedAsEndEntity") {
@@ -563,9 +564,9 @@ mod tests {
             .to_string();
         assert_eq!(
             e,
-            "git.home.arpa is a private name. If it is your own Gitea, add \"allow_private\": true \
-             to forge.\"git.home.arpa\" in your own config (~/.config/hae/hae.jsonc); a project's \
-             config cannot set it."
+            "git.home.arpa is a private name. If it is your own Gitea, say so in the web page: \
+             Settings › Team and forges › git.home.arpa (or Add your own Gitea) › It is on my own \
+             network. A project cannot say it for you."
         );
         let p = rule("10.0.0.5", None).unwrap();
         assert!(

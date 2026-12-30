@@ -5,6 +5,26 @@
     "license": "ISC"
   },
   {
+    "name": "@xterm/addon-fit",
+    "version": "0.11.0",
+    "license": "MIT"
+  },
+  {
+    "name": "@xterm/addon-unicode11",
+    "version": "0.9.0",
+    "license": "MIT"
+  },
+  {
+    "name": "@xterm/addon-web-links",
+    "version": "0.12.0",
+    "license": "MIT"
+  },
+  {
+    "name": "@xterm/xterm",
+    "version": "6.0.0",
+    "license": "MIT"
+  },
+  {
     "name": "Inter (font, src/fonts/)",
     "version": "Google Fonts v21",
     "license": "OFL-1.1"
@@ -78,11 +98,6 @@
     "name": "highlight.js",
     "version": "11.11.2",
     "license": "BSD-3-Clause"
-  },
-  {
-    "name": "html-url-attributes",
-    "version": "3.0.1",
-    "license": "MIT"
   },
   {
     "name": "inline-style-parser",
@@ -307,11 +322,6 @@
   {
     "name": "react-dom",
     "version": "19.3.1",
-    "license": "MIT"
-  },
-  {
-    "name": "react-markdown",
-    "version": "10.1.0",
     "license": "MIT"
   },
   {

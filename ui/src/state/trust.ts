@@ -123,7 +123,7 @@ export function facts(entry: TrustEntry): [string, string][] {
       add("excluded", s.exclude.length ? s.exclude.join(", ") : null);
       add("required", s.required ? "yes: the session fails without it" : null);
       add("oauth", s.oauth ? "signs in with OAuth" : null);
-      add("enabled", s.enabled ? null : "no (disabled in the config)");
+      add("enabled", s.enabled ? null : "no (turned off where it is defined)");
       break;
     }
     case "hook":

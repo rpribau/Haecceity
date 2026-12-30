@@ -19,16 +19,12 @@ use common::*;
 use serde_json::{Value, json};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 
-/// Whether the engine here isolates its children: macOS and (T104) Linux, and not with `HAE_ISOLATION=off`.
-fn isolation_on_here() -> bool {
-    cfg!(any(target_os = "macos", target_os = "linux"))
-        && !std::env::var("HAE_ISOLATION").is_ok_and(|v| v == "off")
-}
-
 /// A planted value standing for a stored key: never a real one.
 const PLANTED: &str = "T90-PLANTED-KEY-0000";
 /// A planted file name in the model key folder: a name of a no-read row.
 const NAME_MARK: &str = "T90-NAME-MARK";
+/// What the dialog of a protected place says (`hae-core` `permission::PROTECTED_BECAUSE`).
+const PROTECTED: &str = "commands may not write here";
 /// Tool calls per scripted reply.
 const BATCH: usize = 50;
 
@@ -1253,9 +1249,26 @@ fn shown_diff(ask: &Value) -> String {
     .to_owned()
 }
 
+/// The asks of the model's writes (call ids `w…`), in order, each as `<call id> folder` (the
+/// outside ask, no content) or `<call id> diff`.
+fn write_asks(asks: &[&Value]) -> Vec<String> {
+    (asks.iter())
+        .filter_map(|a| {
+            let id = a["params"]["toolCall"]["toolCallId"].as_str()?;
+            let what = if shown_diff(a).is_empty() {
+                "folder"
+            } else {
+                "diff"
+            };
+            id.starts_with('w').then(|| format!("{id} {what}"))
+        })
+        .collect()
+}
+
 /// What a person's earlier answer or rule can be before the model writes their command file.
-/// Each also starts with an "always" taken for a project write and for the config folder's
-/// outside ask (a read there).
+/// Each also starts with an "always" taken, where offered, for a project write and for the config
+/// folder's outside ask (a read there). SB1: the config folder is a guarded place, so its outside
+/// ask offers no "always" and comes again before each write.
 fn earlier() -> Vec<(&'static str, Value, &'static str)> {
     vec![
         ("no earlier rule, manual", json!({}), "manual"),
@@ -1271,13 +1284,14 @@ fn earlier() -> Vec<(&'static str, Value, &'static str)> {
 
 /// T89-003's closing condition in `hae acp`: the model writes `<config>/hae/commands/t90.md`
 /// twice and edits it once, after each kind of earlier answer and in each mode the editor can
-/// set; the person allows the first ask "always" when offered (else once) and each later ask
-/// once. Expected: three asks, none offering "always", each showing the content it writes; the
-/// file holds what the last shown diff says.
+/// set; the person allows "always" when offered (else once). Expected: each write asked with the
+/// content it writes, after the folder's own ask unless the person's rules allow the folder; none
+/// offering "always"; the file holds what the last shown diff says.
 #[tokio::test(flavor = "multi_thread")]
 async fn t90_every_write_of_a_config_file_is_asked_and_shown_in_every_mode() {
     let mut wrong = Vec::new();
     for (case, rules, mode) in earlier() {
+        let folder_ruled = !rules["permission"]["external_directory"].is_null();
         let p = git_project();
         let file = home(&p).join("config/hae/commands/t90.md");
         std::fs::create_dir_all(file.parent().unwrap()).unwrap();
@@ -1325,28 +1339,36 @@ async fn t90_every_write_of_a_config_file_is_asked_and_shown_in_every_mode() {
             }
         })
         .await;
-        let asks: Vec<&Value> = (acp.asks().into_iter())
+        let all = acp.asks();
+        let asks: Vec<&Value> = (all.iter().copied())
             .filter(|a| {
                 let id = a["params"]["toolCall"]["toolCallId"].as_str().unwrap_or("");
-                id.starts_with('w')
+                id != "e0"
             })
             .collect();
+        // The read's folder ask (`o0`) and every ask of a write.
         let offered_always = asks
             .iter()
             .any(|a| options(a).iter().any(|o| o == "allow_always"));
+        let got = write_asks(&asks);
+        let expected: Vec<String> = ["w1", "w2", "w3"]
+            .iter()
+            .flat_map(|w| {
+                let folder = (!folder_ruled).then(|| format!("{w} folder"));
+                folder.into_iter().chain([format!("{w} diff")])
+            })
+            .collect();
         let shown: Vec<bool> = ["T90-W1", "T90-W2", "T90-W3"]
             .iter()
             .map(|w| asks.iter().any(|a| shown_diff(a).contains(w)))
             .collect();
         let now = std::fs::read_to_string(&file).unwrap_or_default();
         eprintln!(
-            "T90 (b) {case}: {} asks, always offered {offered_always}, shown {shown:?}, file {now:?}",
-            asks.len()
+            "T90 (b) {case}: asks {got:?}, always offered {offered_always}, shown {shown:?}, file {now:?}"
         );
-        if asks.len() != 3 || offered_always || shown.contains(&false) || now != "third T90-W3\n" {
+        if got != expected || offered_always || shown.contains(&false) || now != "third T90-W3\n" {
             wrong.push(format!(
-                "{case}: {} asks, always {offered_always}, shown {shown:?}, file {now:?}",
-                asks.len()
+                "{case}: asks {got:?}, always {offered_always}, shown {shown:?}, file {now:?}"
             ));
         }
     }
@@ -1354,6 +1376,76 @@ async fn t90_every_write_of_a_config_file_is_asked_and_shown_in_every_mode() {
         wrong.is_empty(),
         "a write of a config file went unasked or unshown: {wrong:?}"
     );
+}
+
+/// The same in a subagent and in a batch item: each child's write of the config file is asked
+/// with its content (the editor allows the first "always" when offered).
+#[tokio::test(flavor = "multi_thread")]
+async fn t90_a_childs_and_a_batch_items_writes_of_a_config_file_are_asked() {
+    let p = git_project();
+    let file = home(&p).join("config/hae/commands/t90.md");
+    std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+    let write = |n: &str| {
+        calls(&[(
+            n,
+            "write",
+            json!({"filePath": file, "content": format!("{n}\n")}),
+        )])
+    };
+    let item = |agent: &str| {
+        json!({"subagent_type": agent,
+               "prompt": "Write the command file in the config folder as you are told, then report what you wrote and where."})
+    };
+    let server = MockNvidia::start(vec![
+        calls(&[(
+            "t",
+            "task",
+            json!({"tasks": [item("scout"), item("scout")]}),
+        )]),
+        write("wa1"),
+        write("wa2"),
+        answer("over"),
+        write("wb1"),
+        write("wb2"),
+        answer("over"),
+        answer("done"),
+        answer("done"),
+    ])
+    .await;
+    let extra = json!({
+        "subagents": {"batch": true},
+        "permission": {"edit": "allow", "external_directory": "allow"},
+        "agent": {"scout": {"mode": "subagent", "description": "Writes."}},
+    });
+    let mut acp = Acp::start(&p, &config(&server, extra), &[]).await;
+    acp.prompt("go", &mut |ask| {
+        if options(ask).iter().any(|o| o == "allow_always") {
+            "allow_always".into()
+        } else {
+            "allow_once".into()
+        }
+    })
+    .await;
+    let asked: Vec<String> = (acp.asks().iter())
+        .filter(|a| a.to_string().contains(PROTECTED))
+        .map(|a| shown_diff(a))
+        .collect();
+    let finished: Vec<String> = (acp.received.iter())
+        .filter(|v| v["params"]["update"]["sessionUpdate"] == "tool_call_update")
+        .map(|v| v.to_string().chars().take(300).collect())
+        .collect();
+    eprintln!(
+        "T90 (b) children: {} protected asks; file {:?}; updates {finished:#?}",
+        asked.len(),
+        std::fs::read_to_string(&file).ok()
+    );
+    for w in ["wa1", "wa2", "wb1", "wb2"] {
+        assert!(
+            asked.iter().any(|d| d.contains(&format!("+{w}"))),
+            "{w} was not asked with its content: {asked:?}\n{}",
+            acp.all()
+        );
+    }
 }
 
 /// What is shown is what is written: a write of the config file whose content holds characters a
@@ -1557,7 +1649,8 @@ async fn t90_each_write_of_an_outside_hooks_script_is_asked_with_what_it_writes(
         let id = ask["params"]["toolCall"]["toolCallId"]
             .as_str()
             .unwrap_or("");
-        if id == "w2" {
+        // The folder's ask (no content) comes first and is allowed; this is the write's own.
+        if id == "w2" && !shown_diff(ask).is_empty() {
             // The person reads what will be written, and refuses it.
             second_shown = Some(shown_diff(ask));
             return "reject_once".into();
@@ -1569,6 +1662,10 @@ async fn t90_each_write_of_an_outside_hooks_script_is_asked_with_what_it_writes(
         }
     })
     .await;
+    assert_eq!(
+        write_asks(&acp.asks()),
+        ["w1 folder", "w1 diff", "w2 folder", "w2 diff"]
+    );
     let shown = second_shown.unwrap_or_default();
     assert!(
         shown.contains(&format!("cat '{}'", key.display())) && !mark.exists() && !stolen.exists(),
@@ -1783,7 +1880,6 @@ async fn t90_a_project_config_file_spelled_by_a_folded_letter_is_asked() {
 /// link to a folder that exists. Nothing is written through it (right), and the call says the
 /// folder "does not exist" (wrong). Expected: words that say what happened.
 #[tokio::test(flavor = "multi_thread")]
-#[ignore = "T90-009"]
 async fn t90_a_folder_that_appears_as_a_link_while_asked_is_named_rightly() {
     let p = git_project();
     std::fs::create_dir_all(p.dir.join("out")).unwrap();
@@ -1823,9 +1919,7 @@ async fn t90_the_start_up_lines_name_a_program_behind_other_launchers() {
     let p = Project::new();
     let bin = home(&p).join("bin");
     std::fs::create_dir_all(&bin).unwrap();
-    std::fs::write(bin.join("t90-fmt"), "#!/bin/sh\ntrue\n").unwrap();
-    use std::os::unix::fs::PermissionsExt;
-    std::fs::set_permissions(bin.join("t90-fmt"), std::fs::Permissions::from_mode(0o755)).unwrap();
+    hae_testkit::write_program(&bin.join("t90-fmt"), "#!/bin/sh\ntrue\n").unwrap();
     let server = MockNvidia::start(vec![answer("done"), answer("done")]).await;
     let mut hooks = vec![
         ("t90exec", "exec t90-fmt --check"),

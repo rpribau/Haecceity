@@ -1,0 +1,28 @@
+---
+source: crates/hae-tui/src/tests/attach.rs
+expression: "frame(&mut s, 40, 24, false)"
+---
+
+
+
+
+
+
+  /attach
+
+  1   panel/shots/320-before.png
+                                116 KB
+  2   panel/    214 files · in the map
+  3   docs/PANEL.md               2 KB
+  4   https://example.org/retry-after
+                    read when you send
+  5   logs/build.log
+           5.3 MB · the first 50 KB go
+
+  /attach drop 2 removes one
+  /attach clear removes all
+
+    attached 5 things · /attach lists
+             them
+▌ Ask · / commands · @ files or subag…
+  manual · sonnet-5.6 · high       hae

@@ -2,22 +2,19 @@
 // Settings); no rail, no status bar. The chat stays mounted while another place is open, so its scroll and draft
 // survive. Landmarks of UI.md §6.8, F6 / Shift+F6 between regions (D12), ⌘K / Ctrl+K for the palette, and one polite
 // live region that says when a turn ends or the mode changes (never the streamed text).
-import "../theme.css";
-import "../base.css";
-import "./layout.css";
-import "../render/render.css";
-import "./controls.css";
-import { useEffect, useRef, useState } from "react";
-import { app, commandFor, MODE_WORDS, type AppState } from "../state/app";
-import { emptyChat, trustWaiting } from "../state/slot";
+import { memo, useEffect, useRef, useState } from "react";
+import { app, commandFor, MODE_WORDS, OFFERED, type AppState } from "../state/app";
+import { settingsData } from "../pages/settings/data";
+import { places } from "../state/places";
+import { emptyChat, onlyWords, trustWaiting } from "../state/slot";
 import { connection, slot, useStore, type ConnectionState } from "../state/store";
 import { visible } from "../text/visible";
 import { controller } from "../start";
-import { Composer } from "./Composer";
-import { Connection } from "./Connection";
+import { Composer, KeyHints } from "./Composer";
+import { Connection, ShellUnread } from "./Connection";
 import { Header, PlaceHeader } from "./Header";
 import { CardHost } from "../dialogs/Cards";
-import { Pairing } from "../dialogs/FirstRun";
+import { Pairing, Updated } from "../dialogs/FirstRun";
 import { openPage, pages, type Page } from "../state/dialogs";
 import { Icon } from "../icons/Icon";
 import { palette } from "./Palette";
@@ -29,6 +26,21 @@ import { StatusStack } from "./StatusStack";
 import { Toasts } from "./Toasts";
 import { Transcript } from "./Transcript";
 import { ChatSheetHost } from "../dialogs/ChatSheets";
+import { PlaceSheetHost } from "../dialogs/PlaceSheets";
+import { Dock, useNarrow } from "../terminal/Dock";
+import { CornerButton } from "../terminal/Tabs";
+import { TermSheetHost } from "../terminal/Sheets";
+import { focusTerminal, hide, terminals, toggle } from "../terminal/state";
+import type { Combo } from "../terminal/frame";
+import { viewer } from "../render/Picture";
+import { ViewerHost } from "./Viewer";
+import { FolderChooserHost } from "./FolderChooser";
+import { inApp } from "../wire/app";
+
+// Drawn again when something of theirs changes, not at every word of an answer.
+const Side = memo(Sidebar);
+const Status = memo(StatusStack);
+const Editor = memo(Composer);
 
 const WAITING: Record<ConnectionState["status"], string> = {
   unpaired: "Not paired.",
@@ -37,6 +49,8 @@ const WAITING: Record<ConnectionState["status"], string> = {
   ready: "",
   reconnecting: "Reconnecting…",
   closed: "Disconnected.",
+  stopped: "", // the line above says it
+  outdated: "",
 };
 
 /** What the map holds, for the empty chat's one sentence (`/knowledge`, read once per new chat; null when the store
@@ -64,6 +78,7 @@ function Stage({ state, waiting, known }: { state: ConnectionState; waiting: num
   if (state.status === "ready") {
     return (
       <div className="empty-state empty-ready">
+        <ShellUnread />
         <h2 className="hero">{state.project ? visible(state.project.name) : "This project"}</h2>
         {known && (
           <p className="known">
@@ -97,6 +112,7 @@ function Stage({ state, waiting, known }: { state: ConnectionState; waiting: num
     );
   }
   if (state.status === "unpaired") return <Pairing message={state.message} />;
+  if (state.end) return null; // the line above the chat says it
   return (
     <div className="empty-state">
       <p className="working">
@@ -108,19 +124,20 @@ function Stage({ state, waiting, known }: { state: ConnectionState; waiting: num
 }
 
 /** F6 regions in order: the sidebar, the open place (transcript, the open ask or card question inside it, status
- * stack, composer). */
+ * stack, composer), the terminals under it. */
 const REGIONS = [
   'nav[aria-label="Chats and places"]',
   'main[aria-label="Transcript"]',
   "section.ask",
   'section[aria-label="Status"]',
   'form[aria-label="Composer"] textarea',
+  "#tm-pane",
   "main.place",
 ];
 
 function moveRegion(back: boolean) {
   const nodes = REGIONS.map((q) => document.querySelector<HTMLElement>(q)).filter(
-    (n): n is HTMLElement => n !== null && n.offsetParent !== null,
+    (n): n is HTMLElement => n !== null && n.offsetParent !== null && !n.closest("[inert]"),
   );
   if (!nodes.length) return;
   // The innermost region holding the focus (the ask sits inside the transcript).
@@ -130,6 +147,7 @@ function moveRegion(back: boolean) {
   });
   const n = nodes.length;
   const next = at < 0 ? nodes[back ? n - 1 : 0]! : nodes[(at + (back ? n - 1 : 1)) % n]!;
+  if (next.id === "tm-pane") return focusTerminal(true);
   if (!next.hasAttribute("tabindex") && !/^(TEXTAREA|INPUT|BUTTON|A)$/.test(next.tagName)) next.tabIndex = -1;
   next.focus();
 }
@@ -157,6 +175,7 @@ function Place({ page }: { page: Exclude<Page, "chat"> }) {
       onKeyDown={(e) => e.key === "Escape" && !e.defaultPrevented && openPage(null)}
     >
       <PlaceHeader title={PLACE_TITLE[page]} />
+      {inApp && <Connection />}
       <div className="place-body">
         <div className="place-inner">
           {page === "review" && <Review />}
@@ -173,13 +192,21 @@ function Place({ page }: { page: Exclude<Page, "chat"> }) {
 export function App() {
   const state = useStore(connection, (s) => s);
   const view = useStore(slot, (s) => s);
+  // The slot for what stands around the transcript: the same object while only words of the answer arrive.
+  const calm = useRef(view);
+  if (!onlyWords(calm.current, view)) calm.current = view;
   const ui = useStore(app, (s: AppState) => s);
   const open = useStore(pages, (s) => s);
   const paletteOpen = useStore(palette, (s) => s.open);
   const ready = state.status === "ready";
   const [said, setSaid] = useState("");
+  const docked = useStore(terminals, (s) => s.open);
+  const offered = useStore(terminals, (s) => s.info !== null);
+  const narrow = useNarrow();
   const last = useRef({ busy: view.busy, mode: view.mode });
-  const known = useKnown(ready, emptyChat(view.blocks) && !view.busy, view.sessionId);
+  // A chat with no folder has no map to ask.
+  const noFolder = useStore(places, (s) => s.noFolder);
+  const known = useKnown(ready && !noFolder, emptyChat(view.blocks) && !view.busy, view.sessionId);
 
   useEffect(() => {
     const before = last.current;
@@ -193,6 +220,10 @@ export function App() {
       if (e.key === "F6") {
         e.preventDefault();
         moveRegion(e.shiftKey);
+      } else if (e.ctrlKey && (e.key === "`" || e.code === "Backquote")) {
+        // By place too: on many keyboards ` is a dead accent. Not over an open question.
+        e.preventDefault();
+        if (!document.querySelector('dialog[open], [aria-modal="true"]')) void toggle();
       } else if ((e.metaKey || e.ctrlKey) && !e.altKey && !e.shiftKey && e.key.toLowerCase() === "k") {
         e.preventDefault();
         palette.setState({ open: true });
@@ -206,57 +237,75 @@ export function App() {
     return () => document.removeEventListener("keydown", onKey);
   }, []);
 
+  // Switched on or off in Settings: what this connection offers is from before.
+  const allowed = useStore(settingsData, (s) => s.host && OFFERED.map((key) => s.host!.rows.find((r) => r.key === key)?.value).join()) ?? undefined;
+  const allowedBefore = useRef(allowed);
+  useEffect(() => {
+    if (allowed === undefined) return;
+    if (allowedBefore.current !== undefined && allowedBefore.current !== allowed) controller?.renew();
+    allowedBefore.current = allowed;
+  }, [allowed]);
+  // At the narrow width the terminals cover the chat, so a picture and they are never open together (§6.5).
+  const looking = useStore(viewer, (s) => s.at !== null);
+  useEffect(() => {
+    if (looking && docked && narrow) hide(false);
+  }, [looking, docked, narrow]);
+  const onCombo = (combo: Combo) => {
+    if (combo === "ctrl+`") void toggle();
+    else if (combo === "cmd+k") palette.setState({ open: true });
+    else moveRegion(combo === "shift+f6");
+  };
+
   const chat = open.page === "chat";
   return (
     <div className="shell" data-connection={state.status}>
       {ui.panel === "sessions" && <div className="sheet-scrim" aria-hidden="true" onClick={() => app.setState({ panel: null })} />}
-      <Sidebar ready={ready} project={state.project?.name} />
+      <Side ready={ready} project={state.project?.name} />
       <div className="stage" hidden={!chat}>
-        <Header title={view.title} ready={ready} />
-        <Connection />
-        <Transcript
-          blocks={view.blocks}
-          pending={view.pending}
-          todos={view.todos}
-          offline={!ready}
-          card={view.busy ? null : view.card}
-          empty={<Stage state={state} waiting={trustWaiting(view)} known={known} />}
-          notes={!!view.sessionId && ui.commands.some((c) => c.name === "note")}
-        />
-        <div className="dock">
-          <div className="dock-inner">
-            <StatusStack slot={view} />
-            <CardHost pending={view.pending} busy={view.busy} />
-            <div className="composer-wrap">
-              {ui.panel === "model" && <ModelPicker models={ui.models} settings={view.settings} />}
-              {ui.panel === "agent" && <AgentPicker agents={ui.agents} current={view.settings?.agent} />}
-              {ui.panel === "mode" && <ModeMenu mode={view.mode} yolo={ui.yoloAllowed} />}
-              <Composer slot={view} ready={ready} />
+        <div className="tm-chat" inert={docked && narrow}>
+          <Header title={view.title} ready={ready} />
+          <Connection />
+          {state.status === "outdated" && state.end?.end === "version" ? (
+            <main className="transcript" aria-label="Transcript">
+              <Updated end={state.end} />
+            </main>
+          ) : (
+            <Transcript
+              blocks={view.blocks}
+              pending={view.pending}
+              todos={view.todos}
+              steering={view.steering}
+              offline={!ready}
+              card={view.busy ? null : view.card}
+              empty={<Stage state={state} waiting={trustWaiting(view)} known={known} />}
+              notes={!!view.sessionId && ui.commands.some((c) => c.name === "note")}
+            />
+          )}
+          <div className="dock">
+            <div className="dock-inner">
+              <Status slot={calm.current} />
+              <CardHost pending={view.pending} busy={view.busy} />
+              <div className="composer-wrap">
+                {ui.panel === "model" && <ModelPicker models={ui.models} settings={view.settings} />}
+                {ui.panel === "agent" && <AgentPicker agents={ui.agents} current={view.settings?.agent} />}
+                {ui.panel === "mode" && <ModeMenu mode={view.mode} yolo={ui.yoloAllowed} />}
+                <Editor slot={calm.current} ready={ready} />
+              </div>
+              <KeyHints busy={view.busy} />
             </div>
-            <p className="key-hints">
-              <span>
-                <kbd>↵</kbd> send
-              </span>
-              <span>
-                <kbd>⇧↵</kbd> new line
-              </span>
-              <span>
-                <kbd>/</kbd> commands
-              </span>
-              <span>
-                <kbd>⇧⇥</kbd> next mode
-              </span>
-              <span>
-                <kbd>Esc</kbd> stop
-              </span>
-            </p>
           </div>
+          {offered && <CornerButton />}
         </div>
+        {offered && <Dock offline={!ready} onCombo={onCombo} />}
       </div>
       {!chat && <Place key={open.page} page={open.page as Exclude<Page, "chat">} />}
       <Toasts />
       <ChatSheetHost />
-      {paletteOpen && <PaletteView commands={ui.commands} onClose={() => palette.setState({ open: false })} />}
+      <PlaceSheetHost />
+      <FolderChooserHost />
+      <ViewerHost />
+      <TermSheetHost />
+      {paletteOpen && <PaletteView commands={ui.commands} onClose={() => palette.setState({ open: false, only: null })} />}
       <div className="visually-hidden" aria-live="polite">
         {state.message ?? said}
       </div>

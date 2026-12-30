@@ -1,0 +1,16 @@
+{
+  "s1": {
+    "seq": 8,
+    "busy": false,
+    "blocks": [
+      "user: why is the queue <b>full</b>? + image queue.png (picture), file notes.md, url example.com refused: the page did not answer",
+      "assistant: The picture shows",
+      "steer: only the parser",
+      "assistant: Only the parser, then."
+    ],
+    "pending": [],
+    "todos": 0,
+    "trust_waiting": 0,
+    "waiting": []
+  }
+}

@@ -1,0 +1,23 @@
+/* The terminal's own document (TERMINAL-PANE.md §12.2): nothing but the emulator. Its colours are sent by the page. */
+html,
+body,
+#t {
+  height: 100%;
+  margin: 0;
+  overflow: hidden;
+}
+
+.xterm {
+  height: 100%;
+}
+
+/* xterm.css paints this one black: it would show as a strip under the last whole row. */
+.xterm .xterm-viewport {
+  background-color: transparent;
+}
+
+/* hae serve stopped: every letter in one quiet ink, still read (notes/TM0.md, proposal 17). */
+.over .xterm-rows,
+.over .xterm-rows * {
+  color: var(--quiet) !important;
+}

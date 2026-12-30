@@ -62,6 +62,8 @@ async fn start(dir: &Path, config: LoadedConfig) -> Harness {
         trust_screen: true,
         config_write: true,
         config_reload: None,
+        snippet_ask: false,
+        uploads: Default::default(),
         web: None,
         knowledge: None,
         team: None,

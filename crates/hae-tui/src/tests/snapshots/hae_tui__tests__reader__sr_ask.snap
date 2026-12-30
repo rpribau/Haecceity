@@ -1,0 +1,28 @@
+---
+source: crates/hae-tui/src/tests/reader.rs
+expression: frame(&mut s)
+---
+                                                                                
+                                                                                
+                                                                                
+                                                                                
+                                                                                
+                                                                                
+                                                                                
+                                                                                
+                                                                                
+                                                                                
+                                                                                
+                                                                                
+                                                                                
+                                                                                
+                                                                                
+                                                                                
+You: Publish the crate.                                                         
+read Cargo.toml: ok                                                             
+always would allow, for this chat:                                              
+| cargo publish *                                                               
+Question: run "cargo publish"? Choices: 1 once, 2 always, 3 no.                 
+                                                                                
+Status: manual, nemotron-3-ultra-550b-a55b, high, 1 waits                       
+> Waiting for your answer: 1, 2 or 3.

@@ -24,7 +24,7 @@ fn last_user(request: &hae_provider::ChatRequest) -> String {
         .iter()
         .rev()
         .find_map(|m| match m {
-            Message::User { content } => Some(content.clone()),
+            Message::User { content, .. } => Some(content.clone()),
             _ => None,
         })
         .unwrap()
@@ -40,6 +40,7 @@ async fn double_interrupt_does_not_cancel_the_queued_prompt() {
             AgentEvent::TextDelta { .. } => vec![
                 Op::UserInput {
                     text: "second".into(),
+                    attachments: Vec::new(),
                 },
                 Op::Interrupt,
                 Op::Interrupt,

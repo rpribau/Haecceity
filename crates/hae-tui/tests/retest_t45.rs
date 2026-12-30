@@ -43,6 +43,7 @@ fn ask(query: &str, hosts: &[&str]) -> AppState {
             patterns: vec![query.into()],
             always: vec!["*".into()],
             metadata: json!({ "query": query, "hosts": hosts }),
+            child: None,
         },
     });
     s

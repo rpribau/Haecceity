@@ -61,6 +61,18 @@ pub enum TeamCommand {
         #[arg(long)]
         json: bool,
     },
+    /// Write the team's board, as this machine has it, as one HTML file that any browser opens.
+    /// It holds what the forge and the team repository show their readers, nothing of a chat.
+    Export {
+        /// One repository's cards only (`<owner>/<name>`); every repository's when absent.
+        repository: Option<String>,
+        /// The file to write; `hae-board-<team>-<day>.html` in this folder when absent.
+        #[arg(long, value_name = "FILE")]
+        out: Option<PathBuf>,
+        /// Replace the file when it is already there.
+        #[arg(long)]
+        force: bool,
+    },
     /// Build a session's work record from this project's knowledge store, show it, and publish
     /// it after you say yes (headless runs never publish by themselves).
     Publish {
@@ -249,9 +261,7 @@ fn data_dir() -> Result<PathBuf> {
 /// The configured team (`team.repository`).
 fn configured(loaded: &LoadedConfig) -> Result<TeamPaths> {
     let Some(remote) = loaded.config.team.repository.as_deref() else {
-        bail!(
-            "no team is configured: set `team.repository` in your config (after `hae team join`)"
-        );
+        bail!("no team yet: start or join one in the web page (Team), or run `hae team join`");
     };
     Ok(TeamPaths::new(&data_dir()?, remote))
 }
@@ -517,6 +527,25 @@ pub fn run(command: TeamCommand, loaded: &LoadedConfig) -> Result<ExitCode> {
                 print_status(&status);
             }
         }
+        TeamCommand::Export {
+            repository,
+            out,
+            force,
+        } => {
+            let board = hae_core::commands::export_board(
+                &loaded.config.team,
+                &data_dir()?,
+                repository.as_deref(),
+            )
+            .map_err(anyhow::Error::msg)?;
+            let out = out.unwrap_or_else(|| board.name.into());
+            write_export(&out, board.html.as_bytes(), force)?;
+            println!(
+                "wrote {} ({})",
+                visible(&out.display().to_string()),
+                board.said
+            );
+        }
         TeamCommand::Publish {
             session,
             yes,
@@ -666,6 +695,42 @@ pub fn run(command: TeamCommand, loaded: &LoadedConfig) -> Result<ExitCode> {
     Ok(ExitCode::SUCCESS)
 }
 
+/// Writes a file that is meant to be handed over (0644), never through a link and never over another file
+/// unless `force`: then the old one stays whole until the new one is.
+fn write_export(out: &std::path::Path, bytes: &[u8], force: bool) -> Result<()> {
+    let shown = visible(&out.display().to_string());
+    let there = std::fs::symlink_metadata(out).ok();
+    if let Some(there) = &there {
+        if !there.is_file() {
+            bail!("{shown} is a link or a folder: name another file with --out");
+        }
+        if !force {
+            bail!("{shown} is already there: --force replaces it, --out names another file");
+        }
+    }
+    let mut to = out.as_os_str().to_owned();
+    if there.is_some() {
+        to.push(format!(".{}.tmp", std::process::id()));
+    }
+    let to = PathBuf::from(to);
+    let mut options = std::fs::OpenOptions::new();
+    // `create_new` follows no link put there since.
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o644);
+    let mut file = options
+        .open(&to)
+        .with_context(|| format!("{shown} was not written"))?;
+    let written = (file.write_all(bytes)).and_then(|()| match to == out {
+        true => Ok(()),
+        false => std::fs::rename(&to, out),
+    });
+    if written.is_err() {
+        let _ = std::fs::remove_file(&to);
+    }
+    written.with_context(|| format!("{shown} was not written"))
+}
+
 /// After `init` by a person at a terminal (a session's child is refused in `main`): writes
 /// `team.repository` to the user config, as the page's start does, and says what it wrote. Only
 /// when no team is configured: it never replaces one. `false`: the person adds the line.
@@ -702,7 +767,7 @@ fn configure(loaded: &LoadedConfig, remote: &str, json: bool) -> bool {
 fn hint(loaded: &LoadedConfig, remote: &str, json: bool) {
     if !json && loaded.config.team.repository.as_deref() != Some(remote) {
         println!(
-            "set `\"team\": {{\"repository\": \"{}\"}}` in your user config so hae uses this team",
+            "set `\"team\": {{\"repository\": \"{}\"}}` in your settings file so hae uses this team",
             safe_url(remote)
         );
     }
@@ -780,7 +845,7 @@ fn status(loaded: &LoadedConfig, now: u64) -> Result<TeamStatus> {
 
 fn print_status(s: &TeamStatus) {
     let Some(team) = &s.team else {
-        println!("no team is configured (team.repository)");
+        println!("no team yet");
         return;
     };
     let name = if team.name.is_empty() {
@@ -850,7 +915,9 @@ fn publish_session(
     // As `hae knowledge chats` prints it.
     let session = session.strip_prefix("ses:").unwrap_or(session);
     if config.publish == "off" {
-        println!("team.publish is off: nothing is built");
+        println!(
+            "publishing is off (web page: Settings › Team and forges › At the end of a session): nothing is built"
+        );
         return Ok(ExitCode::SUCCESS);
     }
     let team = configured(loaded)?;
@@ -870,7 +937,7 @@ fn publish_session(
     let vocabulary = build::vocabulary(&team, now)?;
     let secrets = hae_core::commands::secrets_of(loaded);
     let history = extract_config(&loaded.config.knowledge, root, secrets.clone());
-    let ended = before_record(
+    let before = before_record(
         &project,
         &team_store(&team, now)?,
         &team,
@@ -893,15 +960,20 @@ fn publish_session(
         secrets: &secrets,
         vocabulary: vocabulary.as_ref(),
         scope: &scope,
-        ended: ended.as_ref(),
+        ended: before.as_ref().ok().and_then(Option::as_ref),
         now,
     };
-    let mut built = packet::build(&project, &input);
+    let mut built = match &before {
+        Ok(_) => packet::build(&project, &input),
+        Err(refusal) => Err(refusal.clone()),
+    };
     if let Ok(packet) = &mut built
         && no_card(&team, session)
     {
         (packet.cards).retain(|c| c.trust != hae_knowledge::Trust::Proposed);
     }
+    let partly = (built.as_ref().ok())
+        .and_then(|packet| hae_core::team::partly_said(&project, session, packet));
     drop(project);
     let packet = match built {
         Ok(p) => p,
@@ -940,6 +1012,12 @@ fn publish_session(
     };
     if !json || view {
         print!("{}", packet::view(&packet));
+        match partly {
+            // `--json`: stdout is the file alone.
+            Some(partly) if json => eprintln!("{partly}"),
+            Some(partly) => println!("{partly}"),
+            None => {}
+        }
     }
     if view {
         return Ok(ExitCode::SUCCESS);

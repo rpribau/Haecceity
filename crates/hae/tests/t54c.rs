@@ -274,21 +274,15 @@ async fn t54c_016_a_script_the_session_wrote_is_named_in_the_ask() {
 async fn t54c_017_the_claude_probe_has_no_controlling_terminal() {
     use portable_pty::{CommandBuilder, PtySize, native_pty_system};
     use std::io::Read;
-    use std::os::unix::fs::PermissionsExt;
     let p = Project::new();
     let bin = p.home.path().join(".local/bin");
     std::fs::create_dir_all(&bin).unwrap();
     let log = p.home.path().join("claude.tty");
     let fake = bin.join("claude");
-    std::fs::write(
-        &fake,
-        format!(
+    hae_testkit::write_program(&fake, format!(
             "#!/bin/sh\nps -o tty= -p $$ >> '{}'\n[ \"$1\" = --version ] && echo '2.1.0 (Claude Code)'\nexit 0\n",
             log.display()
-        ),
-    )
-    .unwrap();
-    std::fs::set_permissions(&fake, std::fs::Permissions::from_mode(0o755)).unwrap();
+        )).unwrap();
     let in_pty = |program: &str, args: &[&str]| {
         let pair = native_pty_system()
             .openpty(PtySize {
@@ -303,8 +297,9 @@ async fn t54c_017_the_claude_probe_has_no_controlling_terminal() {
         cmd.env("HAE_CONFIG_CONTENT", r#"{"provider":{"max_retries":0}}"#);
         cmd.cwd(&p.dir);
         cmd.env_clear();
-        // A fixed PATH: no real `claude` can ever start here.
+        // A fixed PATH, and the fake named: a debug `hae` with this HOME starts no other (T117-003).
         cmd.env("PATH", "/usr/bin:/bin");
+        cmd.env("CLAUDE_SUBSCRIPTION_DIRECTSDK_COMMAND", &fake);
         cmd.env("HOME", p.home.path());
         for (var, dir) in [
             ("XDG_CONFIG_HOME", "config"),

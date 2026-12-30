@@ -18,13 +18,20 @@ pub const DEFAULT_BASE_URL: &str = "https://integrate.api.nvidia.com/v1";
 pub const CONFIG_SCHEMA_VERSION: u32 = 1;
 
 /// The merged configuration (all layers applied).
-#[derive(Debug, Clone, Default, Deserialize)]
+#[derive(Debug, Clone, Default, Deserialize, serde::Serialize)]
 #[serde(default)]
 pub struct Config {
     /// T56-001: provider ids whose `base_url` a non-user layer set (filled by `load`, never read
     /// from a file); `provider_config` copies it into `ProviderConfig::foreign_base_url`.
     #[serde(skip)]
     pub foreign_base_urls: std::collections::BTreeSet<String>,
+    /// T143-002: provider ids whose address the settings page wrote (filled by `load`, never read
+    /// from a file); `provider_config` copies it into `ProviderConfig::page_address`.
+    #[serde(skip)]
+    pub page_addresses: std::collections::BTreeSet<String>,
+    /// The same for `web.server.url`.
+    #[serde(skip)]
+    pub web_page_address: bool,
     /// Schema version the file was written for; `None` means [`CONFIG_SCHEMA_VERSION`].
     pub version: Option<u32>,
     /// Main model id; `None` means [`DEFAULT_MODEL`]. Any id the provider serves.
@@ -83,10 +90,130 @@ pub struct Config {
     /// The isolation of the commands the agent runs (docs/design/SANDBOX-CHILDREN.md §4.5). Read
     /// from the person's layers only: a project layer's is dropped with a warning.
     pub isolation: IsolationConfig,
+    /// Subagents (docs/design/SUBAGENTS.md §9.4). Read from the person's layers only: a project
+    /// layer's is dropped with a warning (§5.1).
+    pub subagents: SubagentsConfig,
+    /// Terminals in the web page (docs/design/TERMINAL-PANE.md §10.4). Never read from a project
+    /// layer or a plugin; only the person's own file can turn them on.
+    pub terminal: TerminalConfig,
+    /// The folder chooser of a page in a browser (docs/design/SIDEBAR.md §6.3). Never read from a
+    /// project layer or a plugin; only the person's own file can turn it on.
+    pub folders: FoldersConfig,
+    /// The question about a newer version (docs/design/UPDATE.md §7.2). Never read from a project
+    /// layer or a plugin; only the person's own file can turn it on.
+    pub update: UpdateConfig,
+}
+
+/// `update`: whether Haecceity asks once a day whether a newer version is out.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, serde::Serialize)]
+#[serde(default)]
+pub struct UpdateConfig {
+    pub check: bool,
+}
+
+impl Default for UpdateConfig {
+    fn default() -> Self {
+        Self { check: true }
+    }
+}
+
+/// `terminal`: whether a paired page may open a shell of the person's account.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, serde::Serialize)]
+#[serde(default)]
+pub struct TerminalConfig {
+    pub enabled: bool,
+}
+
+impl Default for TerminalConfig {
+    fn default() -> Self {
+        Self { enabled: true }
+    }
+}
+
+/// `folders`: whether a paired page may walk the folders of this computer and open any as a project.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, serde::Serialize)]
+#[serde(default)]
+pub struct FoldersConfig {
+    pub browse: bool,
+}
+
+impl Default for FoldersConfig {
+    fn default() -> Self {
+        Self { browse: true }
+    }
+}
+
+/// `subagents` (SUBAGENTS SA0): what the harness decides about children. `load` clamps
+/// out-of-range values with a warning.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, serde::Serialize)]
+#[serde(default)]
+pub struct SubagentsConfig {
+    /// Whether the built-in `explore` is offered to the model (`[Q2]`).
+    pub explore: Offer,
+    /// Read-only children at once on a provider not in `parallel_by_provider` (1 to 8).
+    pub parallel: u32,
+    /// Read-only children at once per provider id; a user layer merges over the default.
+    #[serde(deserialize_with = "over_one_at_a_time")]
+    pub parallel_by_provider: BTreeMap<String, u32>,
+    /// The batch form of `task` (`tasks: [...]`).
+    pub batch: bool,
+    /// Children one turn may start (1 to 32).
+    pub per_turn: u32,
+    /// Tokens all children of one turn may use; 0 = no limit (`[Q8]`).
+    pub tokens_per_turn: u64,
+    /// Wall time per child in seconds; 0 = no limit.
+    pub seconds: u64,
+    /// Bytes of a child's report kept in the result (1,024 to 51,200).
+    pub result_bytes: u32,
+}
+
+impl SubagentsConfig {
+    /// `[Q4]`, `[Q9]`: one child at a time on NVIDIA (its request limit) and on the local
+    /// servers (they usually answer one request at a time).
+    pub const ONE_AT_A_TIME: [&'static str; 5] =
+        ["nvidia", "ollama", "lmstudio", "llamacpp", "vllm"];
+    pub const PARALLEL: std::ops::RangeInclusive<u32> = 1..=8;
+    pub const PER_TURN: std::ops::RangeInclusive<u32> = 1..=32;
+    pub const RESULT_BYTES: std::ops::RangeInclusive<u32> = 1_024..=51_200;
+}
+
+impl Default for SubagentsConfig {
+    fn default() -> Self {
+        Self {
+            explore: Offer::Auto,
+            parallel: 3,
+            parallel_by_provider: Self::ONE_AT_A_TIME
+                .iter()
+                .map(|id| ((*id).to_owned(), 1))
+                .collect(),
+            batch: false,
+            per_turn: 8,
+            tokens_per_turn: 200_000,
+            seconds: 600,
+            result_bytes: 8_192,
+        }
+    }
+}
+
+/// `parallel_by_provider` as written, over [`SubagentsConfig::ONE_AT_A_TIME`]'s entries.
+fn over_one_at_a_time<'de, D: Deserializer<'de>>(d: D) -> Result<BTreeMap<String, u32>, D::Error> {
+    let mut map = SubagentsConfig::default().parallel_by_provider;
+    map.extend(BTreeMap::<String, u32>::deserialize(d)?);
+    Ok(map)
+}
+
+/// `"auto"` (decided by the model's profile), `"on"` or `"off"`.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize, serde::Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Offer {
+    #[default]
+    Auto,
+    On,
+    Off,
 }
 
 /// `isolation` (SB0): on by default wherever the system offers it.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize, serde::Serialize)]
 #[serde(default)]
 pub struct IsolationConfig {
     /// `"on"` (the default) or `"off"`: the policy for every child the engine starts.
@@ -121,7 +248,7 @@ impl IsolationConfig {
 }
 
 /// `"on"` or `"off"`.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize, serde::Serialize)]
 #[serde(rename_all = "lowercase")]
 pub enum OnOff {
     #[default]
@@ -130,7 +257,7 @@ pub enum OnOff {
 }
 
 /// `mcp_catalog`: the web UI's "Add a server" (docs/design/V0.3.1.md §4).
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, serde::Serialize)]
 #[serde(default)]
 pub struct McpCatalogConfig {
     /// `false` hides the catalog and refuses its verbs (`disabled`).
@@ -149,7 +276,7 @@ impl Default for McpCatalogConfig {
 }
 
 /// The API a provider speaks.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize, serde::Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Dialect {
     /// OpenAI chat completions (`POST {base_url}/chat/completions`).
@@ -164,7 +291,7 @@ pub enum Dialect {
 
 /// Connection settings of one provider, resolved (`Config::provider_config`). As the
 /// top-level `provider` key: the default provider `nvidia`'s settings.
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Deserialize, serde::Serialize)]
 #[serde(default)]
 pub struct ProviderConfig {
     pub dialect: Dialect,
@@ -198,6 +325,21 @@ pub struct ProviderConfig {
     /// Only your own config files (and the built-in address) may point a stored key somewhere.
     #[serde(skip)]
     pub foreign_base_url: bool,
+    /// T143-002: the settings page wrote `base_url`: a key from the environment (or `env_file`) is
+    /// never sent there, only a key saved for that origin.
+    #[serde(skip)]
+    pub page_address: bool,
+    /// A provider of your own that names no variable (`api_key_env` absent, not `[]`): the key
+    /// saved for it in the key file is sent when there is one, else no key.
+    #[serde(skip)]
+    pub optional_key: bool,
+}
+
+impl ProviderConfig {
+    /// Whether a key may be set for this provider (a variable, a dotenv file or a saved one).
+    pub fn takes_key(&self) -> bool {
+        !self.api_key_env.is_empty() || self.env_file.is_some() || self.optional_key
+    }
 }
 
 impl Default for ProviderConfig {
@@ -216,20 +358,23 @@ impl Default for ProviderConfig {
             requests_per_minute: Some(30),
             settings: serde_json::Map::new(),
             foreign_base_url: false,
+            page_address: false,
+            optional_key: false,
         }
     }
 }
 
 /// One `providers.<id>` entry; every key optional, merged over the built-in or default values.
 /// No `env_file`: a key comes from the environment or a literal in your own config.
-#[derive(Debug, Clone, Default, Deserialize)]
+#[derive(Debug, Clone, Default, Deserialize, serde::Serialize)]
 #[serde(default)]
 pub struct ProviderEntry {
     pub dialect: Option<Dialect>,
     pub base_url: Option<String>,
     /// Literal key (normally `"{env:NAME}"`); wins over `api_key_env`.
     pub api_key: Option<String>,
-    /// Environment variable names tried in order; `[]` means the provider needs no key.
+    /// Environment variable names tried in order; `[]` means the provider needs no key. Absent on
+    /// a provider of your own: the key saved for it, if one is.
     pub api_key_env: Option<Vec<String>>,
     pub headers: Option<BTreeMap<String, String>>,
     pub connect_timeout_ms: Option<u64>,
@@ -242,7 +387,7 @@ pub struct ProviderEntry {
 }
 
 /// Per-model settings; `None` fields fall back to the built-in model table in `hae-provider`.
-#[derive(Debug, Clone, Default, Deserialize)]
+#[derive(Debug, Clone, Default, Deserialize, serde::Serialize)]
 #[serde(default)]
 pub struct ModelOverride {
     pub context_window: Option<u64>,
@@ -268,10 +413,13 @@ pub struct ModelOverride {
     pub reasoning: Option<String>,
     /// The model writes its reasoning inside `<think>…</think>` in the text.
     pub think_tags: Option<bool>,
+    /// 0.3.2: the model reads pictures (`true`: they are sent to it; `false`: it gets their
+    /// names). `None`: what the model data says, and no when it says nothing.
+    pub images: Option<bool>,
 }
 
 /// Where an agent can be selected.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize, serde::Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum AgentMode {
     /// Selectable as the main agent (Tab cycles).
@@ -284,7 +432,7 @@ pub enum AgentMode {
 
 /// An agent definition (JSON `agent.<name>`). Unset fields inherit from the built-in agent of
 /// the same name, then from global settings.
-#[derive(Debug, Clone, Default, Deserialize)]
+#[derive(Debug, Clone, Default, Deserialize, serde::Serialize)]
 #[serde(default)]
 pub struct AgentConfig {
     pub description: Option<String>,
@@ -302,10 +450,14 @@ pub struct AgentConfig {
     pub permission: PermissionConfig,
     pub hidden: bool,
     pub disable: bool,
+    /// SUBAGENTS SA0 (§2.4): `false` leaves `AGENTS.md`, `learned.md`, the `instructions` files
+    /// and the MCP servers' instructions out of this agent's system prompt. `None` is the
+    /// built-in agent's value, else `true`.
+    pub instructions: Option<bool>,
 }
 
 /// A custom slash command (JSON `command.<name>`).
-#[derive(Debug, Clone, Default, Deserialize)]
+#[derive(Debug, Clone, Default, Deserialize, serde::Serialize)]
 #[serde(default)]
 pub struct CommandConfig {
     /// Prompt template: `$ARGUMENTS`, `$1`..`$9`, `` !`shell` `` and `@path` are expanded.
@@ -314,10 +466,14 @@ pub struct CommandConfig {
     /// Run with this agent instead of the current one.
     pub agent: Option<String>,
     pub model: Option<String>,
+    /// 0.3.2: a prompt snippet of the person (`snippets/<name>.md`): text only, its `` !`shell` ``
+    /// stays text. Set by the loader, no config key (`[A8]` of ATTACH-STEER-IMAGES.md).
+    #[serde(skip)]
+    pub snippet: bool,
 }
 
 /// MCP server definition (JSON `mcp.<name>`), discriminated by `type`.
-#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Deserialize, serde::Serialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum McpServerConfig {
     /// Spawned child process speaking MCP over stdio.
@@ -353,7 +509,7 @@ pub enum McpServerConfig {
 }
 
 /// Keys every MCP server takes (MC1+MC2, RS4 §5.7).
-#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Deserialize, serde::Serialize)]
 #[serde(default)]
 pub struct McpServerOptions {
     /// Connect and first `tools/list`; default 15 s (or `timeout_ms`).
@@ -370,13 +526,33 @@ pub struct McpServerOptions {
     pub include: Vec<String>,
     /// Tools whose name matches one of these globs are hidden (after `include`).
     pub exclude: Vec<String>,
+    /// Offer its prompts as `/server:prompt` (0.3.2); a project layer may only turn it off.
+    pub prompts: bool,
+    /// Offer its resources in the `@` list and to the agent (0.3.2); as `prompts`.
+    pub resources: bool,
     /// OAuth sign-in settings of a remote server (MC6); all optional.
     pub oauth: McpOAuthConfig,
 }
 
+impl Default for McpServerOptions {
+    fn default() -> Self {
+        Self {
+            startup_timeout_ms: None,
+            tool_timeout_ms: None,
+            max_output_chars: None,
+            required: false,
+            include: Vec::new(),
+            exclude: Vec::new(),
+            prompts: true,
+            resources: true,
+            oauth: McpOAuthConfig::default(),
+        }
+    }
+}
+
 /// `mcp.<name>.oauth` (MC6): how `hae mcp login` registers and what it asks for. Without
 /// any of them hae registers dynamically when the authorization server allows it.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize, serde::Serialize)]
 #[serde(default)]
 pub struct McpOAuthConfig {
     /// A client registered by you with the authorization server (used when it does not take
@@ -420,7 +596,7 @@ impl McpServerConfig {
 }
 
 /// When a hook runs (docs/design/V0.1-EXTENSIONS.md §B4).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, serde::Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum HookEvent {
     SessionStart,
@@ -443,7 +619,7 @@ impl HookEvent {
 
 /// A hook (JSON `hooks.<id>`): a `sh -c` command that gets a JSON object on stdin and decides
 /// with its exit code (2 blocks, appends or continues).
-#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Deserialize, serde::Serialize)]
 pub struct HookConfig {
     pub event: HookEvent,
     pub command: String,
@@ -646,8 +822,30 @@ impl<'de> Deserialize<'de> for PermissionConfig {
     }
 }
 
+/// ST2: the rules as the file writes them, `{permission: {pattern: action}}`. A permission that
+/// comes back after another one is merged into its first place, so the order between two
+/// permissions is not kept: the host decides a rule change from the file's own text, never from
+/// this (shown only).
+impl serde::Serialize for PermissionConfig {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        let mut out = serde_json::Map::new();
+        for rule in &self.0.0 {
+            let entry = out
+                .entry(rule.permission.clone())
+                .or_insert_with(|| serde_json::Value::Object(Default::default()));
+            if let serde_json::Value::Object(patterns) = entry {
+                patterns.insert(
+                    rule.pattern.clone(),
+                    serde_json::to_value(rule.action).map_err(serde::ser::Error::custom)?,
+                );
+            }
+        }
+        out.serialize(serializer)
+    }
+}
+
 /// `compaction` section.
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Deserialize, serde::Serialize)]
 #[serde(default)]
 pub struct CompactionConfig {
     /// Auto-compact when the context is nearly full.
@@ -669,7 +867,7 @@ impl Default for CompactionConfig {
 }
 
 /// Global tool-output truncation limits.
-#[derive(Debug, Clone, Copy, Deserialize)]
+#[derive(Debug, Clone, Copy, Deserialize, serde::Serialize)]
 #[serde(default)]
 pub struct ToolOutputConfig {
     pub max_lines: usize,
@@ -686,7 +884,7 @@ impl Default for ToolOutputConfig {
 }
 
 /// TUI preferences.
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Deserialize, serde::Serialize)]
 #[serde(default)]
 pub struct TuiConfig {
     /// `"dark"`, `"light"` or `"auto"` (`None` = auto: `COLORFGBG`, else dark); any other
@@ -697,6 +895,9 @@ pub struct TuiConfig {
     /// `"reduced"`: the seconds update every 5 s and text arrives a line at a time; `"full"` or
     /// `None` = full (`HAE_REDUCED_MOTION=1` also reduces it). Other values warn (§3.5).
     pub motion: Option<String>,
+    /// For a screen reader (0.3.2): nothing moves by itself, each answer is written once, an ask is
+    /// one line.
+    pub screen_reader: bool,
     /// Show reasoning blocks expanded.
     pub show_thinking: bool,
     /// Action name → comma-separated key alternatives (`"none"` disables), merged over defaults.
@@ -714,6 +915,7 @@ impl Default for TuiConfig {
             theme: None,
             ascii: None,
             motion: None,
+            screen_reader: false,
             show_thinking: true,
             keybinds: BTreeMap::new(),
             mouse: true,
@@ -723,7 +925,7 @@ impl Default for TuiConfig {
 }
 
 /// Front-end preferences shared by the web page and the TUI (UIB1).
-#[derive(Debug, Clone, Default, Deserialize)]
+#[derive(Debug, Clone, Default, Deserialize, serde::Serialize)]
 #[serde(default)]
 pub struct UiConfig {
     /// Starred model ids, in the order they were starred: the model pickers list them first.
@@ -732,7 +934,7 @@ pub struct UiConfig {
 }
 
 /// Self-improvement settings (docs/design/V0.1-EXTENSIONS.md §B6).
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Deserialize, serde::Serialize)]
 #[serde(default)]
 pub struct LearnConfig {
     /// Append one line of failure counts per turn to `<state_dir>/learn/ledger.jsonl`, read by
@@ -747,7 +949,7 @@ impl Default for LearnConfig {
 }
 
 /// Evidence trace and verdict settings (docs/design/V0.2-ROADMAP.md §B4).
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Deserialize, serde::Serialize)]
 #[serde(default)]
 pub struct VerifyConfig {
     /// Write the evidence trace `<data_dir>/traces/<session>.jsonl`: counts, classes, paths and
@@ -794,7 +996,7 @@ impl Default for VerifyConfig {
 
 /// The knowledge core (docs/design/KNOWLEDGE-CORE.md §5.6). A project layer may only add
 /// `exclude` globs, trim `languages` and turn `git` off; every other key is the user's.
-#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Deserialize, serde::Serialize)]
 #[serde(default)]
 pub struct KnowledgeConfig {
     /// The store, the `knowledge` tool and the `<knowledge_map>` block.
@@ -804,7 +1006,8 @@ pub struct KnowledgeConfig {
     /// The longest `knowledge` tool answer, in characters.
     pub tool_max_chars: usize,
     /// Languages whose symbols are extracted (`rust`, `typescript`, `javascript`, `python`, `go`,
-    /// `bash`, `swift`, `c`, `cpp`, `csharp`, `markdown`); other files are `File` nodes only.
+    /// `bash`, `swift`, `c`, `cpp`, `csharp`, `java`, `kotlin`, `ruby`, `php`, `markdown`); other
+    /// files are `File` nodes only.
     pub languages: Vec<String>,
     /// Extra project-relative globs the walk skips.
     pub exclude: Vec<String>,
@@ -842,6 +1045,10 @@ impl Default for KnowledgeConfig {
                 "c",
                 "cpp",
                 "csharp",
+                "java",
+                "kotlin",
+                "ruby",
+                "php",
                 "markdown",
             ]
             .map(String::from)
@@ -861,7 +1068,7 @@ impl Default for KnowledgeConfig {
 
 /// `knowledge.chats` (CHATS-IN-ONTOLOGY.md §10.3): on by default, since a person working alone
 /// gets the chats in the map (the owner's ruling); nothing here leaves the machine.
-#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Deserialize, serde::Serialize)]
 #[serde(default)]
 pub struct ChatsConfig {
     /// Chats on the map. `false`: no chat row is written, the rows there are deleted at the
@@ -901,7 +1108,7 @@ impl Default for ChatsConfig {
 
 /// `knowledge.model`: the optional model tier (§3.2). It runs only with a person present (TUI,
 /// web UI), never in `hae run`, `--auto`, plan mode or a subagent.
-#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Deserialize, serde::Serialize)]
 #[serde(default)]
 pub struct KnowledgeModelConfig {
     /// `"turn_end"` (one call after each qualifying turn) or `"off"`.
@@ -927,7 +1134,7 @@ impl Default for KnowledgeModelConfig {
 /// `team`: the team knowledge core (docs/design/KNOWLEDGE-CORE-2.md §5.3 to §5.5, §7, §8.3).
 /// Every key is the user's own: a project layer cannot set any (a repository cannot make a
 /// person publish).
-#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Deserialize, serde::Serialize)]
 #[serde(default)]
 pub struct TeamConfig {
     /// The remote of the team knowledge repository; `None`: no team (0.3.0 has one team per
@@ -968,7 +1175,7 @@ pub struct TeamConfig {
 /// everything a team shares of a chat is off until the person turns it on. `share` counts only
 /// from the person's own config file: the loader drops it from every other layer (a project,
 /// a plugin, `HAE_CONFIG`, `HAE_CONFIG_CONTENT`, the CLI) and from every layer under a session.
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, serde::Serialize)]
 #[serde(default)]
 pub struct TeamChatsConfig {
     /// `"off"` (default), `"notes"`, `"excerpts"`: one gesture per piece, never automatic.
@@ -1025,7 +1232,7 @@ impl Default for TeamConfig {
 }
 
 /// `forge.<host>`: one forge (docs/design/KNOWLEDGE-CORE-2.md §9).
-#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize, serde::Serialize)]
 #[serde(default)]
 pub struct ForgeConfig {
     /// `github`, `gitlab`, `gitea`, `azure_devops`; `None`: GitHub for `github.com`.
@@ -1045,7 +1252,7 @@ pub struct ForgeConfig {
 }
 
 /// Extension discovery settings (docs/design/V0.1-EXTENSIONS.md §B0).
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Deserialize, serde::Serialize)]
 #[serde(default)]
 pub struct ExtensionsConfig {
     /// Read agents and commands from the project's `.hae/`, `.opencode/` and `.claude/`
@@ -1055,7 +1262,7 @@ pub struct ExtensionsConfig {
 }
 
 /// Skill discovery settings (docs/design/V0.1-EXTENSIONS.md §B2).
-#[derive(Debug, Clone, Default, Deserialize)]
+#[derive(Debug, Clone, Default, Deserialize, serde::Serialize)]
 #[serde(default)]
 pub struct SkillsConfig {
     /// Extra skill roots, searched after the built-in ones: absolute, `~`-expanded, or relative
@@ -1065,7 +1272,7 @@ pub struct SkillsConfig {
 }
 
 /// Plugin settings (docs/design/V0.1-EXTENSIONS.md §B5).
-#[derive(Debug, Clone, Default, Deserialize)]
+#[derive(Debug, Clone, Default, Deserialize, serde::Serialize)]
 #[serde(default)]
 pub struct PluginsConfig {
     /// Extra plugin directories, each applied just before the layer that lists it: absolute,
@@ -1083,7 +1290,7 @@ impl Default for ExtensionsConfig {
 }
 
 /// LSP diagnostics after `edit`/`write` (docs/design/V0.1-EXTENSIONS.md §B7).
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Deserialize, serde::Serialize)]
 #[serde(default)]
 pub struct LspConfig {
     /// Master switch; off by default (each edit waits for the server).
@@ -1105,7 +1312,7 @@ impl Default for LspConfig {
 }
 
 /// `lsp.servers.<id>`; `None` keeps the built-in's value.
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Deserialize, serde::Serialize)]
 #[serde(default)]
 pub struct LspServerConfig {
     pub enabled: bool,

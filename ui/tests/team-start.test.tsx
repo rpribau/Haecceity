@@ -138,11 +138,11 @@ describe("the start page against the mock wire", () => {
   it.each([
     ["no_repository", "A team follows work in a git repository", "Invited to a team? Join it"],
     ["no_remote", "This repository has no remote", "git remote add origin <address>"],
-    ["unsupported_forge", "Teams do not work on gitlab.com", "If gitlab.com is a Gitea, it needs an entry in your config first"],
+    ["unsupported_forge", "Teams do not work on gitlab.com", "If gitlab.com is your own Gitea, add it to your forges first"],
     ["enterprise", "GitHub Enterprise is not supported for teams", "github.acme.example"],
-    ["not_signed_in", "Start a team for acme/tamarind", "hae forge login github.com"],
+    ["not_signed_in", "Start a team for acme/tamarind", "Sign in to github.com firstThe team's files go to the forge as you.Sign in"],
     ["ready", "Start a team for acme/tamarind", "Look at this repository"],
-    ["configured", "Join the team your config names", "Look at this team"],
+    ["configured", "Join the team your settings name", "Look at this team"],
   ] as const)("%s: one important thing, and its action", async (state, title, words) => {
     const mock = await open({ state });
     expect(heading()).toBe(title);
@@ -194,7 +194,7 @@ describe("the start page against the mock wire", () => {
     expect(mock.teamStart!.sent).toEqual(["/team", `/team start ${SUGGESTED} --plan`]);
     expect(heading()).toBe("Start the team team-knowledge");
     const steps = [...document.querySelectorAll(".ts-step")];
-    expect(steps.map((s) => s.querySelector(".ts-where")!.textContent)).toEqual(["On this machine", "On this machine", "On github.com", "In your config"]);
+    expect(steps.map((s) => s.querySelector(".ts-where")!.textContent)).toEqual(["On this machine", "On this machine", "On github.com", "In your settings"]);
     expect(steps[2]!.textContent).toContain("people/alice/identity.json.sig");
     expect(document.body.textContent).toContain("github.com/acme/tamarind: its sessions build work records");
     expect(document.querySelector(".ts-not")!.textContent).toContain("Nobody is invited or given access.");
@@ -246,7 +246,7 @@ describe("the start page against the mock wire", () => {
     await act(async () => button("Look at this team")!.click());
     await until(() => heading().startsWith("Join the team"), "the join plan");
     expect(mock.teamStart!.sent.at(-1)).toBe(`/team join ${SUGGESTED} --plan`);
-    expect([...document.querySelectorAll(".ts-where")].map((w) => w.textContent)).not.toContain("In your config");
+    expect([...document.querySelectorAll(".ts-where")].map((w) => w.textContent)).not.toContain("In your settings");
   });
 
   it("join by address: an address is needed; the fingerprint goes with the plan", async () => {

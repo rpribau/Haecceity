@@ -1,0 +1,23 @@
+---
+source: crates/hae-knowledge/tests/lang2.rs
+expression: "symbols(&batch).join(\"\\n\")"
+---
+sym:Rakefile::stoke  function
+sym:lib/ember.rb::Ember  namespace
+sym:lib/ember.rb::Ember::light  method
+sym:lib/ember/flame.rb::Ember  namespace
+sym:lib/ember/flame.rb::Ember::Flame  class
+sym:lib/ember/flame.rb::Ember::Flame::avivar_ñ  method
+sym:lib/ember/flame.rb::Ember::Flame::burn  method
+sym:lib/ember/flame.rb::Ember::Flame::hot?  method
+sym:lib/ember/flame.rb::Ember::Flame::initialize  method
+sym:lib/ember/flame.rb::Ember::Flame::kindle  method
+sym:lib/ember/flame.rb::Ember::Flame::make  method
+sym:lib/ember/kindling.rb::Ember::Kindling  class
+sym:lib/ember/kindling.rb::Ember::Kindling::initialize  method
+sym:lib/ember/kindling.rb::Ember::Kindling::light  method
+sym:spec/flame_spec.rb::burns  test
+sym:test/flame_test.rb::FlameTest  class
+sym:test/flame_test.rb::FlameTest::helper  method
+sym:test/flame_test.rb::FlameTest::it is hot  test
+sym:test/flame_test.rb::FlameTest::test_burns  test

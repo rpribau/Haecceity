@@ -15,7 +15,7 @@ const LIGHTNING: &str = "nvidia/nemotron-3.5-lightning-30b-a3b";
 fn reminders(messages: &[Message]) -> usize {
     messages
         .iter()
-        .filter(|m| matches!(m, Message::User { content } if content.contains(REMINDER)))
+        .filter(|m| matches!(m, Message::User { content, .. } if content.contains(REMINDER)))
         .count()
 }
 
@@ -35,7 +35,7 @@ async fn announced_intent_gets_one_reminder_then_the_turn_ends() {
     assert_eq!(reminders(&requests[1].messages), 1);
     assert!(matches!(
         requests[1].messages.last(),
-        Some(Message::User { content }) if content.starts_with("<system-reminder>")
+        Some(Message::User { content, .. }) if content.starts_with("<system-reminder>")
     ));
 }
 
@@ -168,7 +168,7 @@ async fn empty_answer_gets_one_reminder_and_the_loop_continues() {
     );
     assert!(matches!(
         requests[1].messages.last(),
-        Some(Message::User { content }) if content.contains("was empty")
+        Some(Message::User { content, .. }) if content.contains("was empty")
     ));
     assert_eq!(reminder_kinds(&events), vec![ReminderKind::EmptyAnswer]);
 }
@@ -202,7 +202,7 @@ async fn markup_answer_gets_the_function_calling_reminder() {
     assert_eq!(requests.len(), 2);
     assert!(matches!(
         requests[1].messages.last(),
-        Some(Message::User { content })
+        Some(Message::User { content, .. })
             if content.contains("function-calling interface") && content.contains("not as text")
     ));
     assert_eq!(reminder_kinds(&events), vec![ReminderKind::Markup]);

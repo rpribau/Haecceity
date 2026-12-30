@@ -1,6 +1,6 @@
 # M1: offline verdict replay (go / no-go)
 
-**Go: every M1 threshold of `../design/V0.2-ROADMAP.md` §C holds; the stop rule does not
+**Go: every M1 threshold of the V0.2 roadmap, §C, holds; the stop rule does not
 apply.** One qualification a reader must weigh: 4 of the 11 benchmark FAILs counted for the first threshold are
 `no_change` only because an event stream cannot see files written by interpreter code; without them the count is 7 of
 19, still at or above 6 (§"What the numbers rest on").
@@ -9,11 +9,11 @@ apply.** One qualification a reader must weigh: 4 of the 11 benchmark FAILs coun
 **Cost:** zero API calls: only stored transcripts are read. **Command:**
 
 ```sh
-python3 eval/verdict_replay.py --rows bench/results/tb21-seq bench/results/tb21-seq-retry eval/results
+python3 eval/verdict_replay.py --rows <benchmark-run> <benchmark-retry> eval/results
 ```
 
-run against the untracked result directories of the main checkout (`bench/results/`, `eval/results/`; read only). It
-replays every `events.jsonl` with `nemo trace replay --json` (56 benchmark streams, Harbor's copies under `harbor/`
+run against the untracked result directories of the main checkout (the benchmark's results and `eval/results/`; read only). It
+replays every `events.jsonl` with `nemo trace replay --json` (56 benchmark streams, the Harbor copies
 skipped, the retry's `dna-insert` replacing the first run's: 55 tasks; 483 eval streams, `_archive/` included) and
 joins the verdict with the ground truth: `result.txt` `result=`/`end=` for the benchmark, `results.json`
 `status`/`end`/`tool_calls` for the eval runs. Each eval task's `protected` list from today's

@@ -438,6 +438,8 @@ fn for_model_frames_cuts_whole_groups_and_caps() {
         "{cut}"
     );
     assert!(!cut.contains("(cut)"));
+    // T119-011: one is "1 group".
+    assert!(!cut.contains("1 groups"), "{cut}");
     // Smaller than the frame: a hard cut, exactly at the cap.
     let tiny = for_model(&a, 120);
     assert_eq!(tiny.chars().count(), 120);
@@ -1269,4 +1271,36 @@ fn a_repository_and_a_card_across_projects() {
         .collect();
     assert_eq!(got, [("two", "ses:two"), ("one", "ses:one")]);
     assert_eq!(sessions[0].trust, "confirmed");
+}
+
+/// T119-006: a card nothing has described says so.
+#[test]
+fn a_card_nothing_described_says_it_was_not_read() {
+    let (s, _d) = store();
+    let key = "card:github.com/acme/shop#999";
+    let card = NewNode {
+        key: key.into(),
+        kind: NodeKind::Card,
+        label: key.into(),
+        text: String::new(),
+        origin: Origin::Det,
+        source: "fixture".into(),
+        confidence: 1.0,
+        evidence: Evidence::default(),
+        valid_from: 1,
+        extra: json!({}),
+        trust: Trust::Structural,
+        author: None,
+        packet: None,
+    };
+    s.apply(
+        Batch {
+            nodes: vec![card],
+            ..Batch::default()
+        },
+        400,
+    )
+    .unwrap();
+    let said = for_human(&ask(&s, json!({"action": "open", "name": key})));
+    assert!(said.contains("not read from the forge"), "{said}");
 }

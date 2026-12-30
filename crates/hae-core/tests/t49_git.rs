@@ -10,7 +10,6 @@
 
 mod common;
 
-use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
@@ -48,8 +47,8 @@ impl Hostile {
     fn program(&self, name: &str) -> String {
         let path = self.bin.join(name);
         let marker = self.marks.join(name);
-        std::fs::write(&path, format!("#!/bin/sh\ntouch '{}'\n", marker.display())).unwrap();
-        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+        hae_testkit::write_program(&path, format!("#!/bin/sh\ntouch '{}'\n", marker.display()))
+            .unwrap();
         path.display().to_string()
     }
 
@@ -98,9 +97,8 @@ impl Hostile {
             "post-index-change",
         ] {
             let program = self.program(&format!("{tag}-hook-{hook}"));
-            std::fs::copy(&program, dir.join(hook)).unwrap();
-            std::fs::set_permissions(dir.join(hook), std::fs::Permissions::from_mode(0o755))
-                .unwrap();
+            let body = std::fs::read(&program).unwrap();
+            hae_testkit::write_program(&dir.join(hook), body).unwrap();
         }
         dir
     }

@@ -279,6 +279,15 @@ describe("the map's labels (T46-007)", () => {
         const lines = v.concepts.flatMap((l, i) => (l.a === "history:." || l.b === "history:." ? [`link:${i}`] : []));
         expect(hovered.slice(0, lines.length + 1).map((s) => s.id).sort()).toEqual(["history:.", ...lines].sort());
       });
+
+  it("leaves a concept's count directly under its name (T147-003)", () => {
+    const v = layout({ tree: fixtureTree().tree, chain: [], sel: null, path: null, narrow: false });
+    const cam = fitCam(v, v.frame, 900, H, 50)!;
+    const P = new Map(v.placed.map((p) => [p.key, { x: p.x, y: p.y }]));
+    const spots = labelSpots(v, P, cam, { name: label, sub: () => "55 inside", link: () => "", on: () => true, first: () => false });
+    const out = settleLabels(spots, 900, H);
+    for (const s of spots.filter((s) => s.id.startsWith("sub:"))) expect(out.get(s.id)!.y, s.id).toBe(s.y);
+  });
 });
 
 describe("the chat's links into the map", () => {
@@ -491,7 +500,7 @@ describe("the explorer against the mock wire", () => {
   });
 
   it("shows the engine's error in words", async () => {
-    await connect({ knowledge: { error: "the knowledge core is off (knowledge.enabled: false)" } });
+    await connect({ knowledge: { error: "the knowledge core is off (the web page turns it on: Settings › Knowledge and chats)" } });
     const root = await mount(<KnowledgeTab />);
     await settle();
     expect(root.querySelector('[role="alert"]')?.textContent).toContain("the knowledge core is off");

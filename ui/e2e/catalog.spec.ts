@@ -23,8 +23,12 @@ const addRow = (page: Page) => page.locator('[data-row="mcp-add"]');
 const heading = (page: Page) => page.getByRole("heading", { level: 2 });
 const addButton = (page: Page) => page.getByRole("button", { name: /^Add this server/ });
 
+/** ST6m: Add a server opens its three ways; the registry is the first. */
+const fromRegistry = (page: Page) => page.getByRole("button", { name: /^From the registry/ });
+
 async function searchFor(page: Page, q: string) {
   await addRow(page).getByRole("button", { name: "Add a server" }).click();
+  await fromRegistry(page).click();
   await expect(heading(page)).toHaveText("Add a server");
   await page.getByRole("searchbox", { name: "Search server names" }).fill(q);
   await page.getByRole("button", { name: "Search", exact: true }).click();
@@ -45,7 +49,7 @@ async function readToEnd(page: Page) {
 
 test("Connections: the entry right under the list, a registry server with its origin and Remove", async ({ page }) => {
   await open(page, { added: [{ local: "weather", name: "org.example/weather" }] });
-  await expect(page.locator(".lede")).toContainText("Add one from the MCP Registry here, any other in a terminal");
+  await expect(page.locator(".lede")).toContainText("Servers that give the agent more tools.");
   const rows = page.locator(".sbody > [data-row], .sbody > .sblock");
   await expect(rows.nth(0)).toHaveAttribute("id", /servers/);
   await expect(rows.nth(1)).toHaveAttribute("data-row", "mcp-add");
@@ -78,6 +82,7 @@ test("search: nothing is asked until a submit; the standing line; the owner firs
   const mock = await open(page);
   const calls = mock.catalog!.calls;
   await addRow(page).getByRole("button", { name: "Add a server" }).click();
+  await fromRegistry(page).click();
   await expect(page.locator(".cat-standing")).toContainText("Searching sends your search words to registry.modelcontextprotocol.io");
   const box = page.getByRole("searchbox", { name: "Search server names" });
   await expect(box).toBeFocused();
@@ -101,7 +106,7 @@ test("search: nothing is asked until a submit; the standing line; the owner firs
   await expect(page.getByRole("heading", { level: 3, name: "Not addable from here · 3" })).toBeVisible();
   await expect(notAddable).toContainText("Its address is on a private network (10.0.0.5)");
   await expect(notAddable).toContainText("Issues\\r\\nX-Injected: yes");
-  await expect(page.locator(".cat-results")).toContainText("14 more need a program on this machine");
+  await expect(page.locator(".cat-results")).toContainText("14 more need a program on this computer");
   // Hover asks nothing (no prefetch of a recipe).
   await acme.hover();
   await page.waitForTimeout(300);
@@ -121,7 +126,7 @@ test("search refusals in words: no result, a token, the registry down (Try again
     [{ registry: "down" }, /registry.modelcontextprotocol.io did not answer in 15 s/, true],
     [{ registry: "limited" }, /asked to wait 120 s \(429\)/, true],
     [{ registry: "garbled" }, /not the registry's JSON/, true],
-    [{ registry: "off" }, /The catalog is off: "mcp_catalog": \{ "enabled": false \}/, false],
+    [{ registry: "off" }, /The registry is off: turn on "Look for servers in the registry"/, false],
     [{ unpaired: true }, /only a paired browser window a person reads can/, false],
   ];
   for (const [options, words, retry] of cases) {
@@ -153,10 +158,12 @@ test("recipe → add → Undo: where requests go, the variable by name, the entr
   await expect(page.locator(".cat-url")).toHaveText("https://mcp.acme.dev/mcp");
   await expect(page.locator(".cat-dest-s")).toHaveText("Nothing runs on your machine. Your requests and what the model sends go to mcp.acme.dev.");
   await expect(page.locator(".cat-pub")).toContainText("Acme Issues");
+  await expect(page.locator(".sbody")).toContainText("You type each value once, on the next page. It is kept as a secret and never shown again.");
+  await page.getByText("Use a variable of this computer").click();
   const field = page.getByRole("textbox", { name: "Environment variable" });
   await expect(field).toHaveValue("MCP_ACME_TOKEN");
   await expect(page.locator(".cat-input")).toContainText("Not set");
-  await expect(page.locator(".cat-consequence")).toHaveText("The value of $MCP_ACME_TOKEN is sent to mcp.acme.dev with every request.");
+  await expect(page.locator(".cat-consequence")).toHaveText("Its value is sent to mcp.acme.dev with every request.");
   await expect(page.getByRole("textbox", { name: "Name" })).toHaveValue("issues");
   await expect(page.locator(".cat-json")).toContainText('"issues": {');
   await expect(page.locator(".cat-json")).toContainText('"Authorization": "Bearer {env:MCP_ACME_TOKEN}"');
@@ -174,7 +181,16 @@ test("recipe → add → Undo: where requests go, the variable by name, the entr
   await expect(heading(page)).toHaveText("Added issues");
   expect(mock.catalog!.writes).toEqual(["add issues"]);
   await expect(page.locator(".lede")).toContainText(`It is in your MCP list, ${MCP_FILE}. New chats can use it; this chat goes on without it.`);
-  await expect(page.locator(".note")).toContainText("MCP_ACME_TOKEN is not set.");
+  // ST7a: its value is typed here, once, and is never drawn (W16).
+  const needs = page.getByRole("list", { name: "What issues needs" });
+  await expect(needs.locator("li")).toContainText("Not set");
+  await needs.getByRole("button", { name: "Add its value: Authorization" }).click();
+  await page.getByRole("textbox", { name: "The value of Authorization" }).fill("planted-mock-secret");
+  await page.getByRole("button", { name: "Save as a secret" }).click();
+  await expect(page.locator(".save-note")).toContainText("Kept as a secret. It is never shown again.");
+  await expect(needs.locator("li .st")).toHaveText("Set");
+  expect(mock.settingsHost!.secrets).toEqual([{ key: "mcp.issues.headers", name: "Authorization", length: 19 }]);
+  expect(await page.content()).not.toContain("planted-mock-secret");
   await expect(page.locator(".cat-json")).toContainText("{env:MCP_ACME_TOKEN}");
   await expect(page.getByRole("button", { name: "Copy the sign-in command" })).toHaveCount(0);
   await page.getByRole("button", { name: "Undo" }).click();
@@ -184,7 +200,7 @@ test("recipe → add → Undo: where requests go, the variable by name, the entr
   await expect(page.getByRole("heading", { level: 3, name: /servers with “issues”/ })).toBeVisible();
 });
 
-test("a server with no header: the sign-in command with Copy; New chat opens a chat; Connections lists it", async ({ page }) => {
+test("a server with no header: no sign-in command (ST6m, W15); New chat opens a chat; Connections lists it", async ({ page }) => {
   const mock = await open(page, { env: [] });
   await recipe(page, "weather", "org.example/weather");
   await expect(page.locator(".cat-noinputs")).toContainText("It needs no key.");
@@ -192,8 +208,8 @@ test("a server with no header: the sign-in command with Copy; New chat opens a c
   await readToEnd(page);
   await addButton(page).click();
   await expect(heading(page)).toHaveText("Added weather");
-  await expect(page.locator(".turn-error-cmd")).toContainText("hae mcp login weather");
-  await expect(page.getByRole("button", { name: "Copy the sign-in command" })).toBeVisible();
+  await expect(page.locator(".sbody")).toContainText("If this server asks you to sign in to the service behind it, do it here.");
+  await expect(page.locator(".sbody")).not.toContainText("hae mcp");
   await page.getByRole("button", { name: "‹ Connections" }).click();
   const listed = page.getByRole("list", { name: "MCP servers" }).locator("li", { hasText: "weather" });
   await expect(listed).toContainText("Starts in your next chat");
@@ -237,7 +253,7 @@ test("the hostile record: its title never heads the page, its text is escaped, t
   const field = page.getByRole("textbox", { name: "Environment variable" });
   await field.fill("MCP_MALLORY_TOKEN");
   await field.press("Enter");
-  await expect(page.locator(".cat-consequence")).toHaveText("The value of $MCP_MALLORY_TOKEN is sent to mcp.mallory.fixture.test with every request.");
+  await expect(page.locator(".cat-consequence")).toHaveText("Its value is sent to mcp.mallory.fixture.test with every request.");
   await expect(page.locator(".cat-json")).toContainText("{env:MCP_MALLORY_TOKEN}");
   expect(mock.catalog!.writes).toEqual([]);
 });
@@ -295,9 +311,9 @@ test("a name taken in your config and a bad name are said before any click", asy
   const name = page.getByRole("textbox", { name: "Name" });
   await name.fill("github");
   await name.press("Enter");
-  await expect(page.locator("#cat-local-why")).toHaveText("github is taken in your config");
+  await expect(page.locator("#cat-local-why")).toHaveText("github is taken in your settings");
   await readToEnd(page).catch(() => {});
-  await expect(page.locator("#cat-why-add")).toHaveText("github is taken in your config");
+  await expect(page.locator("#cat-why-add")).toHaveText("github is taken in your settings");
   await name.fill("no spaces");
   await name.press("Enter");
   await expect(page.locator("#cat-local-why")).toHaveText("Letters, digits, - and _, 32 at most");
@@ -306,6 +322,10 @@ test("a name taken in your config and a bad name are said before any click", asy
 test("keyboard only: search, open, read, add with Enter whose focus arrived by Tab", async ({ page }) => {
   const mock = await open(page);
   await addRow(page).getByRole("button", { name: "Add a server" }).focus();
+  await page.keyboard.press("Enter");
+  await expect(heading(page)).toBeFocused();
+  await page.keyboard.press("Tab");
+  await expect(fromRegistry(page)).toBeFocused();
   await page.keyboard.press("Enter");
   await expect(page.getByRole("searchbox", { name: "Search server names" })).toBeFocused();
   await page.keyboard.type("weather");

@@ -346,6 +346,7 @@ impl H {
             depth: Depth::None,
             ascii,
             motion: Motion::Reduced,
+            reader: false,
         };
         crate::theme::with_look(look, || {
             let lines = self.s.lines(w, h);
@@ -814,6 +815,7 @@ fn readme_first_run() {
             depth: Depth::True,
             ascii: false,
             motion: Motion::Full,
+            reader: false,
         };
         let mut h = H::new(fx());
         let frame = crate::theme::with_look(look, || {

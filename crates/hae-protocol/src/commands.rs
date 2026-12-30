@@ -239,6 +239,53 @@ fn distance(a: &str, b: &str) -> usize {
     row[b.len()]
 }
 
+/// T74-001: a `Busy::Wait` command (by its canonical name) in a form the router may answer while a
+/// turn runs, because a page or the terminal asks for it then: it reads, or (`/config set`, the
+/// Settings Save button) writes your config file only, which this chat does not read again.
+pub fn reads_only(name: &str, args: &str) -> bool {
+    let mut words = args.split_whitespace();
+    match name {
+        "config" => matches!(words.next(), None | Some("set")),
+        "memory" => matches!(words.next(), None | Some("pending")),
+        // MP2: the `@server:` list is asked from memory, also while a turn runs.
+        "mcp" => matches!(words.next(), None | Some("list" | "resources")),
+        // SK5: `reload` changes what the running turn reads, so it waits.
+        "skills" => words.next() != Some("reload"),
+        // T78-001: the Team place's reads.
+        "team" => matches!(
+            (words.next(), words.next()),
+            (None | Some("status"), _) | (Some("triage"), None)
+        ),
+        "kanban" => true,
+        "ontology" => words.next().is_none(),
+        _ => false,
+    }
+}
+
+/// T93-003: the writes of the Team place (by canonical name), which the router answers on their own
+/// thread, on a copy of the context, beside a running turn. What each touches is locked: the team
+/// clone (git) and store, the knowledge store (`/card <n>`, `--from`, publish) and the notes file
+/// (`--from`). Its reads are [`reads_only`]; `team share` reads the chat and is no action of the
+/// place.
+pub fn beside(name: &str, args: &str) -> bool {
+    let mut words = args.split_whitespace();
+    match name {
+        "card" | "directive" => true,
+        // AT3b: a folder's card asks the store and the disk; `find` only the engine's memory.
+        "attach" => words.next() == Some("folder"),
+        // CB4: a stop waits for the command to end, and Esc must not wait for it.
+        "tasks" => words.next() == Some("stop"),
+        "ontology" => words.next().is_some(),
+        "team" => match words.next() {
+            Some("triage") => words.next().is_some(),
+            // Every other verb, so that a mistyped one gets its usage line now (T108-008).
+            Some(verb) => !matches!(verb, "share" | "status"),
+            None => false,
+        },
+        _ => false,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

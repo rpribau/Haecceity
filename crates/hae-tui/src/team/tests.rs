@@ -319,6 +319,7 @@ fn replies_open_places() {
         session_id: "s2".into(),
         title: None,
         messages: Vec::new(),
+        went_back: None,
     });
     assert!(s.team_place.is_none());
     s.apply(&reply("kanban", board_data(), false));
@@ -442,6 +443,7 @@ fn an_ask_goes_before_the_place() {
             metadata: serde_json::json!({"command": "ls"}),
             always: vec![],
             tool_call_id: None,
+            child: None,
         },
     });
     let shown = rows(&mut s, 80, 24).join("\n");

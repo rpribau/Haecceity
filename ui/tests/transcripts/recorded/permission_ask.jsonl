@@ -2,7 +2,7 @@
 {"jsonrpc":"2.0","method":"session/prompt","params":{"slot":"s1","seq":2,"text":"run echo"}}
 {"jsonrpc":"2.0","method":"session/event","params":{"slot":"s1","seq":3,"event":{"type":"turn_started"}}}
 {"jsonrpc":"2.0","method":"session/event","params":{"slot":"s1","seq":4,"event":{"type":"step_started","step":1}}}
-{"jsonrpc":"2.0","method":"session/event","params":{"slot":"s1","seq":5,"event":{"type":"tool_call_started","call":{"id":null,"name":"bash","arguments":"{\"command\":\"echo hi\",\"description\":\"say hi\"}"}}}}
+{"jsonrpc":"2.0","method":"session/event","params":{"slot":"s1","seq":5,"event":{"type":"tool_call_started","call":{"id":"c1","name":"bash","arguments":"{\"command\":\"echo hi\",\"description\":\"say hi\"}"}}}}
 {"jsonrpc":"2.0","method":"session/event","params":{"slot":"s1","seq":6,"event":{"type":"permission_requested","request":{"id":null,"session_id":null,"tool_call_id":null,"permission":"bash","patterns":["echo hi"],"always":["echo *"],"metadata":{"command":"echo hi","description":"say hi"}}}}}
 {"jsonrpc":"2.0","method":"session/event","params":{"slot":"s1","seq":7,"event":{"type":"permission_resolved","request_id":null,"reply":{"type":"reject","feedback":"not now"}}}}
 {"jsonrpc":"2.0","method":"session/event","params":{"slot":"s1","seq":8,"event":{"type":"tool_call_finished","call_id":"c1","title":"bash","output":"not now","is_error":true}}}

@@ -95,7 +95,7 @@ fn every_refusal_names_its_reason() {
     let excerpt = "Retry three times with a doubling wait";
     assert!(
         refused(draft("notes", PieceKind::Excerpt, excerpt, &turn, &scope))
-            .contains("\"excerpts\"")
+            .contains("Notes and excerpts")
     );
     let off = PieceDraft {
         excerpts: false,
@@ -369,7 +369,7 @@ fn the_piece_holds_what_the_box_showed_and_nothing_adjacent() {
         v.lines
     );
     assert!(
-        v.lines.iter().any(|l| l.contains("team.redact")),
+        v.lines.iter().any(|l| l.contains("never published")),
         "{:?}",
         v.lines
     );
@@ -718,4 +718,199 @@ fn a_reader_takes_an_excerpt_a_newer_build_signed() {
     let n = lead.store.node(&build::piece_key(&p.id)).unwrap().unwrap();
     assert_eq!(n.extra["piece"], "excerpt");
     assert_eq!(n.extra["said_by"], "model");
+}
+
+// ---- AR1 (docs/design/V0.3.2-PART-B.md §7.3, `[B4]`): a partly commit in a work record. ----
+
+mod partly {
+    use hae_knowledge::*;
+    use hae_team::Scope;
+    use hae_team::packet::{Level, PacketInput, Refusal, build};
+    use serde_json::json;
+
+    const AT: u64 = 1_700_039_400;
+
+    fn sha(c: char) -> String {
+        c.to_string().repeat(40)
+    }
+
+    /// The chat `s1` edited `src/timeout.rs`. Commit `b…` touched that file and `src/mine.rs`, the
+    /// person's own; it is `probable`, guessed from `guessed`, and `partly` is what was read of it.
+    fn store(guessed: &[&str], partly: Option<Partly>) -> MemStore {
+        let node = |key: &str, kind: NodeKind, extra: serde_json::Value| NewNode {
+            key: key.into(),
+            kind,
+            label: key.into(),
+            text: String::new(),
+            origin: Origin::Det,
+            source: "test".into(),
+            confidence: 1.0,
+            evidence: Evidence::default(),
+            valid_from: AT,
+            extra,
+            trust: Trust::Structural,
+            author: None,
+            packet: None,
+        };
+        let edge = |src: &str, dst: &str, relation: Relation| NewEdge {
+            src_key: src.into(),
+            dst_key: dst.into(),
+            relation,
+            origin: Origin::Det,
+            source: "test".into(),
+            confidence: 1.0,
+            evidence: Evidence::default(),
+            valid_from: AT,
+            trust: Trust::Structural,
+            author: None,
+            packet: None,
+            extra: json!({}),
+        };
+        let commit = format!("commit:{}", sha('b'));
+        let none = || json!({});
+        let nodes = vec![
+            node("ses:s1", NodeKind::Session, none()),
+            node("turn:s1/1", NodeKind::Turn, none()),
+            node(
+                "call:s1/1/1",
+                NodeKind::Call,
+                json!({"call_class": "change"}),
+            ),
+            node("file:src/timeout.rs", NodeKind::File, none()),
+            node("file:src/mine.rs", NodeKind::File, none()),
+            node("repo:github.com/acme/billing", NodeKind::Repository, none()),
+            node(&commit, NodeKind::Commit, none()),
+        ];
+        let mut change = edge("call:s1/1/1", "file:src/timeout.rs", Relation::Touches);
+        change.evidence.path = Some("src/timeout.rs".into());
+        change.extra = json!({ CHANGE_KEY: "edited" });
+        let mut produced = edge("ses:s1", &commit, Relation::Produced);
+        produced.trust = Trust::Proposed;
+        produced.extra = json!({"how": "probable", "paths": guessed});
+        if let Some(p) = partly {
+            produced.extra["partly"] = json!(p);
+        }
+        let edges = vec![
+            edge("ses:s1", "turn:s1/1", Relation::Contains),
+            edge("turn:s1/1", "call:s1/1/1", Relation::Contains),
+            edge("ses:s1", "repo:github.com/acme/billing", Relation::WorksOn),
+            edge(&commit, "file:src/timeout.rs", Relation::Touches),
+            edge(&commit, "file:src/mine.rs", Relation::Touches),
+            change,
+            produced,
+        ];
+        let b = Batch {
+            nodes,
+            edges,
+            ..Batch::default()
+        };
+        let store = MemStore::new();
+        store.apply(b, AT).unwrap();
+        store
+    }
+
+    fn record(store: &MemStore, redact: &[&str]) -> serde_json::Value {
+        let redact: Vec<String> = redact.iter().map(|g| (*g).to_owned()).collect();
+        let scope = Scope {
+            organizations: vec!["github.com/acme".into()],
+            repositories: vec![],
+        };
+        let input = PacketInput {
+            session: "s1",
+            team_hash: "0123456789abcdef",
+            author: "acct:github.com/alice",
+            key_fingerprint: "SHA256:alice",
+            level: Level::Notes,
+            redact: &redact,
+            redact_labels: &[],
+            secrets: &[],
+            vocabulary: None,
+            scope: &scope,
+            ended: None,
+            now: AT + 60,
+        };
+        match build(store, &input) {
+            Ok(p) => serde_json::to_value(p).unwrap(),
+            Err(Refusal::Empty) => json!(null),
+            Err(e) => panic!("{e}"),
+        }
+    }
+
+    const SOME: Option<Partly> = Some(Partly {
+        runs: 3,
+        of: 5,
+        lines: 41,
+    });
+
+    #[test]
+    fn a_partly_commit_is_in_a_work_record_by_its_id_only() {
+        let mut with = record(&store(&["src/timeout.rs"], SOME), &[]);
+        let mut without = record(&store(&["src/timeout.rs"], None), &[]);
+        assert_eq!(with["commits"], json!([sha('b')]));
+        assert_eq!(without["commits"], json!([]));
+        // Nothing else of the file differs: no count, no path, no word.
+        for r in [&mut with, &mut without] {
+            r["id"] = json!("");
+            r["commits"] = json!([]);
+        }
+        assert_eq!(with, without);
+    }
+
+    #[test]
+    fn a_probable_commit_without_a_proven_run_stays_out() {
+        for partly in [None, Some(Partly::default())] {
+            let r = record(&store(&["src/timeout.rs"], partly), &[]);
+            assert_eq!(r["commits"], json!([]), "{partly:?}");
+        }
+    }
+
+    #[test]
+    fn a_partly_commit_adds_no_path_to_the_record() {
+        let r = record(&store(&["src/timeout.rs"], SOME), &[]);
+        let paths: Vec<&str> = (r["touched"].as_array().unwrap().iter())
+            .filter_map(|t| t["path"].as_str())
+            .collect();
+        assert_eq!(paths, ["src/timeout.rs"], "not the person's src/mine.rs");
+    }
+
+    #[test]
+    fn a_redacted_path_keeps_its_partly_commit_out() {
+        // The one file the chat changed is kept out: nothing is left to publish.
+        let r = record(&store(&["src/timeout.rs"], SOME), &["src/timeout.rs"]);
+        assert_eq!(r, json!(null));
+        // One of the files the guess rests on is enough, and so is not knowing them.
+        for guessed in [&["src/secret.rs", "src/timeout.rs"][..], &[]] {
+            let r = record(&store(guessed, SOME), &["**/secret.rs"]);
+            assert_eq!(r["commits"], json!([]), "{guessed:?}");
+        }
+        // Another file kept out changes nothing.
+        let r = record(&store(&["src/timeout.rs"], SOME), &["**/secret.rs"]);
+        assert_eq!(r["commits"], json!([sha('b')]));
+    }
+
+    #[test]
+    fn three_closing_braces_prove_nothing() {
+        let lines = |t: &str| t.lines().map(str::to_owned).collect::<Vec<_>>();
+        let found = |chat: &str, commit: &str| {
+            let run = lines(chat);
+            let run: Vec<&str> = run.iter().map(String::as_str).collect();
+            let hunk = Hunk {
+                start: 1,
+                end: run.len() as u32,
+                lines: run.len() as u32,
+                fp: Some(prov::fingerprint(&run)),
+            };
+            let until = std::time::Instant::now() + std::time::Duration::from_secs(60);
+            prov::matched(&[hunk], &[lines(commit)], until)
+        };
+        let braces = "        }\n    }\n}\n";
+        let partly = found(braces, &format!("fn x() {{\n{braces}"));
+        assert_eq!(partly, Partly::default());
+        let r = record(&store(&["src/timeout.rs"], Some(partly)), &[]);
+        assert_eq!(r["commits"], json!([]));
+        // 39 characters are not enough, 40 are.
+        let text = |n: usize| format!("{}\n  a\n\tb\n", "x".repeat(n - 2));
+        assert_eq!(found(&text(39), &text(39)).runs, 0);
+        assert_eq!(found(&text(40), &text(40)).runs, 1);
+    }
 }

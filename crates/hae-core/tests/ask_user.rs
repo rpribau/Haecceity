@@ -244,6 +244,7 @@ async fn ask_user_hidden_from_learn_and_children() {
     h.send(Op::RunCommand {
         name: "learn".into(),
         arguments: String::new(),
+        attachments: Vec::new(),
     })
     .await;
     let events = h.collect(&mut |_| Vec::new()).await;
@@ -258,7 +259,7 @@ async fn ask_user_hidden_from_learn_and_children() {
 
     let config = json!({"agent": {"review": {"mode": "subagent", "description": "Reviews.", "prompt": "You review."}}});
     let task =
-        json!({"description": "Review", "subagent_type": "review", "prompt": "Look."}).to_string();
+        json!({"description": "Review", "subagent_type": "review", "prompt": "Look in this project."}).to_string();
     let script = vec![
         calls(&[("t", "task", &task)]),
         text("child done"),
