@@ -5,10 +5,14 @@ All notable changes to Haecceity are recorded here. The format follows
 
 ## [Unreleased]
 
+## [0.3.2] - 2026-12-30
+
 Haecceity 0.3.2 adds a desktop app on macOS (a preview on Linux), all your projects in one sidebar, chats that need no folder, a terminal in the web page, files and pictures with a message, steering a running
 turn, going back in a chat, and subagents you can start yourself. It is still alpha: commands, settings and on-disk formats
 may change before 1.0. To install it, or to update from any earlier version, run the install script (the line at the end of these
-notes, and in the README). Read "Changed" first: some things you may use behave differently.
+notes, and in the README). **The first update from 0.3.1 is by that line**: 0.3.1 has no `hae update` command. On Linux, run the line
+once also if you later update with `hae update`: it adds no desktop app where there is none. Read "Changed" first: some things
+you may use behave differently.
 
 ### Added
 
@@ -222,7 +226,7 @@ What you will notice:
   (T147-003).
 - On macOS, two programs started at the same moment could leave a chat that never ended and a `hae serve` that waited for
   ever at Ctrl+C: one kept the other's output open.
-- **An idle chat no longer wakes for the local web index**, which is opened at the first search or page (fix-POLL).
+- **An idle chat no longer wakes for the local web index**, which is opened at the first search or page.
 - **An update that stopped half-way can be finished (T140-002).** Where `hae` is new and the desktop app is old, `hae update`
   and `hae doctor` say so, `hae update` renews the app, and the app's screen tells you to run it.
 - You can scroll up in an answer that is still being written, by however little; a lower window or a growing draft no
@@ -291,7 +295,7 @@ What you will notice:
   `~/.local/share/hae` are closed to it also where your terminal's `XDG_` folders are others than the desktop app's, and an
   update's lock left by a program that died no longer holds the next one back.
 
-**Settings page, security (fix-T143)**
+**Settings page, security**
 
 - A rules list put in another order is judged by what the move does: one that loosens a rule asks and says which.
 - A key from a variable of your computer is never sent to a provider's or a search server's address that was set from the

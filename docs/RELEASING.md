@@ -48,12 +48,12 @@ sh scripts/test-install.sh
 sh scripts/test-public-tree.sh
 
 # 2. The version is stated once, in the workspace Cargo.toml; the binary agrees.
-grep -m1 '^version = ' Cargo.toml                    # version = "0.3.1"
+grep -m1 '^version = ' Cargo.toml                    # version = "0.3.2"
 cargo build --release --locked -p hae && target/release/hae --version
 
 # 3. The changelog: rename "## [Unreleased]" to "## [<version>] - <today, UTC>". The text above the
 #    release-notes-end marker becomes the release notes, so it must read well for a user.
-grep -n '^## \[0.3.1\]' CHANGELOG.md
+grep -n '^## \[0.3.2\]' CHANGELOG.md
 
 # 4. The desktop app against its budgets (macOS), on a quiet machine with the screen unlocked: it refuses to judge on a busy
 #    one. The first line is the build it needs: the option gives the app, and nothing else, its test hooks.

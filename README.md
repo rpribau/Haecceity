@@ -7,7 +7,7 @@
 **An agent harness for your terminal and your browser that learns your project.**<br>
 Any model on any provider. The command is `hae`.
 
-Alpha · 0.3.1 (stable) · MIT · macOS and Linux
+Alpha · 0.3.2 (stable) · MIT · macOS and Linux
 
 Documentation: [English](docs/site/en/what-is-haecceity.md) · [Español](docs/site/es/what-is-haecceity.md)
 
@@ -55,12 +55,12 @@ On Linux, from 0.3.2 on, the same line also installs the desktop app as a **prev
 under X11 only, Wayland is untested, and no person has tried it yet. It needs WebKitGTK 4.1
 (`libwebkit2gtk-4.1-0` on Ubuntu and Debian); `hae` itself does not. `HAE_NO_APP=1` leaves it out.
 
-**0.3.1 is the stable release**, and it is what the line above installs. To update from an earlier version, 0.3.0 or a
-0.3.1 pre-release, run the same line again: it replaces `hae` and leaves your settings, keys and sessions as they are. Quit the
+**0.3.2 is the stable release**, and it is what the line above installs. To update from an earlier version (0.3.1, 0.3.0 or a
+pre-release, none of which has `hae update`), run the same line again: it replaces `hae` and leaves your settings, keys and sessions as they are. Quit the
 desktop app first. If `~/.local/bin/hae` is a link you made yourself, remove it before: the script does not write through a link.
 What changed and the known limits are in the release notes ([`CHANGELOG.md`](CHANGELOG.md)).
 
-From 0.3.2 on, `hae update` does it, and the desktop app has an **Update** button. Once a day Haecceity asks GitHub whether a new version is
+From 0.3.2 on, `hae update` updates, and the desktop app has an **Update** button. Once a day Haecceity asks GitHub whether a new version is
 out; it sends nothing about you, installs nothing by itself, and `HAE_NO_UPDATE_CHECK=1` switches it off
 ([Updating](docs/site/en/updating.md)).
 

@@ -1,7 +1,7 @@
 {
   "name": "hae-web",
   "private": true,
-  "version": "0.3.2-dev",
+  "version": "0.3.2",
   "license": "MIT",
   "type": "module",
   "engines": {
