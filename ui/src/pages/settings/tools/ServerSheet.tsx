@@ -6,7 +6,6 @@
 // What it needs to sign in is typed there once (ST7a, Secrets.tsx); signing in to the service behind it is
 // the row Sign in (ST7b, signin/SignIn.tsx).
 import { useEffect, useRef, useState } from "react";
-import "./tools.css";
 import type { JsonValue, McpStatus, SettingRow } from "../../../gen";
 import { slot, useStore } from "../../../state/store";
 import { controller } from "../../../start";

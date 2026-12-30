@@ -1,6 +1,6 @@
 # What Haecceity is
 
-Haecceity is a program that puts an AI model to work on a project on your computer. You write what you want. The model reads your files, edits them and runs commands, and Haecceity decides what may run without asking you. It also builds a map of the project, so that the model can look things up instead of guessing.
+Haecceity is a program that puts an AI model to work on a project on your computer. You write what you want. The model reads your files, edits them and runs commands, and Haecceity decides what may run without asking you. It also builds a map of the project, so that the model can look things up instead of guessing. For work that is in no project, there is [a chat with no folder](no-folder.md).
 
 The command is `hae`. The name is said hek-SEE-i-tee.
 
@@ -10,7 +10,7 @@ The command is `hae`. The name is said hek-SEE-i-tee.
 |---|---|---|
 | Your terminal | `hae` in a project folder | Working next to your shell and editor |
 | Your browser | `hae serve --open` | The knowledge map, the team board, the settings page |
-| A window on macOS | `hae app` | The same page as the browser, in a window of its own |
+| A window on macOS | Its icon, or `hae app` | The same page as the browser, in a window of its own |
 
 All three run the same engine. They use the same chats, the same settings and the same rules. There is also [`hae run`](scripts.md) for scripts, which takes one message and prints one answer.
 

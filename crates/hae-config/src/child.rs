@@ -46,6 +46,28 @@ pub fn launcher() -> Option<&'static Path> {
     LAUNCHER.get().map(PathBuf::as_path)
 }
 
+/// T144-001: closes every descriptor above stdio that this process was handed. macOS has no
+/// `pipe2`: the standard library (and `openpty`, everywhere) makes a descriptor and marks it
+/// close-on-exec a moment later, and a program another thread starts in between gets a copy. A
+/// long-lived one would keep that pipe open, and its reader would never see the end. So whoever
+/// lives long closes first: the launcher before its `exec`, and an engine as it starts.
+///
+/// Call it only before the process has opened anything of its own.
+#[cfg(unix)]
+pub fn close_inherited() {
+    let fds: Vec<i32> = std::fs::read_dir("/dev/fd")
+        .map(|dir| {
+            dir.flatten()
+                .filter_map(|e| e.file_name().to_str()?.parse().ok())
+                .collect()
+        })
+        .unwrap_or_default();
+    for fd in fds.into_iter().filter(|fd| *fd > 2) {
+        // The listing's own descriptor is already closed: EBADF, ignored.
+        let _ = nix::unistd::close(fd);
+    }
+}
+
 /// A place a [`Policy`] names. Paths are resolved (the engine's `isolation::policies`).
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum Place {

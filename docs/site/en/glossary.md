@@ -8,7 +8,7 @@ Each word below means one thing on every page of this documentation.
 | **app** | The desktop app on macOS: the page in a window of its own. |
 | **ask** | A question Haecceity puts to you before something runs. You allow it or refuse it. |
 | **card** | One piece of team work on the board. It mirrors an issue or a pull request, or it is a draft. |
-| **chat** | One conversation with the agent in one project. It is saved as you go and you can resume it. |
+| **chat** | One conversation with the agent, in a project or with no folder. It is saved as you go and you can resume it. |
 | **directive** | An instruction the lead of a team publishes. The agent of every member reads it. |
 | **hook** | A command of yours that runs at a fixed moment, such as after every edit. |
 | **isolation** | The limits the operating system puts on every command the agent runs. |
@@ -18,9 +18,10 @@ Each word below means one thing on every page of this documentation.
 | **MCP server** | A program or an address that gives the agent more tools, over the Model Context Protocol. |
 | **mode** | The permission mode of a chat: what runs without asking you. |
 | **model** | The AI that writes the answers and chooses the tools. |
+| **no folder** | Said of a chat that belongs to no project. It works from your home folder and asks for each folder. |
 | **page** | Haecceity in your browser, opened with `hae serve`. |
 | **plugin** | A folder that holds commands, agents, skills, hooks and servers under one name. |
-| **project** | The git repository you started Haecceity in, or the folder when there is no repository. |
+| **project** | A folder you opened in Haecceity: the whole git repository, or the folder when there is no repository. |
 | **prompt** | The text you send to the model. |
 | **provider** | The service or program that runs the model: NVIDIA, OpenAI, your own Ollama. |
 | **record** | A work record: a signed note for the team that says what a chat worked on. It holds no prompt and no answer. |

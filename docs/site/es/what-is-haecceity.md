@@ -1,6 +1,6 @@
 # Qué es Haecceity
 
-Haecceity es un programa que pone a un modelo de IA a trabajar en un proyecto de tu computadora. Tú escribes lo que quieres. El modelo lee tus archivos, los edita y ejecuta comandos, y Haecceity decide qué se puede ejecutar sin preguntarte. También arma un mapa del proyecto, para que el modelo consulte en vez de adivinar.
+Haecceity es un programa que pone a un modelo de IA a trabajar en un proyecto de tu computadora. Tú escribes lo que quieres. El modelo lee tus archivos, los edita y ejecuta comandos, y Haecceity decide qué se puede ejecutar sin preguntarte. También arma un mapa del proyecto, para que el modelo consulte en vez de adivinar. Para el trabajo que no es de ningún proyecto, hay [un chat sin carpeta](no-folder.md).
 
 El comando es `hae`. El nombre se pronuncia jek-SI-i-ti. El programa está en inglés: sus menús, sus mensajes y sus comandos aparecen aquí tal como los vas a ver. Al agente le puedes escribir en español.
 
@@ -10,7 +10,7 @@ El comando es `hae`. El nombre se pronuncia jek-SI-i-ti. El programa está en in
 |---|---|---|
 | Tu terminal | `hae` en la carpeta de un proyecto | Trabajar junto a tu shell y tu editor |
 | Tu navegador | `hae serve --open` | El mapa de conocimiento, el tablero del equipo, los ajustes |
-| Una ventana en macOS | `hae app` | La misma página que en el navegador, en su propia ventana |
+| Una ventana en macOS | Su ícono, o `hae app` | La misma página que en el navegador, en su propia ventana |
 
 Las tres usan el mismo motor, los mismos chats, los mismos ajustes y las mismas reglas. Para scripts está [`hae run`](scripts.md), que recibe un mensaje e imprime una respuesta.
 

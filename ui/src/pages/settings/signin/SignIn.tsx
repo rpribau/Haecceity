@@ -2,7 +2,6 @@
 // host starts the flow and answers the address; it is shown whole, and opened in a new tab only by the person's own
 // click on the link. One flow at a time: it is this window's, and closing the window ends it. What is said is the
 // page's or one of the host's fixed sentences, never the server's or the forge's words; no token comes here.
-import "./signin.css";
 import { useEffect, useRef } from "react";
 import type { SignInTarget, SignInWhat } from "../../../gen";
 import { trustedOk } from "../../../dialogs/gesture";

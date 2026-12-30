@@ -4,7 +4,6 @@
 // shows it (`setup/models`), a search, and "Use a model that is not listed", which takes any well-formed id (ST-A).
 // Thinking for new chats writes the two keys of one level together (models/thinking.ts). Every write is `change` of
 // save.ts on the person's own click; every name and id a provider sent is shown through `visible`.
-import "./models.css";
 import { useEffect, useRef, useState, type KeyboardEvent, type MouseEvent } from "react";
 import type { JsonValue, ModelChoice, SettingRow, SetupModelsResult, SetupProvider } from "../../../gen";
 import { Icon } from "../../../icons/Icon";

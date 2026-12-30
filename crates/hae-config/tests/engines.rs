@@ -107,3 +107,16 @@ fn a_child_of_another_version_is_told_for_its_place_alone() {
         assert_eq!(engines.line(other, now), Carry::Send, "{other}");
     }
 }
+
+/// The engine of a lost folder, once the folder was found.
+#[test]
+fn an_engine_its_parent_ends_is_started_by_the_next_line() {
+    let now = Instant::now();
+    let mut engines = full(now);
+    assert!(engines.end("p0"));
+    assert!(!engines.end("p0"), "ended once");
+    assert!(!engines.end("nobody"));
+    assert_eq!(engines.line("p0", now), Carry::Wait);
+    assert!(engines.gone("p0", Ended::Stopped));
+    assert_eq!(engines.line("p0", now), START);
+}

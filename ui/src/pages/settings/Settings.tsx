@@ -5,8 +5,6 @@
 // rows (the rest under "More"); a confirmed change replaces the body with the host's confirmation (Confirm.tsx).
 // Narrow: the section list is the home; a section opens full width with "‹ Settings" back.
 import { nameOf } from "../../state/models";
-import "../pages.css";
-import "./settings.css";
 import { useEffect, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
 import { trustedOk } from "../../dialogs/gesture";
 import { app, commandFor, levelWord } from "../../state/app";

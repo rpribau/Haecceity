@@ -9,7 +9,6 @@ import { Control, Fact } from "../controls";
 import { wordsFor } from "../Row";
 import { change, notes } from "../save";
 import type { RowControlProps } from "../sections";
-import "./ask.css";
 
 export interface Question {
   title: string;

@@ -4,7 +4,6 @@
 // program runs as you), which Settings shows in place of this sheet. Nothing is written before that confirm, and the
 // host writes it to the server list. A token or a sign-in is not typed here: a server's secret is a later step (ST7a).
 import { useEffect, useRef, useState } from "react";
-import "./tools.css";
 import type { JsonValue } from "../../../gen";
 import { catalogView } from "../../../state/catalog";
 import { useStore } from "../../../state/store";

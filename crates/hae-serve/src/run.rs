@@ -1,19 +1,24 @@
 //! `hae serve` (UI.md §3.1): the slots on a host, then either the wire on stdin/stdout
 //! (`--stdio`; `--app`, the desktop app's own channel) or the web UI and the WebSocket on `127.0.0.1` with the pairing link printed once,
 //! `p` + Enter for a new link (only when stdin is a terminal), `--open` to open the link in the
-//! default browser, and Ctrl+C to stop: every slot closes and its session is saved.
+//! default browser, and Ctrl+C to stop: every slot closes and its session is saved. The web UI's chats
+//! run in one engine a place, which this process starts (`hub.rs`), or in this process where a
+//! command of the agent can reach the port.
 
+use std::ffi::OsString;
 use std::io::{IsTerminal, Write};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
 use hae_config::child::{Mode, SERVE_PORTS};
+use hae_config::places::HOME;
 use hae_host::{Host, Slots, SlotsConfig};
 use hae_protocol::wire::ProjectInfo;
 use tokio::io::AsyncBufReadExt;
 
 use crate::app::Channel;
+use crate::hub::{self, Hub};
 pub use crate::mux::Parent;
 use crate::term::{self, Terminals};
 use crate::{Options, Server, bind, bind_first, serve, stdio::serve_stdio};
@@ -28,6 +33,10 @@ pub struct RunOptions {
     pub app: Option<Channel>,
     /// `--parent`: that channel carries several pages (SIDEBAR.md §2.3).
     pub parent: Option<Parent>,
+    /// `--behind`: that parent is a `hae serve` whose pages come in at this port (SIDEBAR.md [S113]).
+    pub behind: Option<u16>,
+    /// `--model` and `--agent` as they were given, for the engine of the folder this was started in.
+    pub first_args: Vec<OsString>,
     /// `--yolo` passed the binary's checks.
     pub yolo_allowed: bool,
     /// `--permission-mode`.
@@ -72,23 +81,30 @@ pub async fn run(host: Host, opts: RunOptions) -> u8 {
         },
     };
     let gone = host.is_gone();
-    let shell_settings = term::Settings::new(&host, std::env::vars_os());
-    let slots = Slots::new(
-        Arc::new(host),
-        SlotsConfig {
-            max_live: opts.max_sessions as usize,
-            yolo_allowed: opts.yolo_allowed,
-            start_mode: opts.start_mode,
-            under_parent: opts.parent.is_some(),
-            ..SlotsConfig::default()
-        },
-    );
-    let idle = slots.spawn_idle_closer(IDLE_CHECK);
+    let no_folder = host.is_home();
+    // SIDEBAR.md R7: never in a chat with no folder.
+    let yolo_here = opts.yolo_allowed && !no_folder;
+    let web = !opts.stdio && opts.app.is_none();
+    let slots = |host: Host| {
+        let slots = Slots::new(
+            Arc::new(host),
+            SlotsConfig {
+                max_live: opts.max_sessions as usize,
+                yolo_allowed: yolo_here,
+                start_mode: opts.start_mode,
+                under_parent: opts.parent.is_some() || (web && no_folder),
+                one_place: web && no_folder,
+                ..SlotsConfig::default()
+            },
+        );
+        let idle = slots.spawn_idle_closer(IDLE_CHECK);
+        (slots, idle)
+    };
     let notice: crate::Notice = Arc::new(|line| eprintln!("{line}"));
     let mut options = Options {
-        port: 0,
+        port: opts.behind.unwrap_or(0),
         project: project.clone(),
-        yolo_allowed: opts.yolo_allowed,
+        yolo_allowed: yolo_here,
         max_sessions: opts.max_sessions,
         version: opts.version.clone(),
     };
@@ -99,6 +115,7 @@ pub async fn run(host: Host, opts: RunOptions) -> u8 {
         if let Some(line) = &isolation {
             eprintln!("{line}");
         }
+        let (slots, idle) = slots(host);
         let server = Server::with_slots(options, notice, slots.clone());
         let stdin = tokio::io::BufReader::new(tokio::io::stdin());
         let result = serve_stdio(server, stdin, tokio::io::stdout()).await;
@@ -107,15 +124,19 @@ pub async fn run(host: Host, opts: RunOptions) -> u8 {
         return u8::from(result.is_err());
     }
     if let Some(channel) = opts.app {
-        if let Some(line) = &isolation {
+        // `hae serve` said it in this terminal already.
+        if let Some(line) = &isolation
+            && opts.behind.is_none()
+        {
             eprintln!("{line}");
         }
         // SIDEBAR.md R17: no terminal where the project's folder is not there.
-        let terminals = terminals_for(shell_settings, None).filter(|_| !gone);
+        let terminals = terminals_for(&host, opts.behind).filter(|_| !gone);
+        let (slots, idle) = slots(host);
         let server = Server::with_terminals(options, notice, slots.clone(), terminals.clone());
         // The window closed or died, or Ctrl+C: the same end, every chat saved.
         let result = tokio::select! {
-            served = channel.serve(server, opts.parent) => served,
+            served = channel.serve(server, opts.parent, opts.behind.is_some()) => served,
             _ = tokio::signal::ctrl_c() => Ok(()),
         };
         stop(&slots, terminals.as_deref()).await;
@@ -138,27 +159,49 @@ pub async fn run(host: Host, opts: RunOptions) -> u8 {
         }
     };
     options.port = port;
-    let terminals = terminals_for(shell_settings, Some(port));
-    let server = Server::with_terminals(options, notice, slots.clone(), terminals.clone());
-    let yolo = if opts.yolo_allowed {
-        " · YOLO allowed"
-    } else {
-        ""
+    // SIDEBAR.md §2.2, R27: a parent of one engine a place where no command of the agent reaches the
+    // port; else this process serves one place, as it did.
+    let kept = term::kept_from_the_agent(mode, Some(port));
+    let hub = kept.then(|| parent(&host, &opts, port, notice.clone()));
+    let (hub, said) = hub.flatten().unzip();
+    let (server, ends) = match hub {
+        Some(hub) => {
+            let watch = tokio::spawn(hub.clone().watch());
+            let server = Server::with_hub(options, notice, hub.clone());
+            (server, Ends::Engines(hub, watch))
+        }
+        None => {
+            let terminals = terminals_for(&host, Some(port));
+            let (slots, idle) = slots(host);
+            let server = Server::with_terminals(options, notice, slots.clone(), terminals.clone());
+            (server, Ends::Here(slots, terminals, idle))
+        }
     };
-    eprintln!(
-        "Haecceity {} · web UI (alpha) · project {}{yolo}",
-        opts.version,
-        hae_protocol::visible(&project.name)
-    );
+    let allowed = match &ends {
+        Ends::Engines(..) => opts.yolo_allowed,
+        Ends::Here(..) => yolo_here,
+    };
+    let yolo = if allowed { " · YOLO allowed" } else { "" };
+    let said = said.flatten();
+    // T146-006: a folder that was refused is not the page's project.
+    let what = match no_folder || said.is_some() {
+        true => "chats with no folder".to_owned(),
+        false => format!("project {}", hae_protocol::visible(&project.name)),
+    };
+    eprintln!("Haecceity {} · web UI (alpha) · {what}{yolo}", opts.version);
     eprintln!("Serving on {} (this machine only)", server.origin());
     if mode == Some(&Mode::Full) && !SERVE_PORTS.contains(&port) {
         eprintln!(
             "port {port} is not one the agent's commands are kept from: terminals are off, and a \
-             command that reads your browser's files can act as the page."
+             command that reads your browser's files can act as the page. The page shows this \
+             place alone."
         );
     }
     if let Some(line) = hae_host::home_warning(&root) {
         eprintln!("{line}");
+    }
+    if let Some(line) = said {
+        eprintln!("{line} The page opens a chat with no folder.");
     }
     let link = server.new_link();
     eprintln!("Open this link once to pair your browser (valid 5 minutes):");
@@ -205,17 +248,73 @@ pub async fn run(host: Host, opts: RunOptions) -> u8 {
         let _ = forward.await;
     }
     eprintln!("Stopping: closing every session…");
-    stop(&slots, terminals.as_deref()).await;
-    idle.abort();
+    match ends {
+        Ends::Engines(hub, watch) => {
+            hub.stop().await;
+            watch.abort();
+        }
+        Ends::Here(slots, terminals, idle) => {
+            stop(&slots, terminals.as_deref()).await;
+            idle.abort();
+        }
+    }
     code
 }
 
-/// The terminals of a person's page on this server, `port` being where it listens (`None`: the desktop
+/// Where the chats of the web UI's server run, and so what ends with it.
+enum Ends {
+    /// In an engine a place.
+    Engines(Arc<Hub>, tokio::task::JoinHandle<()>),
+    /// In this process.
+    Here(Slots, Option<Arc<Terminals>>, tokio::task::JoinHandle<()>),
+}
+
+/// This process as the parent of its engines (SIDEBAR.md §2.2), the folder it was started in on the list
+/// (D10), and what to say of that folder; `None`, which was said: the list cannot be used.
+fn parent(
+    host: &Host,
+    opts: &RunOptions,
+    port: u16,
+    notice: crate::Notice,
+) -> Option<(Arc<Hub>, Option<&'static str>)> {
+    let state = host.state_dir()?.to_path_buf();
+    let program = hae_config::child::launcher()?.to_path_buf();
+    let (first, said) = match host.is_home() {
+        true => (HOME.to_owned(), None),
+        false => match hub::started_in(&state, host.project_root()) {
+            Ok(started) => started,
+            Err(e) => {
+                eprintln!("hae: {e}. The page shows this project alone.");
+                return None;
+            }
+        },
+    };
+    let mut args = vec![
+        "--max-sessions".into(),
+        opts.max_sessions.to_string().into(),
+    ];
+    if let Some(mode) = opts.start_mode {
+        args.extend(["--permission-mode".into(), mode.as_str().into()]);
+    }
+    let start = hub::Start {
+        program,
+        state,
+        version: opts.version.clone(),
+        port,
+        args,
+        yolo: opts.yolo_allowed,
+        first,
+        first_args: opts.first_args.clone(),
+    };
+    Some((Hub::new(start, notice), said))
+}
+
+/// The terminals of a person's page on this server, `port` being where it, or its parent, listens (`None`: the desktop
 /// app's private channel); `None` where the agent's commands are not kept from them
 /// (TERMINAL-PANE.md D2).
-fn terminals_for(settings: term::Settings, port: Option<u16>) -> Option<Arc<Terminals>> {
+fn terminals_for(host: &Host, port: Option<u16>) -> Option<Arc<Terminals>> {
     let kept = term::kept_from_the_agent(hae_config::child::isolation(), port);
-    kept.then(|| Terminals::new(settings))
+    kept.then(|| Terminals::new(term::Settings::new(host, std::env::vars_os())))
 }
 
 /// Every chat is saved while the page's shells end.

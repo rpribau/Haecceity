@@ -496,7 +496,7 @@ export function labelSpots(v: View, P: ReadonlyMap<string, Pt>, c: Cam, t: Label
     } else spot = { id: at.key, text: t.name(at.key), size, anchor: "middle", x: s.x, y: s.y + r + (concept ? 18 : 13) };
     tiers[t.first(at.key) ? 0 : concept ? 1 : 3]!.push(spot);
     const sub = concept && !at.openConcept ? t.sub(at.key) : null;
-    if (sub) tiers[2]!.push({ id: `sub:${at.key}`, text: sub, size: LABEL_SIZE.sub, anchor: "middle", x: s.x, y: s.y + r + 34 });
+    if (sub) tiers[2]!.push({ id: `sub:${at.key}`, text: sub, size: LABEL_SIZE.sub, anchor: "middle", x: s.x, y: s.y + r + 39 }); // below the name's box, or it is pushed a line further (T147-003)
   }
   const mids = [...v.concepts.map(({ a, b }) => [a, b] as const), ...v.path.map(({ a, b }) => [a, b] as const)];
   mids.forEach(([a, b], i) => {

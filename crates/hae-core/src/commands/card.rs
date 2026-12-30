@@ -231,6 +231,9 @@ fn write_line(
 
 /// The session's links in the project store: confirmed and structural first, then proposals.
 fn current(ctx: &CommandCtx) -> Result<Reply, String> {
+    if ctx.loaded.no_project {
+        return Err(format!("/card: {}", super::NO_FOLDER));
+    }
     let kc = ctx.knowledge.as_deref().ok_or(KNOWLEDGE_OFF)?;
     let store = kc.store();
     let session = store

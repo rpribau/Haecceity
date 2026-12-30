@@ -5,7 +5,6 @@
 // refuses a GitHub host or one Haecceity holds a sign-in for ([A11]). The page reads the certificate file the person
 // chose and sends its text; the host checks it and keeps its own copy (crates/hae-config/src/forge_ca.rs). Nothing here
 // is prefilled from a chat, a model or the project (P3): the address is what the person types.
-import "./team.css";
 import { useRef, useState, type ChangeEvent, type ReactNode } from "react";
 import type { JsonValue, SettingKind, SettingRow } from "../../../gen";
 import { openPage } from "../../../state/dialogs";

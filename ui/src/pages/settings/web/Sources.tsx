@@ -13,7 +13,6 @@ import { settingsData } from "../data";
 import { wordsFor } from "../Row";
 import { change, notes, undo } from "../save";
 import type { RowControlProps } from "../sections";
-import "./sources.css";
 
 export interface Source {
   id: string;

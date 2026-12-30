@@ -1,6 +1,6 @@
 # Terminals in the page
 
-Click the terminal icon in the lower right corner of the chat, or press Ctrl+`. A shell opens under the chat, in the project's folder. `/terminal` does the same.
+Click the terminal icon in the lower right corner of the chat, or press Ctrl+`. A shell opens under the chat, in the project's folder, or in your home folder in a chat with no folder. `/terminal` does the same.
 
 It is your own shell with your own account. The first time, the page says so and asks.
 
@@ -15,6 +15,7 @@ The other way round, **Put in terminal** beside a command writes it at your prom
 ## Using it
 
 - You can open up to eight, in tabs. Drag the edge of the pane to change its height.
+- You see the terminals of the project you are in. Those of another project go on and are there when you return.
 - Closing the pane or reloading the page keeps everything running.
 - A terminal that no page shows ends after 15 minutes. All of them end when `hae serve` stops.
 - Hold ⌘ (Ctrl) to open a link.

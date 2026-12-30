@@ -3,8 +3,6 @@
 // what they choose goes to the engine, which judges it again (`places/open`, `places/found`: R2). The app has the
 // system's picker and never opens this. A folder's name is the disk's: hostile text, sent back as it came and shown
 // through `visible()` (R22).
-import "../pages/chats.css";
-import "./chooser.css";
 import { useEffect, useRef, useState, type KeyboardEvent } from "react";
 import { Refusal } from "../dialogs/ChatSheets";
 import { trustedOk } from "../dialogs/gesture";

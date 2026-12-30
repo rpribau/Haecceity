@@ -1,7 +1,6 @@
 // The terminals under the chat (TERMINAL-PANE.md §6; the approved mock ui-mock-3/terminal.html): one dock, a document
 // for each tab, and what the page itself says of a terminal in a strip under it, where no program can print. At the
 // narrow width it is a sheet over the chat, moved by CSS only: a frame given another parent starts again, empty.
-import "./terminal.css";
 import { useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore, type KeyboardEvent, type PointerEvent } from "react";
 import { toast } from "../state/app";
 import { useStore } from "../state/store";

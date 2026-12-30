@@ -8,6 +8,8 @@ La mayoría de los cambios se guarda al momento y se aplica al siguiente chat. L
 
 Un cambio que vuelve menos cuidadoso a Haecceity, o que envía más datos a algún lado, pregunta antes.
 
+**Isolation** tiene dos interruptores para lo que puede hacer la página misma: **Terminals in the page** y **Folders in the page**, que deja a un navegador [mostrar los nombres de tus carpetas](projects.md#elige-una-carpeta-en-un-navegador) y abrir una como proyecto. Con cualquiera de los dos apagado, un navegador solo puede abrir carpetas que ya tienen chats.
+
 **About**, la última sección, tiene la versión que usas, las [actualizaciones](updating.md) y el interruptor **Tell me when a new version is out**.
 
 **Recent changes**, en la primera sección, muestra qué se cambió, cuándo y desde dónde, con **Undo**.
@@ -43,6 +45,8 @@ warn  config      unknown config key `nosuch` in /home/ana/.config/hae/hae.jsonc
 
 ## Ajustes de un proyecto
 
+El título de la página dice de quién son los ajustes que ves: **Settings · billing** en un chat de ese proyecto, **Settings · your own** en un chat sin carpeta. Lo que cambias siempre es tu propio archivo.
+
 Un proyecto puede tener su propio `hae.jsonc` en la raíz. Se lee después del tuyo, así que gana, pero solo en algunas cosas. Puede elegir un modelo del proveedor que ya usas, decir cuál es su comando de pruebas, agregar servidores y hooks que [esperan tu aprobación](project-code.md), y hacer las reglas más estrictas. No puede aflojar tus reglas, elegir un proveedor, ni cambiar la web, el equipo o el aislamiento.
 
 Lo que no puede cambiar se ignora con un aviso, que `hae extensions` muestra.
@@ -71,7 +75,7 @@ Sirve para el modelo, los modelos que se prueban después, el primer agente, el 
 
 ## Solo en el archivo
 
-La página muestra esto, pero no lo cambia: la dirección de un proveedor mientras hay una clave para él, las cabeceras de un proveedor, las variables y opciones de arranque de un servidor de lenguaje, la carpeta de donde se lee tu sesión de Claude, la forma de mensajes de Claude Code apagar el aislamiento y cómo se llega a una forja que tiene una variable con su token.
+La página muestra esto, pero no lo cambia: la dirección de un proveedor mientras hay una clave para él, las cabeceras de un proveedor, las variables y opciones de arranque de un servidor de lenguaje, la carpeta de donde se lee tu sesión de Claude, la forma de mensajes de Claude Code, apagar el aislamiento y cómo se llega a una forja que tiene una variable con su token.
 
 ## Variables
 

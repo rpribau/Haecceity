@@ -3,7 +3,6 @@
 // the approved mock ui-mock-3/sidebar.html): Go to anything and the two controls, each project with its chats, the
 // chats with no folder apart, and the places at the foot. At ≤ 860 px it is a sheet from the header's menu button; Esc
 // or a tap outside closes it.
-import "./sidebar.css";
 import { useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent, type MouseEvent, type ReactNode } from "react";
 import { openPlaceSheet } from "../dialogs/PlaceSheets";
 import type { PlaceChat, PlaceEdit, PlaceProject, SessionSummary } from "../gen";

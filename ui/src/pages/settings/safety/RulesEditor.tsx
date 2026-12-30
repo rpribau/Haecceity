@@ -2,7 +2,6 @@
 // moved and removed here; a project's and Haecceity's own are listed as they are. Each write is the whole value, one
 // `change` of save.ts, which the host classes and confirms. Every name and pattern is text of a file: drawn through
 // `visible`, sent back as it was read.
-import "./safety.css";
 import { useEffect, useRef, useState } from "react";
 import type { JsonValue, SettingRow } from "../../../gen";
 import { useStore } from "../../../state/store";

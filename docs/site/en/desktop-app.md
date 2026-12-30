@@ -2,29 +2,33 @@
 
 The app is [the page](page.md) in a window of its own. It has no link and no port. It exists for macOS only.
 
-The [install line](install.md) puts it in `~/Applications`. Open it from there, or from a project folder:
+The [install line](install.md) puts it in `~/Applications`. Open it from there and write: it starts with a new chat and asks for no folder. To open it on a project, run this in the project's folder:
 
 ```sh
 hae app
 ```
 
-If that project already has a window, the window comes to the front.
+If the app is already open, its window comes to the front with a new chat in that project.
 
-<!-- figure: the app's window on a project, with the sidebar and one chat -->
+<!-- figure: the app's window with two projects in the sidebar and a new chat with no folder -->
 
 ## Open a project
 
-The first time you open the app from its icon, it asks for a folder. Later it opens the last project. The **File** menu has **New Window**, **Open Folder…** and **Open Recent**. Each window is one project.
+Opened from its icon, the app shows a new [chat with no folder](no-folder.md). That chat works from your home folder and asks before it opens a folder, changes a file or runs a command.
+
+To work on a project, use **File › Open Folder…** (⌘O) or the folder icon at the top of the sidebar, and choose its folder. The project stays in the sidebar with its chats below it. **Open Recent** has the last ten. [Projects in the sidebar](projects.md) explains the list.
+
+One window holds all your projects. **New Window** (⌘N) is a second view of the same projects, with a new chat of its own.
 
 ## Close and reload
 
-If a turn is running or a terminal is open, closing the window asks first. Chats are always saved.
+If a turn is running or a terminal is open, closing the last window asks first and names the projects. Closing another window stops nothing. Chats are always saved.
 
-**View › Reload** starts the engine again. It also stops what was running, so it asks first. When the page says **The engine stopped. Your chats are saved up to the last step.**, click **Start again**.
+**View › Reload** loads the page again. What is running goes on. When the page says **The engine stopped. Your chats are saved up to the last step.**, click **Start again**. It starts the agent of that project; the others were not touched.
 
 ## Update
 
-When a new version is out, a line at the foot of the sidebar says so. **Update** installs it and opens the app again with the same folders. [Updating](updating.md#in-the-desktop-app) says what stops and what to do if it fails.
+When a new version is out, a line at the foot of the sidebar says so. **Update** installs it and opens the app again on the project you were in. [Updating](updating.md#in-the-desktop-app) says what stops and what to do if it fails.
 
 ## Keys and programs from your shell
 
@@ -34,6 +38,7 @@ Opened from its icon, the app does not come from a terminal, so it asks your log
 
 - It does not save files from the page. Export a team's board with `hae team export` in a terminal.
 - It does not offer yolo mode.
+- It does not open your home folder as a project. A chat with no folder works from it.
 - It is not signed by Apple. After an update macOS may ask again for access to Documents, Desktop or Downloads.
 - If you move it out of `~/Applications`, neither **Update** nor the install line renews it, and uninstalling does not remove it.
 

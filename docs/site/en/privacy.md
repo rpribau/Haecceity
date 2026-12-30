@@ -37,11 +37,11 @@ When you update, GitHub also sees which version you download.
 |---|---|
 | `~/.config/hae/` | Your settings, commands, skills and snippets |
 | `~/.local/share/hae/` | Chats, maps, copies of files for going back, memory, saved keys, sign-ins |
-| `~/.local/state/hae/` | Logs, approvals, the list of web requests, the last answer about new versions |
+| `~/.local/state/hae/` | Logs, approvals, the list of your projects, the list of web requests, the last answer about new versions |
 
 Nothing in these folders is encrypted. Only your account can read the keys and the chats. A backup of your home copies them all.
 
-Chats stay until you delete them. `/knowledge forget <chat>` deletes one with everything about it. To delete it all, see [Uninstall](install.md#uninstall).
+Chats stay until you delete them. `/knowledge forget <chat>` deletes one with everything about it. A chat with no folder has to [move to a project](no-folder.md#move-it-into-a-project) first. To delete it all, see [Uninstall](install.md#uninstall).
 
 ## What protects you
 
@@ -49,11 +49,13 @@ Chats stay until you delete them. `/knowledge forget <chat>` deletes one with ev
 - The [isolation](isolation.md) keeps the agent's commands away from your keys, your chats, your `.env` files and Haecceity's settings.
 - What a repository brings to run [waits for your approval](project-code.md).
 - The page answers only on your own computer, and only to a browser you paired.
+- A [chat with no folder](no-folder.md) asks before it looks into any folder. For your home folder and your folders of keys it asks every time.
 
 ## What does not
 
 - **A model can be fooled.** A web page, a file or a server's answer can hold orders for it. Haecceity marks that text as data. That helps, and it does not always work. What counts is what you allow.
-- **An allowed command has your rights.** It can read `~/.ssh`, delete your files and send things out.
+- **An allowed command has your rights.** It can read `~/.ssh`, delete your files and send things out, also in a chat with no folder.
+- **A paired browser sees more than one project.** It can read the chats of all your projects, see the names of your folders and open one as a project. Turn off **Folders in the page** in **Settings › Isolation** to limit it to folders that have chats.
 - **Secrets are found by their shape.** Haecceity hides what looks like a key in several places. It can miss one.
 - **The page has no encryption.** It does not leave your computer. A program that runs as you could read its link before you use it. The terminal prints `paired a browser` each time.
 - **The program is an alpha**, and no outside company has reviewed its security.

@@ -176,8 +176,13 @@ spelling of the folder):
 On Linux a command also **cannot** read the environment or the memory of any process outside it (`/proc/<pid>/environ`,
 `ps e`, a debugger), Haecceity's own included.
 
+**In a chat with no folder** ([WEB-UI](WEB-UI.md#a-chat-with-no-folder)) the policy is the same: it is built from Haecceity's folders and your home, not from the project. So a
+command you allow there can read your whole home folder and write most of it, `~/.ssh` and `~/.zshrc` among them, and use the network. What differs is where it
+starts: with no folder named it runs in your home folder, and the ask shows the folder. A rule of yours with a relative pattern is joined to the project and never applies there.
+
 The agent's own `write` and `edit` tools run in Haecceity itself, outside the policy, so for the places commands
-may not write they ask instead, in every mode (yolo included), and `--auto` refuses.
+may not write they ask instead, in every mode (yolo included), and `--auto` refuses. A yes for the whole chat is never offered, in any chat, for your
+home folder, a folder above it, a folder of keys (`~/.ssh`, `~/.aws`, …) or one that holds it.
 
 The team clone's git is the one exception inside it: it reads and refreshes its forge sign-in and writes only its
 clone. The word checks (a `bash` command naming a key folder is refused, writing a config file asks) stay as they

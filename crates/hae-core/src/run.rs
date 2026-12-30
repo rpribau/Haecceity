@@ -2022,11 +2022,25 @@ impl PermissionGate for CallGate {
                     dropped.extend(items.into_iter().map(|item| (item, path.clone())));
                 }
             }
+            let written = real_paths(&request.patterns, &self.root);
+            // T146-003: every edit of a chat with no folder is shown, and every edit of a key
+            // place in any chat. Such a chat's MCP tools may write too, so each call is shown.
+            if request.permission == keys::EDIT {
+                let files: Vec<PathBuf> = written.iter().map(|p| self.root.join(p)).collect();
+                if hae_config::places::reaches_guarded(&files, &self.root) {
+                    request.metadata["once"] = "keys".into();
+                    request.metadata[crate::permission::EVERY_TIME] = true.into();
+                } else if self.no_project {
+                    request.metadata[crate::permission::EVERY_TIME] = true.into();
+                }
+            } else if self.no_project && request.metadata["mcp"].is_object() {
+                request.metadata["once"] = "mcp".into();
+                request.metadata[crate::permission::EVERY_TIME] = true.into();
+            }
             // An edit that rules allow (accept-edits inside the project) is not asked about: the
             // later `bash` ask names the file (T54-016).
             let unasked = request.permission == keys::EDIT
                 && self.manager.rules_allow(&request).unwrap_or(false);
-            let written = real_paths(&request.patterns, &self.root);
             if self.no_project && request.permission == keys::EDIT {
                 // SIDEBAR.md R25: what is in it would speak as a project's.
                 if (written.iter()).any(|p| hae_config::places::is_under(Path::new(p), &self.root))

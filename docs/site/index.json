@@ -180,6 +180,36 @@
     }
   },
   {
+    "slug": "no-folder",
+    "section": {
+      "en": "Everyday work",
+      "es": "Trabajo diario"
+    },
+    "title": {
+      "en": "A chat with no folder",
+      "es": "Un chat sin carpeta"
+    },
+    "summary": {
+      "en": "Work from your home folder: what the agent asks for and what it cannot do there.",
+      "es": "Trabajar desde tu carpeta personal: qué pregunta el agente y qué no puede hacer ahí."
+    }
+  },
+  {
+    "slug": "projects",
+    "section": {
+      "en": "Everyday work",
+      "es": "Trabajo diario"
+    },
+    "title": {
+      "en": "Projects in the sidebar",
+      "es": "Los proyectos en la barra lateral"
+    },
+    "summary": {
+      "en": "Open a folder as a project, find its chats, and work on several at once.",
+      "es": "Abrir una carpeta como proyecto, encontrar sus chats y trabajar en varios a la vez."
+    }
+  },
+  {
     "slug": "terminal-ui",
     "section": {
       "en": "Everyday work",

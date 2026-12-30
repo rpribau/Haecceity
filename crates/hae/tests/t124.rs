@@ -96,6 +96,22 @@ async fn pair(port: u16, secret: &str) -> String {
 }
 
 /// The bytes of standard base64 (the wire's `terminal/output`); `hae` has no base64 crate of its own.
+/// The query of the bare address: the place of the folder `hae serve` was started in.
+async fn first_place(port: u16) -> String {
+    let request = format!("GET / HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nConnection: close\r\n\r\n");
+    let mut stream = tokio::net::TcpStream::connect(("127.0.0.1", port))
+        .await
+        .unwrap();
+    stream.write_all(request.as_bytes()).await.unwrap();
+    let mut reply = Vec::new();
+    tokio::io::AsyncReadExt::read_to_end(&mut stream, &mut reply)
+        .await
+        .unwrap();
+    let reply = String::from_utf8_lossy(&reply);
+    let place = reply.lines().find_map(|l| l.strip_prefix("location: /"));
+    place.unwrap_or_default().to_owned()
+}
+
 fn unbase64(text: &str) -> Vec<u8> {
     let value = |c: u8| match c {
         b'A'..=b'Z' => c - b'A',
@@ -131,7 +147,9 @@ struct Page {
 
 impl Page {
     async fn new(port: u16, token: &str) -> Self {
-        let mut request = format!("ws://127.0.0.1:{port}/ws")
+        // The project it was started in, where its own page goes (SIDEBAR.md D10).
+        let place = first_place(port).await;
+        let mut request = format!("ws://127.0.0.1:{port}/ws{place}")
             .into_client_request()
             .unwrap();
         (request.headers_mut()).insert(

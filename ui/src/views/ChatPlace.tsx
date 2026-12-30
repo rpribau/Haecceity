@@ -1,7 +1,6 @@
 // The place of the chat on screen (SIDEBAR.md §1, §8.2, §8.3; the approved mock, ui-mock-3/sidebar.html): its label in
 // the box, what an empty chat with no folder says, and the line over a chat whose folder is gone. The folder is the
 // disk's own text: hostile, shown through `visible()` (R22).
-import "./chat-place.css";
 import { Icon } from "../icons/Icon";
 import { controller } from "../start";
 import { HOME_WORDS } from "../state/home";

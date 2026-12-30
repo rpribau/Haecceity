@@ -1,7 +1,6 @@
 // Prompt snippets in the page (ATTACH-STEER-IMAGES.md §8.2; the approved mock ui-mock-3/attach.html): the rows in the
 // + menu, the list, and the sheet that makes or changes one. Everything goes through the engine's `/snippet … --json`,
 // which judges and writes; a snippet's words may be the agent's, so they are drawn as text, through `visible`.
-import "./snippets.css";
 import { useEffect, useRef, useState } from "react";
 import { closeSheet, Frame, openSheet, Refusal } from "../dialogs/ChatSheets";
 import { trustedOk } from "../dialogs/gesture";

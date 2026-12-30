@@ -3,7 +3,6 @@
 // crates/hae-tui/src/keymap.rs). A change writes the whole map (F11), one name at a time. Esc, Ctrl+C and Ctrl+D
 // always stop, clear and leave, whatever is saved (LOCKED in the program).
 import { useState, type KeyboardEvent } from "react";
-import "./keys.css";
 import type { JsonValue, SettingRow } from "../../../gen";
 import { visible } from "../../../text/visible";
 import { wordsFor } from "../Row";

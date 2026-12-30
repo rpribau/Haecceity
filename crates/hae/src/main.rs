@@ -313,7 +313,7 @@ enum Command {
         stdio: bool,
         /// Internal: the engine of the desktop app, which starts it with one socket pair as its
         /// input and output (DESKTOP-APP.md §3).
-        #[arg(long, hide = true, conflicts_with_all = ["open", "port", "stdio", "yolo"])]
+        #[arg(long, hide = true, conflicts_with_all = ["open", "port", "stdio"])]
         app: bool,
         /// Internal: the engine of the chats with no folder (SIDEBAR.md §3.1).
         #[arg(long, hide = true, requires = "app")]
@@ -328,6 +328,9 @@ enum Command {
         /// Internal: it tells that program when nothing lives here (D7).
         #[arg(long, hide = true, requires = "parent")]
         sleeps: bool,
+        /// Internal: that program is a `hae serve`, whose pages come in at this port (§2.3).
+        #[arg(long, hide = true, requires = "parent", value_name = "PORT")]
+        behind: Option<u16>,
         /// Allow yolo mode, with the TUI's refusals (root, a git repository).
         #[arg(long)]
         yolo: bool,
@@ -422,6 +425,14 @@ fn main() -> ExitCode {
     #[cfg(unix)]
     if std::env::args_os().nth(1).as_deref() == Some(hae_config::child::LAUNCH_ARG.as_ref()) {
         return launch::run();
+    }
+    // T144-001: an engine lives long and is started by a `hae serve` or the app, not through the
+    // launcher: what it was handed by accident goes now, before the runtime opens anything.
+    #[cfg(unix)]
+    if std::env::args_os().nth(1).is_some_and(|a| a == "serve")
+        && std::env::args_os().any(|a| a == "--app")
+    {
+        hae_config::child::close_inherited();
     }
     // T103-007: `hae … | head` closes the pipe while a command prints: `print!` panics then. The
     // panic still unwinds (a running turn is dropped as before), without a word.
@@ -765,6 +776,15 @@ async fn run(cli: Cli) -> Result<ExitCode> {
             } => trace_replay(&files, json, root.as_deref(), protected),
         };
     }
+    if let Some(Command::Serve {
+        app: true,
+        yolo: true,
+        behind: None,
+        ..
+    }) = cli.command
+    {
+        usage_error("the desktop app has no --yolo");
+    }
     let cwd = std::env::current_dir().context("cannot read the current directory")?;
     if let Some(Command::App) = cli.command {
         // T134-007: the mode reaches the window's engines; dropped, a chat could start looser.
@@ -804,10 +824,18 @@ async fn run(cli: Cli) -> Result<ExitCode> {
         Some(Command::Run { check, .. }) => check.as_deref(),
         _ => None,
     };
-    let (cwd, project) = match cli.command {
+    // SIDEBAR.md D10: the page of a `hae serve` started in the home, or above it, has no folder.
+    let no_folder = match &cli.command {
         Some(Command::Serve {
-            no_project: true, ..
-        }) => match no_project() {
+            app: false,
+            stdio: false,
+            ..
+        }) => hae_config::projects::judge(&cwd) == Err(hae_protocol::wire::PlacesRefusal::Home),
+        Some(Command::Serve { no_project, .. }) => *no_project,
+        _ => false,
+    };
+    let (cwd, project) = match cli.command {
+        Some(Command::Serve { .. }) if no_folder => match no_project() {
             Ok(found) => found,
             Err(why) => {
                 eprintln!("hae: {why}");
@@ -829,8 +857,8 @@ async fn run(cli: Cli) -> Result<ExitCode> {
     };
     let (options, loaded) =
         hae_host::load_config(project, cli.model.as_deref(), cli.agent.as_deref(), check)?;
-    if matches!(&cli.command, Some(Command::Serve { no_project, gone, .. })
-        if (*no_project || gone.is_some()) != loaded.no_project)
+    if matches!(&cli.command, Some(Command::Serve { gone, .. })
+        if (no_folder || gone.is_some()) != loaded.no_project)
     {
         // Never with half its rules, nor by its folder alone.
         eprintln!("hae: this folder is Haecceity's own, for the chats with no folder");
@@ -884,7 +912,8 @@ async fn run(cli: Cli) -> Result<ExitCode> {
         gone,
         parent,
         sleeps,
-        yolo,
+        behind,
+        mut yolo,
         max_sessions,
     }) = cli.command
     {
@@ -896,7 +925,11 @@ async fn run(cli: Cli) -> Result<ExitCode> {
             )
         {
             eprintln!("hae: {why}");
-            return Ok(ExitCode::from(2));
+            if behind.is_none() {
+                return Ok(ExitCode::from(2));
+            }
+            // One project of several, which the page opened: its chats go without.
+            yolo = false;
         }
         // The same checks as the TUI (the main model's key) before anything is served; 0.3.1 FR4
         // (Q7): with no key the page serves and opens on the set-up. `--stdio` fails as before.
@@ -908,6 +941,8 @@ async fn run(cli: Cli) -> Result<ExitCode> {
             .unwrap_or(hae_config::DEFAULT_MODEL);
         let main_provider = loaded.config.parse_model_ref(model).0;
         match providers.get(&main_provider) {
+            // Its parent said it.
+            Err(hae_provider::ProviderError::MissingApiKey { .. }) if behind.is_some() => {}
             Err(hae_provider::ProviderError::MissingApiKey { .. }) if !stdio => {
                 eprintln!("No key for {main_provider}: the page opens on the set-up.");
             }
@@ -926,6 +961,12 @@ async fn run(cli: Cli) -> Result<ExitCode> {
             stdio,
             app: channel,
             parent: parent.map(|_| hae_serve::run::Parent { sleeps }),
+            behind,
+            first_args: [("--model", &cli.model), ("--agent", &cli.agent)]
+                .into_iter()
+                .filter_map(|(flag, value)| Some([flag.into(), value.clone()?.into()]))
+                .flatten()
+                .collect(),
             yolo_allowed: yolo,
             start_mode: cli.permission_mode.map(Into::into),
             max_sessions,

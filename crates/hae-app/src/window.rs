@@ -1,14 +1,14 @@
-//! The windows: `tao` (window and event loop), `wry` (the system's webview), `muda` (the menu). What the
-//! two systems do differently is in `window/macos.rs` and `window/linux.rs`, with the same functions.
-//! Everything the webview, the menu and the engine say arrives as an [`Event`], so all state is
-//! changed on the main thread, in order.
+//! The windows, views of the same places (SIDEBAR.md §2.4; `places.rs` has their engines): `tao` (window
+//! and event loop), `wry` (the system's webview), `muda` (the menu). What the two systems do differently
+//! is in `window/macos.rs` and `window/linux.rs`, with the same functions. Everything the webview, the
+//! menu and the engines say arrives as an [`Event`], so all state is changed on the main thread, in order.
 
 use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
 use std::convert::Infallible;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::sync::mpsc::{Receiver, Sender, channel};
+use std::sync::mpsc::{Sender, channel};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use muda::accelerator::{CMD_OR_CTRL, Key, KeyAccelerator};
@@ -23,9 +23,14 @@ use wry::{
     WebView, WebViewBuilder,
 };
 
-use crate::channel::{Answer, Channel, End};
-use crate::engine::{Engine, News};
-use crate::page::{self, Running, Said};
+use hae_config::places::HOME;
+use hae_config::projects;
+use serde_json::{Value, json};
+
+use crate::channel::Channel;
+use crate::engine::Engine;
+use crate::page::{self, Pick, Running, Said};
+use crate::places::{self, Places, Taken};
 use crate::settings::{self, Theme};
 use crate::shell::{self, Env};
 use crate::{again, links, one, words};
@@ -51,34 +56,35 @@ const LIGHT: (u8, u8, u8, u8) = (0xf2, 0xf2, 0xef, 0xff);
 
 const TEXT: &str = "text/plain; charset=utf-8";
 
-/// What stops an engine's work, after a question when something runs.
+/// What a person is asked about first when something runs.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Act {
-    /// This window.
+    /// This window, the last one: the others close without a question, for the engines go on.
     Close(u64),
-    Reload(u64),
     /// Every window.
     Quit,
-    /// Every window, and the new version opens on the same folders. The window whose person was told
-    /// that its turns stop.
+    /// Every window, and the new version opens. The window whose person was told that its turns stop.
     Again(Option<u64>),
 }
 
 enum Event {
     /// Of the page in the window of this number.
     Page(u64, Page),
-    /// Of the engine behind this [`Link`].
-    Answer(u64, Answer),
-    News(u64, News),
+    /// The lines for the page behind this [`Link`].
+    Lines(u64, String),
+    Places(places::Event),
     Menu(MenuEvent),
     Licenses,
     /// The login shell's environment, or that it could not be read.
     Shell(Option<Env>),
     /// Another start of the app gives its folder.
     Given(one::Given),
-    /// Show the folder picker.
-    Pick,
-    Picked(Option<PathBuf>),
+    /// The system's picker closed: the window it was on, what it was for, the folder.
+    Picked(u64, Pick, Option<PathBuf>),
+    /// What a folder became, and the window that is told.
+    Taken(u64, Taken),
+    /// The engine of a place ends before its folder is another: it is handed back.
+    End(String, Sender<Option<Engine>>),
     /// For the question of this number: this window's page is alive, or (none) the time is over.
     Alive(u64, Option<u64>),
     Decided(Act, bool),
@@ -91,8 +97,8 @@ enum Page {
     Said(String),
     /// `/rx`.
     Asks(Responder),
-    /// `/start`.
-    Start(Responder),
+    /// `/start`, for this place.
+    Start(String, Responder),
     /// A page starts: the first, or one loaded again.
     Loads,
     Loaded,
@@ -100,65 +106,26 @@ enum Page {
     Died,
 }
 
-/// One page with one engine: the engine takes one connection, and a page needs a fresh one.
+/// The way to one page; one loaded again gets a new one.
 struct Link {
     number: u64,
     channel: Arc<Channel>,
-    to_engine: Sender<String>,
-    /// Until the engine starts.
-    from_page: Option<Receiver<String>>,
-    engine: Option<Engine>,
     /// The page has spoken or asked on it.
     used: bool,
-    ended: bool,
 }
 
 impl Link {
     fn new(number: u64, proxy: &EventLoopProxy<Event>) -> Self {
-        let (to_engine, from_page) = channel();
         let link = Self {
             number,
             channel: Arc::new(Channel::default()),
-            to_engine,
-            from_page: Some(from_page),
-            engine: None,
             used: false,
-            ended: false,
         };
         let (channel, proxy) = (link.channel.clone(), proxy.clone());
         std::thread::spawn(move || {
-            channel.serve(|answer| drop(proxy.send_event(Event::Answer(number, answer))));
+            channel.serve(|lines| drop(proxy.send_event(Event::Lines(number, lines))));
         });
         link
-    }
-
-    fn start(&mut self, common: &Common, folder: &Path) {
-        // The shell is still asked: its answer starts every engine that waits.
-        let Some(env) = &common.env else { return };
-        let Some(input) = self.from_page.take() else {
-            return;
-        };
-        let (number, proxy) = (self.number, common.proxy.clone());
-        let news = move |news| drop(proxy.send_event(Event::News(number, news)));
-        let channel = self.channel.clone();
-        let mode = common.mode.as_deref();
-        match Engine::start(&common.program, folder, mode, env, input, channel, news) {
-            Ok(engine) => self.engine = Some(engine),
-            Err(e) => {
-                self.ended = true;
-                self.channel.end(End::Stopped {
-                    detail: format!("no channel for the engine: {e}"),
-                });
-            }
-        }
-    }
-
-    /// Lets the page go; the engine, when it runs, saves its chats and is handed back.
-    fn close(&mut self) -> Option<(u64, Engine)> {
-        self.channel.close();
-        let engine = self.engine.take().filter(|_| !self.ended)?;
-        engine.close();
-        Some((self.number, engine))
     }
 }
 
@@ -167,12 +134,8 @@ struct Common {
     program: PathBuf,
     /// This program's file as it was at the start: after an update the new one is there.
     app: Option<PathBuf>,
-    /// `--permission-mode` of every engine, when the start was given one.
-    mode: Option<String>,
     proxy: EventLoopProxy<Event>,
-    /// What the login shell adds for the engines; `None` while it is asked.
-    env: Option<Env>,
-    /// It was asked and did not say: the page tells the person.
+    /// The login shell was asked for its environment and did not say: the page tells the person.
     unread: bool,
     measured: bool,
     /// The last number given to a window, a [`Link`] or a question.
@@ -186,52 +149,20 @@ impl Common {
     }
 }
 
-/// One window on a project. Its webview goes before it.
+/// One window. Its webview goes before it.
 struct Pane {
     webview: WebView,
     window: Window,
-    folder: PathBuf,
     link: Link,
-    /// The engine of the page before, saving its chats: the next starts when it is gone.
-    leaving: Option<(u64, Engine)>,
     asks: Option<Responder>,
-    /// The project's name, as shown.
-    project: String,
     running: Option<Running>,
+    /// The chat it shows.
+    chat: Option<String>,
+    /// The chats of the other windows, as it was told last.
+    elsewhere: Vec<String>,
     zoom: f64,
     /// When the page's process last died.
     died: Option<Instant>,
-}
-
-impl Pane {
-    /// Whether something may run in it.
-    fn busy(&self) -> bool {
-        self.link.used && !self.link.ended
-    }
-
-    /// A new connection for the page, its engine started once the one before is gone.
-    fn renew(&mut self, common: &mut Common) {
-        let next = Link::new(common.number(), &common.proxy);
-        let mut old = std::mem::replace(&mut self.link, next);
-        self.asks = None;
-        if let Some(engine) = old.close() {
-            self.leaving = Some(engine);
-        }
-        if self.leaving.is_none() {
-            self.link.start(common, &self.folder);
-        }
-    }
-
-    /// The page says what runs: the Dock icon bounces once when an ask waits or a turn ends while
-    /// the person looks elsewhere (§3.3).
-    fn runs(&mut self, now: Running) {
-        let before = self.running.replace(now).unwrap_or_default();
-        if (now.waiting && !before.waiting || now.turns < before.turns) && !self.window.is_focused()
-        {
-            self.window
-                .request_user_attention(Some(UserAttentionType::Informational));
-        }
-    }
 }
 
 /// The question that is open, or about to be.
@@ -252,25 +183,23 @@ struct App {
     panes: BTreeMap<u64, Pane>,
     /// The window used last: the menu acts on it.
     front: u64,
-    /// Engines whose window is closed, saving their chats.
-    ending: Vec<(u64, Engine)>,
+    places: Places,
     licenses: Option<(Window, WebView)>,
     question: Option<Question>,
-    /// The folder picker is open, on a window of its own when there is no other.
+    /// The folder picker is open.
     picking: bool,
-    bare: Option<Window>,
     menu: Menu,
     /// File › Open Recent.
     recent: Submenu,
     socket: Option<one::Socket>,
     /// The versions are being asked (`again.rs`).
     checking: bool,
-    /// The end is followed by the new version on the same folders.
+    /// The end is followed by the new version.
     again: bool,
 }
 
-/// Opens the window on `folder`, or the folder picker without one; returns only when it cannot. The
-/// process ends with its last window. `ask_shell`: it was not started from a terminal.
+/// Opens the window on a new chat of the project `folder`, or without one on a chat with no folder (D10);
+/// returns only when it cannot. The process ends with its last window. `ask_shell`: it was not started from a terminal.
 pub fn run(
     program: PathBuf,
     folder: Option<PathBuf>,
@@ -312,12 +241,20 @@ pub fn run(
     let menu = system::menu(&recent)?;
 
     let mut app = App {
+        places: Places::new(
+            program.clone(),
+            state.clone(),
+            mode,
+            (!ask_shell).then(Vec::new),
+            {
+                let proxy = proxy.clone();
+                move |event| drop(proxy.send_event(Event::Places(event)))
+            },
+        ),
         common: Common {
             program,
             app: std::env::current_exe().and_then(std::fs::canonicalize).ok(),
-            mode,
             proxy,
-            env: (!ask_shell).then(Vec::new),
             unread: false,
             measured,
             last: 0,
@@ -326,11 +263,9 @@ pub fn run(
         state,
         panes: BTreeMap::new(),
         front: 0,
-        ending: Vec::new(),
         licenses: None,
         question: None,
         picking: false,
-        bare: None,
         menu,
         recent,
         socket,
@@ -338,11 +273,8 @@ pub fn run(
         again: false,
     };
     app.list_recent();
-    match folder {
-        Some(folder) => app.open(folder, &events)?,
-        // Once the loop runs: before, the picker would run one of its own.
-        None => drop(app.common.proxy.send_event(Event::Pick)),
-    }
+    let first = folder.map(|folder| places::go(app.state.as_deref(), &folder));
+    app.open(first, &events)?;
     events.run(move |event, target, flow| {
         *flow = ControlFlow::Wait;
         let ends = match event {
@@ -392,36 +324,17 @@ impl App {
         match event {
             // A window that is closed says nothing more.
             Event::Page(id, said) => self.page(id, said),
-            Event::Answer(number, answer) => {
+            Event::Lines(number, lines) => {
                 let unread = self.common.unread;
-                if let Some(pane) = self.pane_of(number)
+                let mut panes = self.panes.values_mut();
+                if let Some(pane) = panes.find(|p| p.link.number == number)
                     && let Some(responder) = pane.asks.take()
                 {
-                    let (status, body) = match answer {
-                        Answer::Lines(lines) => (200, lines),
-                        Answer::End(end) => (410, end.json()),
-                    };
                     let shell = unread.then_some((page::SHELL, "unread".to_owned()));
-                    respond(responder, status, TEXT, body.into_bytes().into(), "", shell);
+                    respond(responder, 200, TEXT, lines.into_bytes().into(), "", shell);
                 }
             }
-            Event::News(number, News::Ready(project)) => {
-                if let Some(pane) = self.pane_of(number) {
-                    pane.project = words::name(&project);
-                    pane.window.set_title(&pane.project);
-                }
-            }
-            Event::News(number, News::Gone) => {
-                self.ending.retain(|(ending, _)| *ending != number);
-                if let Some(pane) = self.pane_of(number) {
-                    pane.link.ended = true;
-                }
-                for pane in self.panes.values_mut() {
-                    if pane.leaving.take_if(|(old, _)| *old == number).is_some() {
-                        pane.link.start(&self.common, &pane.folder);
-                    }
-                }
-            }
+            Event::Places(event) => self.places.heed(event),
             Event::Licenses => {
                 if let Some((window, _)) = &self.licenses {
                     window.set_focus();
@@ -432,26 +345,38 @@ impl App {
             }
             Event::Shell(env) => {
                 self.common.unread = env.is_none();
-                self.common.env = Some(env.unwrap_or_default());
-                for pane in self.panes.values_mut().filter(|p| p.leaving.is_none()) {
-                    pane.link.start(&self.common, &pane.folder);
-                }
+                self.places.set_env(env.unwrap_or_default());
             }
             Event::Given(given) => {
-                if self.go_to(given.folder.clone(), target) {
-                    given.opened();
-                }
+                // In the window in front: another start opens none of its own.
+                self.show(self.front);
+                self.take(self.front, {
+                    let folder = given.folder.clone();
+                    move |state| places::go(state, &folder)
+                });
+                given.opened();
             }
-            Event::Pick => self.pick(target),
-            Event::Picked(folder) => {
+            Event::Picked(id, pick, folder) => {
                 self.picking = false;
-                if let Some(folder) = folder.and_then(|f| f.canonicalize().ok()) {
-                    self.go_to(folder, target);
+                if let Some(folder) = folder {
+                    let proxy = self.common.proxy.clone();
+                    let end = move |place: &str| {
+                        let (engine, handed) = channel();
+                        let _ = proxy.send_event(Event::End(place.to_owned(), engine));
+                        handed.recv().ok().flatten()
+                    };
+                    self.take(id, move |state| places::picked(state, &pick, &folder, end));
                 }
-                // After the project's window, so the app is never without one.
-                self.bare = None;
-                return self.panes.is_empty();
             }
+            Event::Taken(id, (word, opened)) => {
+                if let (Some(state), Some(folder)) = (&self.state, opened) {
+                    // Not kept, the project is only missing from Open Recent.
+                    let _ = settings::keep_folder(state, &folder);
+                    self.list_recent();
+                }
+                self.say(id, &word);
+            }
+            Event::End(place, back) => drop(back.send(self.places.end(&place))),
             Event::Menu(event) => return self.menu(event.id.as_ref(), target),
             Event::Alive(number, page) => {
                 let Some(question) = &mut self.question else {
@@ -483,11 +408,25 @@ impl App {
         };
         match said {
             Page::Said(message) => match Said::read(&message) {
-                Some(Said::Line(line)) => {
+                Some(Said::Line { place, line }) => {
                     pane.link.used = true;
-                    let _ = pane.link.to_engine.send(line);
+                    self.places.line(id, &place, &line);
                 }
-                Some(Said::Running(now)) => pane.runs(now),
+                Some(Said::Running(now)) => self.runs(id, now),
+                Some(Said::Pick(pick)) => self.pick(id, pick),
+                Some(Said::Shows(chat)) => {
+                    pane.chat = Some(chat);
+                    self.tell_elsewhere();
+                }
+                Some(Said::Forward(chat)) => {
+                    let shows = |(other, p): &(&u64, &Pane)| {
+                        **other != id && p.chat.as_ref() == Some(&chat)
+                    };
+                    let there = self.panes.iter().find(shows).map(|(other, _)| *other);
+                    if let Some(there) = there {
+                        self.show(there);
+                    }
+                }
                 Some(Said::Theme(theme)) => {
                     pane.window.set_theme(look(theme));
                     self.theme = theme;
@@ -517,21 +456,28 @@ impl App {
                 pane.link.channel.ask();
             }
             // By the person's click only; a running engine is not started again.
-            Page::Start(responder) => {
-                let ended = pane.link.ended;
-                if ended {
-                    pane.renew(&mut self.common);
-                }
-                let status = if ended { 204 } else { 409 };
+            Page::Start(place, responder) => {
+                let status = if self.places.start_again(&place) {
+                    204
+                } else {
+                    409
+                };
                 respond(responder, status, TEXT, vec![].into(), "", None);
             }
             Page::Loads => {
                 pane.running = None;
                 if pane.link.used {
-                    pane.renew(&mut self.common);
+                    // What runs goes on: the page that starts finds its chat in the same engine.
+                    pane.link = Link::new(self.common.number(), &self.common.proxy);
+                    pane.asks = None;
+                    pane.chat = None;
+                    pane.elsewhere = Vec::new();
+                    let channel = pane.link.channel.clone();
+                    self.places.remove_page(id);
+                    self.places.add_page(id, channel);
+                    self.tell_elsewhere();
                 }
             }
-            // shortcut: what ran stops with the page; keep it when the engine takes a second page.
             Page::Loaded => {
                 // Debug builds only: the window's test drives the page (its links need a click, and
                 // a script from here counts as one).
@@ -550,22 +496,62 @@ impl App {
         }
     }
 
-    /// The window whose page this [`Link`] serves now.
-    fn pane_of(&mut self, link: u64) -> Option<&mut Pane> {
-        self.panes.values_mut().find(|p| p.link.number == link)
+    /// The page of `id` says what runs: the Dock icon bounces once when an ask waits or a turn ends while
+    /// the person looks elsewhere (§3.3).
+    fn runs(&mut self, id: u64, now: Running) {
+        // Another window of the app has the same chats.
+        let looks = self.panes.values().any(|p| p.window.is_focused());
+        let Some(pane) = self.panes.get_mut(&id) else {
+            return;
+        };
+        let calls = (now.waiting, now.turns);
+        let before = pane.running.replace(now).unwrap_or_default();
+        if (calls.0 && !before.waiting || calls.1 < before.turns) && !looks {
+            pane.window
+                .request_user_attention(Some(UserAttentionType::Informational));
+        }
     }
 
-    /// A new window on `folder`, with an engine of its own.
-    fn open(&mut self, folder: PathBuf, target: &Target<Event>) -> Result<(), Error> {
+    fn say(&self, id: u64, word: &Value) {
+        // The one it was for may be closed: the folder is on the list all the same.
+        if let Some(pane) = self.panes.get(&id).or(self.panes.get(&self.front)) {
+            pane.link.channel.say(word);
+        }
+    }
+
+    /// Each window marks the chats that the others show.
+    fn tell_elsewhere(&mut self) {
+        let shown: Vec<(u64, String)> = (self.panes.iter())
+            .filter_map(|(id, p)| Some((*id, p.chat.clone()?)))
+            .collect();
+        for (id, pane) in &mut self.panes {
+            let others = shown.iter().filter(|(other, _)| other != id);
+            let others: Vec<String> = others.map(|(_, chat)| chat.clone()).collect();
+            if pane.elsewhere != others {
+                pane.link.channel.say(&json!({ "elsewhere": others }));
+                pane.elsewhere = others;
+            }
+        }
+    }
+
+    /// Does `act`, which looks at the disk, on a thread of its own; its word is for the window `id`.
+    fn take(&self, id: u64, act: impl FnOnce(Option<&Path>) -> Taken + Send + 'static) {
+        let (state, proxy) = (self.state.clone(), self.common.proxy.clone());
+        std::thread::spawn(move || {
+            drop(proxy.send_event(Event::Taken(id, act(state.as_deref()))));
+        });
+    }
+
+    /// A new window: another view of the same places. `first`: what the folder of the start became.
+    fn open(&mut self, first: Option<Taken>, target: &Target<Event>) -> Result<(), Error> {
         let id = self.common.number();
-        let project = words::folder(&folder);
         let (width, height) = self
             .state
             .as_deref()
             .and_then(settings::size)
             .unwrap_or((1100.0, 760.0));
         let mut window =
-            window(&project, self.theme).with_inner_size(LogicalSize::new(width, height));
+            window(words::TITLE, self.theme).with_inner_size(LogicalSize::new(width, height));
         if let Some(front) = self.panes.get(&self.front)
             && let Ok(at) = front.window.outer_position()
         {
@@ -577,9 +563,22 @@ impl App {
             // Covered, it would not paint; the pointer passing over it is not rest.
             window = window.with_focused(false).with_always_on_top(true);
         }
-        // The engine first: it and the webview take their time at once.
-        let mut link = Link::new(self.common.number(), &self.common.proxy);
-        link.start(&self.common, &folder);
+        // The engines first: they and the webview take their time at once.
+        let link = Link::new(self.common.number(), &self.common.proxy);
+        self.places.add_page(id, link.channel.clone());
+        self.places.warm(HOME);
+        if let Some((word, opened)) = first {
+            if let (Some(state), Some(folder)) = (&self.state, opened) {
+                let _ = settings::keep_folder(state, &folder);
+            }
+            // A page opens on a chat with no folder by itself.
+            if let Some(place) = word["go"].as_str().filter(|place| *place != HOME) {
+                self.places.warm(place);
+            }
+            if word["go"] != HOME {
+                link.channel.say(&word);
+            }
+        }
         let made = window
             .build(target)
             .map_err(Error::from)
@@ -594,49 +593,26 @@ impl App {
         let (window, webview) = match made {
             Ok(made) => made,
             Err(e) => {
-                self.ending.extend(link.close());
+                self.places.remove_page(id);
                 return Err(e);
             }
         };
-        if let Some(state) = &self.state {
-            // Not kept, the project is only missing from Open Recent.
-            let _ = settings::keep_folder(state, &folder);
-        }
         let pane = Pane {
             webview,
             window,
-            folder,
             link,
-            leaving: None,
             asks: None,
-            project,
             running: None,
+            chat: None,
+            elsewhere: Vec::new(),
             zoom: 1.0,
             died: None,
         };
         self.panes.insert(id, pane);
         self.front = id;
         self.list_recent();
+        self.tell_elsewhere();
         Ok(())
-    }
-
-    /// The project's window comes to the front, or opens beside the others; false: it cannot.
-    fn go_to(&mut self, folder: PathBuf, target: &Target<Event>) -> bool {
-        let shown = |id: &u64| self.panes[id].folder == folder;
-        // Of two on the same project, the one used last.
-        let there = std::iter::once(&self.front)
-            .filter(|front| self.panes.contains_key(front))
-            .chain(self.panes.keys())
-            .copied()
-            .find(shown);
-        if there.is_none()
-            && let Err(e) = self.open(folder, target)
-        {
-            eprintln!("hae-app: the window cannot open: {e}");
-            return false;
-        }
-        self.show(there.unwrap_or(self.front));
-        true
     }
 
     /// Brings a window to the front.
@@ -660,29 +636,29 @@ impl App {
         self.recent.set_enabled(!self.recent.items().is_empty());
     }
 
-    /// The system's folder picker, on the window in front.
-    fn pick(&mut self, target: &Target<Event>) {
-        if self.picking {
-            return;
-        }
-        if self.panes.is_empty() {
-            // The picker needs a window: without one it would run a loop of its own inside `tao`'s
-            // event, which a click on the Dock icon would enter a second time.
-            let bare = window("Haecceity", self.theme)
-                .with_inner_size(LogicalSize::new(1100.0, 760.0))
-                .with_focused(!self.common.measured)
-                .build(target);
-            self.bare = bare.ok();
-        }
-        let front = self.panes.get(&self.front).map(|pane| &pane.window);
-        let proxy = self.common.proxy.clone();
-        let Some(on) = front.or(self.bare.as_ref()) else {
-            drop(proxy.send_event(Event::Picked(None)));
+    /// The system's folder picker, on the window `id`.
+    fn pick(&mut self, id: u64, pick: Pick) {
+        let Some(pane) = self.panes.get(&id).filter(|_| !self.picking) else {
             return;
         };
+        let title = match &pick {
+            Pick::Find(place) => {
+                // The name the list has, or nothing to ask about.
+                let state = self.state.as_deref();
+                let lost = state.and_then(|state| projects::find(state, place).ok().flatten());
+                let Some(lost) = lost else { return };
+                Some(words::find_title(&lost.name()))
+            }
+            Pick::Open | Pick::Move => None,
+        };
         self.picking = true;
-        system::pick(on, move |folder| {
-            drop(proxy.send_event(Event::Picked(folder)));
+        #[cfg(debug_assertions)]
+        if self.common.measured {
+            eprintln!("hae-app: picks {}", title.as_deref().unwrap_or("a folder"));
+        }
+        let proxy = self.common.proxy.clone();
+        system::pick(&pane.window, title.as_deref(), move |folder| {
+            drop(proxy.send_event(Event::Picked(id, pick, folder)));
         });
     }
 
@@ -691,6 +667,12 @@ impl App {
         match id.strip_prefix("test ") {
             // What the red button and ⌘W say, which need the focus.
             Some("close") => return self.ask_first(Act::Close(self.front)),
+            Some("wake") => {
+                if let Some(pane) = self.panes.get(&self.front) {
+                    let _ = pane.webview.evaluate_script("0");
+                }
+                return false;
+            }
             #[cfg(target_os = "macos")]
             Some("bar") => {
                 system::test_bar();
@@ -711,16 +693,14 @@ impl App {
             None => {}
         }
         if let Some(folder) = id.strip_prefix(RECENT) {
-            match Path::new(folder).canonicalize() {
-                Ok(folder) if folder.is_dir() => drop(self.go_to(folder, target)),
-                _ => self.list_recent(),
-            }
+            let folder = PathBuf::from(folder);
+            self.take(self.front, move |state| places::go(state, &folder));
             return false;
         }
         match id {
             "quit" => return self.ask_first(Act::Quit),
             "open" => {
-                self.pick(target);
+                self.pick(self.front, Pick::Open);
                 return false;
             }
             _ => {}
@@ -730,13 +710,16 @@ impl App {
         };
         match id {
             "new" => {
-                let folder = pane.folder.clone();
-                if let Err(e) = self.open(folder, target) {
+                if let Err(e) = self.open(None, target) {
                     eprintln!("hae-app: the window cannot open: {e}");
                 }
                 return false;
             }
-            "reload" => return self.ask_first(Act::Reload(self.front)),
+            "reload" => {
+                // Nothing stops: the page finds its chats again ([`Page::Loads`]).
+                let _ = pane.webview.reload();
+                return false;
+            }
             "close" => return self.ask_first(Act::Close(self.front)),
             "zoom-in" => pane.zoom = (pane.zoom + 0.1).min(3.0),
             "zoom-out" => pane.zoom = (pane.zoom - 0.1).max(0.5),
@@ -759,13 +742,11 @@ impl App {
             }
             return false;
         }
-        let busy = |id: &u64| self.panes.get(id).is_some_and(Pane::busy);
-        let about: Vec<u64> = match act {
-            Act::Close(id) | Act::Reload(id) => vec![id],
-            Act::Quit | Act::Again(_) => self.panes.keys().copied().collect(),
-        };
-        let about: Vec<u64> = about.into_iter().filter(busy).collect();
-        if about.is_empty() {
+        // [S115]: a window that is not the last closes without a question.
+        let last = !matches!(act, Act::Close(_)) || self.panes.len() < 2;
+        let about = self.panes.iter().filter(|(_, p)| last && p.link.used);
+        let about: Vec<u64> = about.map(|(id, _)| *id).collect();
+        if about.is_empty() || !self.places.any() {
             return self.perform(act);
         }
         let number = self.common.number();
@@ -799,30 +780,21 @@ impl App {
             return false;
         };
         let act = question.act;
-        // By project: two windows on one are one line.
-        let mut projects: BTreeMap<&Path, (String, Option<Running>)> = BTreeMap::new();
-        for id in &question.about {
-            let Some(pane) = self.panes.get(id) else {
-                continue;
-            };
-            let mut now = pane.running.filter(|_| question.alive.contains(id));
-            if act == Act::Again(Some(*id)) {
-                now = now.map(words::untold);
-            }
-            projects
-                .entry(&pane.folder)
-                .and_modify(|(_, all)| *all = words::both(*all, now))
-                .or_insert_with(|| (pane.project.clone(), now));
-        }
-        let projects: Vec<_> = projects.into_values().collect();
-        let asked = match act {
-            Act::Reload(_) => projects
-                .first()
-                .and_then(|(project, now)| words::question(project, "Reloading", *now)),
-            _ => words::quitting(&projects),
+        let now = |id: &u64| {
+            let pane = self.panes.get(id).filter(|_| question.alive.contains(id));
+            pane.and_then(|pane| pane.running.as_ref())
         };
+        let mut all = words::joined(question.about.iter().map(now));
+        if let Act::Again(Some(told)) = act
+            && let Some(told) = now(&told)
+        {
+            all = words::untold(all, told);
+        }
+        let state = self.state.as_deref();
+        let project = |id: &str| Some(projects::find(state?, id).ok()??.name());
+        let asked = words::question(&all, project);
         let on = match act {
-            Act::Close(id) | Act::Reload(id) => id,
+            Act::Close(id) => id,
             Act::Again(Some(told)) => told,
             Act::Quit | Act::Again(None) => self.front,
         };
@@ -833,7 +805,6 @@ impl App {
         };
         question.on = Some(*on);
         let stop = match act {
-            Act::Reload(_) => words::STOP_RELOAD,
             Act::Again(_) => words::STOP_AGAIN,
             _ => words::STOP,
         };
@@ -867,22 +838,15 @@ impl App {
             }
             Act::Close(id) => {
                 self.keep_size(id);
-                if let Some(mut pane) = self.panes.remove(&id) {
+                if let Some(pane) = self.panes.remove(&id) {
                     system::closes(&self.menu, &pane.window);
-                    self.ending.extend(pane.link.close());
-                    self.ending.extend(pane.leaving.take());
+                    self.places.remove_page(id);
+                    self.tell_elsewhere();
                 }
                 if self.front == id {
                     self.front = self.panes.keys().next_back().copied().unwrap_or_default();
                 }
                 self.panes.is_empty()
-            }
-            Act::Reload(id) => {
-                // The page that starts gets its own engine ([`Page::Loads`]).
-                if let Some(pane) = self.panes.get(&id) {
-                    let _ = pane.webview.reload();
-                }
-                false
             }
         }
     }
@@ -902,30 +866,36 @@ impl App {
         self.socket = None;
         self.keep_size(self.front);
         self.licenses = None;
-        for pane in self.panes.values_mut() {
+        for pane in self.panes.values() {
             system::hide(&pane.window);
-            self.ending.extend(pane.link.close());
-            self.ending.extend(pane.leaving.take());
         }
+        let engines = self.places.close();
         // A shell that is still asked.
         hae_config::tree::stop_all();
         let start = Instant::now();
-        for (_, engine) in &self.ending {
+        for engine in &engines {
             engine.wait(ENGINE_ENDS.saturating_sub(start.elapsed()));
         }
         if self.again
             && let Some(app) = &self.common.app
         {
-            let front = self.panes.get(&self.front).map(|p| p.folder.clone());
-            let folders = again::folders(self.panes.values().map(|p| p.folder.clone()), front);
-            let env = self.common.env.as_deref().unwrap_or_default();
+            // The project on screen in the window in front, by the list; the home for a chat with no folder,
+            // so that the shell is not asked again.
+            let shown = self
+                .panes
+                .get(&self.front)
+                .and_then(|p| p.webview.url().ok());
+            let place = shown.and_then(|address| page::project_at(&address));
+            let project = (self.state.as_deref().zip(place))
+                .and_then(|(state, id)| projects::find(state, &id).ok().flatten())
+                .map(|project| project.path);
+            let folder = project.or(std::env::home_dir());
             // shortcut: that the shell did not answer is not said a second time; pass it on when someone misses it.
             again::open(
                 app,
-                &folders,
-                self.common.mode.as_deref(),
-                env,
-                self.state.as_deref(),
+                folder.as_deref(),
+                self.places.mode.as_deref(),
+                self.places.env(),
             );
         }
     }
@@ -942,9 +912,9 @@ fn look(theme: Theme) -> Option<tao::window::Theme> {
     }
 }
 
-fn window(project: &str, theme: Theme) -> WindowBuilder {
+fn window(title: &str, theme: Theme) -> WindowBuilder {
     system::builder()
-        .with_title(project)
+        .with_title(title)
         .with_theme(look(theme))
         .with_min_inner_size(LogicalSize::new(390.0, 320.0))
 }
@@ -975,7 +945,10 @@ fn webview(window: &Window, id: u64, theme: Theme, common: &Common) -> Result<We
             page::SCHEME.into(),
             move |_, request, responder| match (request.method().as_str(), request.uri().path()) {
                 ("GET", "/rx") => files(Page::Asks(responder)),
-                ("POST", "/start") => files(Page::Start(responder)),
+                ("POST", "/start") => match page::started(request.uri().query()) {
+                    Some(place) => files(Page::Start(place.to_owned(), responder)),
+                    None => respond(responder, 400, TEXT, vec![].into(), "", None),
+                },
                 #[cfg(debug_assertions)]
                 (_, path) if path.starts_with("/test-pause/") => {
                     let pause = path[12..].parse().unwrap_or_default();
@@ -1009,6 +982,7 @@ fn webview(window: &Window, id: u64, theme: Theme, common: &Common) -> Result<We
                 PageLoadEvent::Finished => Page::Loaded,
             });
         })
+        .with_initialization_script_for_main_only(PLACES, true)
         .with_url(page::ADDRESS);
     if theme != Theme::System {
         // Where the page looks for it (`ui/src/theme.ts`); this store ends with the window. Once: a page
@@ -1037,6 +1011,9 @@ fn webview(window: &Window, id: u64, theme: Theme, common: &Common) -> Result<We
     }
     system::webview(builder, window, move || died(Page::Died))
 }
+
+/// The page's word that this window carries lines by place (`ui/src/wire/places.ts`).
+const PLACES: &str = "window.haePlaces = true;";
 
 /// Says the time of the first paint with something in it, in the title, which only we read.
 const PAINTED: &str = "new PerformanceObserver((list) => {
@@ -1125,7 +1102,8 @@ fn item(id: &str, text: &str, key: Option<&str>) -> muda::Result<MenuItem> {
 /// Debug builds only: the window's test chooses in the menu by its ids, one a line on stdin;
 /// `test close` closes the window in front, and in the open question `test esc` and `test enter` press
 /// the key and `test stop` chooses the second button. `test click x y` (macOS) is a click of the mouse
-/// there in the page, and `test bar` says what the system has of the window's title bar.
+/// there in the page, `test bar` says what the system has of the window's title bar, and `test wake` runs an
+/// empty script in the page, which WebKit may freeze after some seconds behind a locked screen.
 #[cfg(debug_assertions)]
 fn test_menu(proxy: EventLoopProxy<Event>) {
     std::thread::spawn(move || {

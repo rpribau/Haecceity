@@ -3,17 +3,14 @@
 
 use std::ffi::OsString;
 use std::io::{BufRead, BufReader, Read};
-use std::os::unix::net::UnixStream;
 use std::os::unix::process::CommandExt;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::process::{Command, Stdio};
 use std::sync::mpsc;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 /// macOS checks a new program for seconds at its first start.
 const ANSWERS: Duration = Duration::from_secs(30);
-/// How long the copy that opens first may take before the others are started.
-const LISTENS: Duration = Duration::from_secs(10);
 
 /// Whether `engine` and `app` are both of one version that is not this window's. An engine alone would only open
 /// the old window again, on the screen that says the two do not fit. It may take a minute: not for the main thread.
@@ -46,47 +43,18 @@ fn version(program: &Path, name: &str) -> Option<String> {
     Some(version.to_owned())
 }
 
-/// The folders to open: each once, the one in front last, so its window is on top.
-pub fn folders(open: impl IntoIterator<Item = PathBuf>, front: Option<PathBuf>) -> Vec<PathBuf> {
-    let mut each: Vec<PathBuf> = Vec::new();
-    for folder in open {
-        if !each.contains(&folder) && Some(&folder) != front.as_ref() {
-            each.push(folder);
-        }
-    }
-    each.extend(front);
-    each
-}
-
-/// Starts `app` once for each folder, with what this copy was given. Without a mode the first is the one copy
-/// (`one.rs`), and the others give it their folders: they wait for its socket in `state`.
-pub fn open(
-    app: &Path,
-    folders: &[PathBuf],
-    mode: Option<&str>,
-    env: &[(OsString, OsString)],
-    state: Option<&Path>,
-) {
-    for (at, folder) in folders.iter().enumerate() {
-        if let Some(state) = state.filter(|_| at == 1 && mode.is_none()) {
-            let start = Instant::now();
-            while UnixStream::connect(crate::one::socket(state)).is_err()
-                && start.elapsed() < LISTENS
-            {
-                std::thread::sleep(Duration::from_millis(50));
-            }
-        }
-        // Not through the launcher: it is the person's window, as this one is.
-        let started = Command::new(app)
-            .arg(folder)
-            .args(mode.into_iter().flat_map(|m| ["--permission-mode", m]))
-            // It has a folder, so it does not ask the shell again.
-            .envs(env.iter().map(|(name, value)| (name, value)))
-            .stdin(Stdio::null())
-            .process_group(0)
-            .spawn();
-        if let Err(e) = started {
-            eprintln!("hae-app: the new version cannot start: {e}");
-        }
+/// Starts `app` on `folder`, with what this copy was given.
+pub fn open(app: &Path, folder: Option<&Path>, mode: Option<&str>, env: &[(OsString, OsString)]) {
+    // Not through the launcher: it is the person's window, as this one is.
+    let started = Command::new(app)
+        .args(folder)
+        .args(mode.into_iter().flat_map(|m| ["--permission-mode", m]))
+        // It has a folder, so it does not ask the shell again.
+        .envs(env.iter().map(|(name, value)| (name, value)))
+        .stdin(Stdio::null())
+        .process_group(0)
+        .spawn();
+    if let Err(e) = started {
+        eprintln!("hae-app: the new version cannot start: {e}");
     }
 }

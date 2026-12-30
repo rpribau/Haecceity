@@ -26,7 +26,7 @@ pub fn events(measured: bool) -> Result<EventLoop<Event>, Error> {
 }
 
 /// The bar shows the three buttons and no text (UX1). The window keeps its title, which the Dock, Mission
-/// Control and screen readers say; the project's name stands at the top of the page's sidebar.
+/// Control and screen readers say.
 pub fn builder() -> WindowBuilder {
     WindowBuilder::new()
         .with_automatic_window_tabbing(false)
@@ -88,9 +88,13 @@ pub fn size(window: &Window) -> Option<(f64, f64)> {
 /// The items of the menu that the app does not do itself: here the system does them.
 pub fn act(_: &str, _: &Window, _: &WebView) {}
 
-/// The folder picker on `on`.
-pub fn pick(on: &Window, done: impl FnOnce(Option<PathBuf>) + Send + 'static) {
-    let answer = rfd::AsyncFileDialog::new().set_parent(on).pick_folder();
+/// The folder picker on `on`; `title` is the line at the top of the sheet.
+pub fn pick(on: &Window, title: Option<&str>, done: impl FnOnce(Option<PathBuf>) + Send + 'static) {
+    let mut picker = rfd::AsyncFileDialog::new().set_parent(on);
+    if let Some(title) = title {
+        picker = picker.set_title(title);
+    }
+    let answer = picker.pick_folder();
     std::thread::spawn(move || {
         done(pollster::block_on(answer).map(|folder| folder.path().to_owned()));
     });
@@ -246,6 +250,15 @@ pub fn test_key(key: &str) {
     // T131 (test-DA8): `press tab|enter|space`, a key as the system hands one to the webview.
     if let Some(key) = key.strip_prefix("press ") {
         return test_press(key);
+    }
+    // The folder picker: here a test only closes it.
+    if key == "cancel" {
+        for sheet in sheets() {
+            if let Some(on) = sheet.sheetParent() {
+                on.endSheet_returnCode(&sheet, objc2_app_kit::NSModalResponseCancel);
+            }
+        }
+        return;
     }
     if key == "stop" {
         for sheet in sheets() {

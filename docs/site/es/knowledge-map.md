@@ -6,7 +6,7 @@ No tienes que hacer nada. El primer chat de un proyecto arma el mapa en segundo 
 
 ## Míralo
 
-En la página, haz clic en **Knowledge**. En la terminal, escribe `/knowledge`:
+En la página, haz clic en **Knowledge** en un chat del proyecto. En la terminal, escribe `/knowledge`:
 
 ```text
     billing                                                                                project
@@ -86,10 +86,14 @@ Para quitar un nombre equivocado, selecciónalo en la página y haz clic en **Re
 /knowledge forget ses_00006b342021e12dbf17
 ```
 
+En la página, usa **Forget this chat…** en el menú **…** del chat.
+
 Haecceity dice qué se va a borrar, pregunta una vez y borra el chat de esta computadora: el chat mismo, sus imágenes, su trace, sus notas si lo pides, y su lugar en el mapa. No puede borrar lo que publicaste a un equipo, lo que recibió tu proveedor ni tus respaldos. Así te lo dice.
+
+[Un chat sin carpeta](no-folder.md) no tiene mapa, así que ahí no se puede olvidar. Muévelo antes a un proyecto.
 
 ## Dónde está
 
-Una carpeta por proyecto en `~/.local/share/hae/knowledge/`. Por sí solo no se envía a ningún lado. Si la borras, el siguiente chat lo vuelve a armar con tus archivos, git y tus chats. Solo se pierden los nombres que agregó un modelo.
+Una carpeta por proyecto en `~/.local/share/hae/knowledge/`. Por sí solo no se envía a ningún lado. Si la borras, el siguiente chat lo vuelve a armar con tus archivos, git y tus chats. Solo se pierden los nombres que agregó un modelo. El mapa pertenece a la ruta de la carpeta: si la mueves, Haecceity [hace uno nuevo](projects.md#cuando-una-carpeta-ya-no-está).
 
 Para excluir carpetas, usa **Folders left out** en **Settings › Knowledge and chats**. Para apagar el mapa, usa **The map of this project** en el mismo lugar.

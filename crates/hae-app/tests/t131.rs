@@ -44,9 +44,8 @@ fn t131_004_what_the_shells_files_print_cannot_stand_for_the_environment() {
     );
 }
 
-/// T131-005: what runs, as the page says it, is any number up to `u64::MAX`; two windows on one project add
-/// their counts. A page that says `u64::MAX` turns (with another window's one) makes the sum wrap in a release build
-/// (0 turns: nothing is asked and closing stops the turn) and panics in a debug build: the counts saturate.
+/// T131-005: what runs, as the page says it, is any number up to `u64::MAX`; a second window has its own count.
+/// Were they added, the sum would wrap (0 turns: nothing is asked and closing stops the turn).
 #[test]
 fn t131_005_counts_the_page_says_cannot_wrap_the_question_away() {
     let said = format!(r#"s{{"turns":{},"terminals":0,"waiting":false}}"#, u64::MAX);
@@ -55,12 +54,14 @@ fn t131_005_counts_the_page_says_cannot_wrap_the_question_away() {
     };
     let one = Running {
         turns: 1,
-        terminals: 0,
-        waiting: false,
+        ..Running::default()
     };
-    let both = std::panic::catch_unwind(|| words::both(Some(huge), Some(one)));
-    let both = both.expect("adding the two counts panics");
-    assert!(both.is_some_and(|all| all.turns > 0), "{both:?}");
-    let asked = words::quitting(&[("tamarind".into(), both)]);
-    assert!(asked.is_some(), "nothing is asked");
+    let all = words::joined([Some(&huge), Some(&one)]);
+    assert!(
+        words::question(&all, |_| None).is_some(),
+        "nothing is asked"
+    );
+    // Nor taken away below nothing by the count of the page that was told.
+    let none = words::untold(words::joined([Some(&one)]), &huge);
+    assert_eq!(none.turns, 0);
 }

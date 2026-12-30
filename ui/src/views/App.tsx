@@ -2,11 +2,6 @@
 // Settings); no rail, no status bar. The chat stays mounted while another place is open, so its scroll and draft
 // survive. Landmarks of UI.md §6.8, F6 / Shift+F6 between regions (D12), ⌘K / Ctrl+K for the palette, and one polite
 // live region that says when a turn ends or the mode changes (never the streamed text).
-import "../theme.css";
-import "../base.css";
-import "./layout.css";
-import "../render/render.css";
-import "./controls.css";
 import { memo, useEffect, useRef, useState } from "react";
 import { app, commandFor, MODE_WORDS, OFFERED, type AppState } from "../state/app";
 import { settingsData } from "../pages/settings/data";

@@ -12,11 +12,12 @@ use std::time::Duration;
 use axum::Router;
 use axum::body::{Body, Bytes};
 use axum::extract::ws::WebSocketUpgrade;
-use axum::extract::{ConnectInfo, DefaultBodyLimit, Path, Request, State};
+use axum::extract::{ConnectInfo, DefaultBodyLimit, Path, RawQuery, Request, State};
 use axum::http::{HeaderMap, HeaderValue, Method, StatusCode, header};
 use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
+use hae_config::places::HOME;
 use hae_protocol::visible;
 use serde_json::json;
 use tokio::time::Instant;
@@ -157,13 +158,18 @@ fn check(server: &Server, request: &Request) -> Option<Response> {
             && header_str(headers, "sec-fetch-dest") == Some("document")
             && request.method() == Method::GET
             && path == "/"
-            && request.uri().query().is_none();
+            && (request.uri().query()).is_none_or(|q| first_query(server).as_deref() == Some(q));
         let allowed = site == "same-origin" || (!guarded && site == "none") || to_the_page;
         if !allowed {
             return Some(plain(StatusCode::FORBIDDEN, "cross-site request refused\n"));
         }
     }
     None
+}
+
+/// Where this server's bare address leads, when it was started in a project (SIDEBAR.md D10).
+fn first_query(server: &Server) -> Option<String> {
+    server.hub.as_ref()?.first_query()
 }
 
 /// Marks the response of [`terminal_frame`]. No other handler may: one that serves text a model or
@@ -214,7 +220,18 @@ fn file(path: &str, cache: &'static str) -> Response {
     response
 }
 
-async fn index() -> Response {
+async fn index(State(app): State<Arc<App>>, RawQuery(query): RawQuery) -> Response {
+    // D10: a new chat in the project it was started in. What follows `#` in the address stays there.
+    if query.is_none()
+        && let Some(first) = first_query(&app.server)
+        && let Ok(location) = HeaderValue::from_str(&format!("/?{first}"))
+    {
+        let mut response = plain(StatusCode::TEMPORARY_REDIRECT, "");
+        let headers = response.headers_mut();
+        headers.insert(header::LOCATION, location);
+        headers.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+        return response;
+    }
     file("index.html", "no-store")
 }
 
@@ -309,12 +326,21 @@ async fn pair(State(app): State<Arc<App>>, headers: HeaderMap, body: Bytes) -> R
     }
 }
 
-async fn upgrade(State(app): State<Arc<App>>, ws: WebSocketUpgrade) -> Response {
+async fn upgrade(
+    State(app): State<Arc<App>>,
+    RawQuery(query): RawQuery,
+    ws: WebSocketUpgrade,
+) -> Response {
+    let place = match crate::hub::place_of(query.as_deref()) {
+        // R27: with one place, no other is there to name.
+        Some(place) if app.server.hub.is_some() || place == HOME => place,
+        _ => return plain(StatusCode::NOT_FOUND, "no such place\n"),
+    };
     let Some(guard) = app.server.enter().await else {
         return plain(StatusCode::SERVICE_UNAVAILABLE, "too many connections\n");
     };
     let server = app.server.clone();
     ws.max_message_size(MAX_MESSAGE_BYTES)
         .max_frame_size(MAX_MESSAGE_BYTES)
-        .on_upgrade(move |socket| crate::ws::run(socket, server, guard))
+        .on_upgrade(move |socket| crate::ws::run(socket, server, guard, place))
 }

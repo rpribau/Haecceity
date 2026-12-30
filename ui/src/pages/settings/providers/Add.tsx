@@ -2,7 +2,6 @@
 // whether it needs a key; the third step is the host's confirmation. Nothing is sent before the second Next, which sends
 // the whole entry as one change. The page never names a variable ([A5]): no key is `api_key_env: []`; otherwise the
 // entry names none, and its key is saved from its screen, bound to this address.
-import "./providers.css";
 import { NewEntry } from "../entries";
 import { useTyped } from "../code/entries";
 import { TextField } from "../code/review";
@@ -45,10 +44,10 @@ function AddProvider({ env }: SheetProps) {
   };
   return (
     <NewEntry section="providers" back="Providers and keys" onBack={closeSheet} title="Add a provider" ask={ask} onDone={() => openProvider(name)} env={env}>
-      <ol className="st-steps">
+      <ol className="st-add-steps">
         {STEPS.map((s, i) => (
           <li key={s} className={i + 1 === step ? "st-step-on" : ""} aria-current={i + 1 === step ? "step" : undefined}>
-            {s}
+            {`${i + 1}. ${s}`}
           </li>
         ))}
       </ol>

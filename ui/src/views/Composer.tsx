@@ -6,7 +6,6 @@
 // is next in order; moving there answers nothing). Where the host takes attachments (0.3.2, ATTACH-STEER-IMAGES.md §5,
 // §9.4; the approved mock ui-mock-3): the + first in the row, the chips above the text, paste and drop, and beside a
 // running turn Queue (Enter), Steer (⌘ or Ctrl+Enter) and Stop.
-import "./composer.css";
 import { useEffect, useRef, useState } from "react";
 import { atFile, atRows, enterOnRow, slashRows, withServerPrompts, type SlashRow } from "../commands";
 import type { PermissionMode, SubagentInfo, UsageSnapshot } from "../gen";

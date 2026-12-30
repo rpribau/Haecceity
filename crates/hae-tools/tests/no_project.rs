@@ -20,12 +20,23 @@ fn chat() -> (PathBuf, Fixture) {
     for dir in ["Documents/invoices", ".ssh/old", ".config"] {
         std::fs::create_dir_all(home.join(dir)).unwrap();
     }
-    std::fs::write(home.join("Documents/invoices/may.txt"), "total 12\n").unwrap();
-    std::fs::write(home.join("notes.txt"), "a line\n").unwrap();
+    put(&home.join("Documents/invoices/may.txt"), "total 12\n");
+    put(&home.join("notes.txt"), "a line\n");
     let mut f = Fixture::new();
     f.ctx.cwd = home.clone();
     f.ctx.no_project = true;
     (home, f)
+}
+
+/// The tests share the home and run at once: a file that already says `text` is left alone (an edit
+/// refuses one replaced under it), and another is replaced whole, never seen empty (T146-008).
+fn put(path: &Path, text: &str) {
+    if std::fs::read_to_string(path).is_ok_and(|now| now == text) {
+        return;
+    }
+    let mut new = tempfile::NamedTempFile::new().unwrap();
+    std::io::Write::write_all(&mut new, text.as_bytes()).unwrap();
+    new.persist(path).unwrap();
 }
 
 fn folder_ask(f: &Fixture) -> PermissionAsk {

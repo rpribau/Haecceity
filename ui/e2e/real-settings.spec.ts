@@ -534,8 +534,9 @@ test("never from the page: the isolation off, YOLO, a provider's variable or a h
   await openSettings(page);
   // The page offers no control for them, and says so.
   await section(page, "Isolation");
-  // The one switch there is the terminals', not the isolation's (TM4).
-  await expect(page.locator(".sbody").getByRole("switch")).toHaveCount(1);
+  // The two switches there are the terminals' (TM4) and the folders' (SB6), neither the isolation's.
+  await expect(page.locator(".sbody").getByRole("switch")).toHaveCount(2);
+  await expect(page.locator(".sbody").getByRole("switch", { name: "Folders in the page" })).toBeVisible();
   await expect(page.locator(".sbody").getByRole("switch", { name: "Terminals in the page" })).toBeVisible();
   await expect(row(page, "isolation.children")).toContainText("The isolation can be turned off only in your settings file, by hand.");
   await section(page, "Permissions");

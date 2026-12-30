@@ -30,13 +30,15 @@ A command also **cannot** type into or read your open terminals, your `tmux` and
 
 A command **can**:
 
-- read and change every other file of yours, inside and outside the project, including `~/.ssh`
+- read and change every other file of yours, inside and outside the project, including `~/.ssh` and `~/.zshrc`
 - use the network
 - ask a program that runs outside the limits, such as Docker, to do something for it
 
+This is the same in [a chat with no folder](no-folder.md), with one difference: a command that names no folder runs in your home folder, so a careless `rm -r *` reaches all of it. The question before the command shows the folder.
+
 So the isolation protects Haecceity's own secrets and a few others. It is not a sandbox. The [permission mode](permission-modes.md) decides whether a command runs at all.
 
-The agent's own tools for reading and editing files are not commands. They ask before they leave the project, except in yolo.
+The agent's own tools for reading and editing files are not commands. They ask before they leave the project, except in yolo. With no project they ask for every folder.
 
 ## .env files
 

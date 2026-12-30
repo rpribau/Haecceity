@@ -12,7 +12,6 @@ import { attach, draftKey } from "../state/attach";
 import { connection, slot, useStore } from "../state/store";
 import { visible } from "../text/visible";
 import { inApp } from "../wire/app";
-import "./update.css";
 
 const RELEASE = "https://github.com/rpribau/Haecceity/releases/tag/v";
 
@@ -141,7 +140,7 @@ export function UpdateSheet({ version }: { version: string }) {
         </>
       }
     >
-      <p>The new version is downloaded and checked. Then Haecceity closes and opens again with the same folders. Your chats are kept.</p>
+      <p>The new version is downloaded and checked. Then Haecceity closes and opens again with your projects. Your chats are kept.</p>
       {turns === 1 && <p>A turn is running in {project}. It stops when Haecceity opens again.</p>}
       {turns > 1 && (
         <p>

@@ -31,6 +31,9 @@ const USAGE: &str = "usage: /knowledge [open [--team] <name> | more [--team] <na
 const MORE_USAGE: &str = "usage: /knowledge more [--team] <name> <relation> [--in] [--kind <kind>] [--offset <n>] [--limit <n>]";
 
 fn run(ctx: &CommandCtx, args: &str) -> Result<Reply, String> {
+    if ctx.loaded.no_project {
+        return Err(format!("/knowledge: {}", super::NO_FOLDER));
+    }
     let core = ctx.knowledge.as_deref().ok_or(KNOWLEDGE_OFF)?;
     let args = args.trim();
     let (verb, rest) = args.split_once(char::is_whitespace).unwrap_or((args, ""));

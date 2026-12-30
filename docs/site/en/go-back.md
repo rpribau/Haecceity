@@ -58,6 +58,8 @@ These stay as they are:
 - `.env` files, files inside `.git`, and files that decide what runs later, such as a hook or a config
 - files outside the project and files over 4 MB
 
+In [a chat with no folder](no-folder.md) every file is outside a project. There going back takes the messages out and puts no file back, and the question before each change says so.
+
 If your rules say `"edit": "ask"`, Haecceity keeps no copies and puts no file back.
 
 For anything important, commit before you let the agent work. Git covers what this does not.

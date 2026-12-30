@@ -4,7 +4,6 @@
 // never a modal, never focused by itself (Tab from the composer reaches it: Composer.tsx), no global key answers it,
 // and nothing but a person's trusted click or key on one of its controls answers it (gesture.ts `trustedOk`).
 // Every model or project string goes through `visible`; a plan the step list cannot hold whole is drawn as its text.
-import "./cards.css";
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import type { PermissionMode, PermissionReply, PermissionRequest } from "../gen";
 import { Diff } from "../render/Diff";
@@ -365,7 +364,8 @@ function PermissionAsk({ request, total, reason, offline }: { request: Permissio
             {once} opens once you have scrolled to the end of what runs.
           </span>
         )}
-        {request.always.length > 0 && (
+        {/* T146-003: where no copy is kept, every edit is asked, so no answer stands for the next. */}
+        {request.always.length > 0 && !notKept(request) && (
           <Act className="btn ask-btn secondary" disabled={busy || !whole.whole} offline={offline} {...held} onAct={() => send({ reply: { type: "always" } })}>
             Allow <code>{asked?.folder ? visible(asked.folder) : request.always.map((a) => visible(a)).join(", ")}</code> {request.child ? "for this subagent" : "for this chat"}
           </Act>

@@ -171,21 +171,21 @@ impl Judge {
         if !real.is_dir() || real.to_str().is_none() {
             return Err(PlacesRefusal::Gone);
         }
-        let root = crate::load::git_root(&real).unwrap_or(real);
+        let root = places::disk_path(&crate::load::git_root(&real).unwrap_or(real));
         self.refused(&root)?;
         Ok(root)
     }
 
     /// The real place of `folder`, there or not, unless the judge refuses it for what it is.
     pub fn may_be(&self, folder: &Path) -> Result<PathBuf, PlacesRefusal> {
-        let real = crate::keys::real_path(folder);
+        let real = places::disk_path(folder);
         self.refused(&real).map(|()| real)
     }
 
     /// The real place of `folder`, there or not, unless it is a private place or inside one: what the
     /// chooser may show (SIDEBAR.md R15). A folder that only holds one may be gone through.
     pub fn may_show(&self, folder: &Path) -> Result<PathBuf, PlacesRefusal> {
-        let real = crate::keys::real_path(folder);
+        let real = places::disk_path(folder);
         for (guard, why) in [
             (&self.keys, PlacesRefusal::Keys),
             (&self.own, PlacesRefusal::Protected),
@@ -245,7 +245,7 @@ pub fn place(state: &Path, id: &str) -> Result<(PathBuf, bool), Refused> {
 pub fn add(state: &Path, folder: &Path, off: bool) -> Result<(Project, bool), Refused> {
     let path = judge(folder)?;
     change(state, |entries| {
-        let at = position(entries, |p| p.path == path);
+        let at = position(entries, |p| is_folder(p, &path));
         if let Some(at) = at {
             let had = entries[at].shown();
             if !had && !off {
@@ -255,7 +255,8 @@ pub fn add(state: &Path, folder: &Path, off: bool) -> Result<(Project, bool), Re
                 }
                 entries.insert(0, entry);
             }
-            let found = position(entries, |p| p.path == path).and_then(|at| entries[at].folder());
+            let found =
+                position(entries, |p| is_folder(p, &path)).and_then(|at| entries[at].folder());
             return Ok((found.cloned().ok_or(PlacesRefusal::Gone)?, had));
         }
         if entries.len() >= MAX {
@@ -301,7 +302,7 @@ pub fn found(state: &Path, id: &str, folder: &Path) -> Result<Project, Refused> 
         let at = position(entries, |p| p.id == id).ok_or(PlacesRefusal::Gone)?;
         let taken = entries
             .iter()
-            .any(|e| e.shown() && e.folder().is_some_and(|p| p.path == path));
+            .any(|e| e.shown() && e.folder().is_some_and(|p| is_folder(p, &path)));
         if taken || entries[at].folder().is_some_and(|p| !p.gone()) {
             return Err(PlacesRefusal::Listed.into());
         }
@@ -310,7 +311,10 @@ pub fn found(state: &Path, id: &str, folder: &Path) -> Result<Project, Refused> 
         project.was.push(was);
         let project = project.clone();
         // One entry a folder: one of it that was taken off is this project now.
-        entries.retain(|e| e.folder().is_none_or(|p| p.id == id || p.path != path));
+        entries.retain(|e| {
+            e.folder()
+                .is_none_or(|p| p.id == id || !is_folder(p, &path))
+        });
         Ok(project)
     })
 }
@@ -325,6 +329,11 @@ pub fn settled(state: &Path, id: &str, was: &[PathBuf]) -> Result<(), Refused> {
         }
         Ok(())
     })
+}
+
+/// The entry `p` is `folder`, however either is spelled; a gone one is known by its name alone.
+fn is_folder(p: &Project, folder: &Path) -> bool {
+    p.path == folder || places::same_file(&p.path, folder)
 }
 
 fn folders(entries: &[Entry]) -> Vec<Project> {
@@ -366,7 +375,7 @@ fn of_the_app(state: &Path) -> Vec<Entry> {
         if place["kind"] == "folder"
             && let Some(path) = place["path"].as_str()
             && let Ok(path) = judge.judge(Path::new(path))
-            && position(&entries, |p| p.path == path).is_none()
+            && position(&entries, |p| is_folder(p, &path)).is_none()
         {
             entries.push(Entry::Folder(new(&entries, path, false)));
         }

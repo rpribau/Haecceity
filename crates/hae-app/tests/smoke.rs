@@ -27,7 +27,7 @@ const STEPS: &str = r#"drive.run(async () => {
   });
   const code = one('main.transcript pre code')?.textContent.trim();
   say({ k: 'answer', pieces: lengths.size, code, cells: document.querySelectorAll('main.transcript td').length });
-  [...document.querySelectorAll('button.side-row')].find((b) => b.textContent.includes('New chat')).click();
+  one('button[aria-label="New chat in project"]').click();
   await until('an empty chat', () => !one('article.turn') && one('textarea[aria-label="Message"]'));
   await drive.open('tamarind');
   await until('the chat again', () => transcript().includes('the last hazel'));
@@ -58,7 +58,7 @@ const STEPS: &str = r#"drive.run(async () => {
 #[cfg(target_os = "macos")]
 const NAME: &str = r#"drive.run(async () => {
   await drive.start();
-  const name = await drive.until('the name', () => drive.one('.project-name'));
+  const name = await drive.until('the name', () => drive.one('.sb-title .sb-name > span'));
   drive.say({ k: 'name', name: name.textContent });
 });"#;
 
@@ -115,13 +115,29 @@ fn reply(mut stream: TcpStream) -> std::io::Result<()> {
     stream.write_all(b"data: [DONE]\n\n")
 }
 
-/// Never leaves a window on the screen.
-struct Window(Child);
+/// Never leaves a window on the screen: it goes with the test, and after 90 seconds in any case.
+struct Window(Child, Child);
+
+impl Window {
+    fn watch(window: Child) -> Self {
+        let watchdog = Command::new("/bin/sh")
+            .args(["-c", "sleep 90; kill -9 \"$1\"", "sh"])
+            .arg(window.id().to_string())
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap();
+        Self(window, watchdog)
+    }
+}
 
 impl Drop for Window {
     fn drop(&mut self) {
-        let _ = self.0.kill();
-        let _ = self.0.wait();
+        for child in [&mut self.0, &mut self.1] {
+            let _ = child.kill();
+            let _ = child.wait();
+        }
     }
 }
 
@@ -141,12 +157,19 @@ struct App {
     window: Window,
     lines: Receiver<Value>,
     painted: bool,
+    /// Keeps the page from being frozen behind a locked screen.
+    wakes: bool,
     home: PathBuf,
     _folder: tempfile::TempDir,
 }
 
 impl App {
     fn open(steps: &str, project_config: &Value) -> App {
+        Self::start(steps, project_config, false)
+    }
+
+    /// `icon`: started as from its icon, with the project on the list of whoever used the version before.
+    fn start(steps: &str, project_config: &Value, icon: bool) -> App {
         let built = Path::new(env!("CARGO_BIN_EXE_hae-app"));
         let engine = built.with_file_name("hae");
         assert!(engine.is_file(), "no {engine:?}: run `cargo build -p hae`");
@@ -168,10 +191,19 @@ impl App {
             "provider": {"base_url": model(), "api_key": "test-key", "requests_per_minute": 0, "max_retries": 0},
             "knowledge": {"model": {"mode": "off"}},
         });
-        let mut window = Window(
-            Command::new(built)
-                .arg(&project)
+        let mut command = Command::new(built);
+        if icon {
+            hae_app::settings::keep_folder(&home.join(".local/state/hae"), &project).unwrap();
+        } else {
+            command.arg(&project);
+        }
+        let mut window = Window::watch(
+            command
                 .env("HOME", &home)
+                .env("XDG_CONFIG_HOME", home.join(".config"))
+                .env("XDG_DATA_HOME", home.join(".local/share"))
+                .env("XDG_STATE_HOME", home.join(".local/state"))
+                .env("XDG_CACHE_HOME", home.join(".cache"))
                 .env("SHELL", "/bin/sh")
                 .env("HAE_CONFIG_CONTENT", config.to_string())
                 .env("HAE_APP_MEASURE", "1")
@@ -199,6 +231,7 @@ impl App {
             window,
             lines,
             painted: false,
+            wakes: icon,
             home,
             _folder: folder,
         }
@@ -207,10 +240,17 @@ impl App {
     /// The page's next report of this kind.
     fn next(&mut self, kind: &str) -> Value {
         loop {
-            let what = self
-                .lines
-                .recv_timeout(Duration::from_secs(90))
-                .unwrap_or_else(|e| panic!("{kind}: {e}"));
+            let start = Instant::now();
+            let what = loop {
+                match self.lines.recv_timeout(Duration::from_secs(1)) {
+                    Ok(what) => break what,
+                    Err(e) => assert!(start.elapsed() < Duration::from_secs(60), "{kind}: {e}"),
+                }
+                // Not in every test: WebKit takes it for a person's gesture.
+                if self.wakes {
+                    self.menu("test wake");
+                }
+            };
             assert_ne!(what["k"], "failed", "{what}");
             // The time of the first paint is a bare number.
             self.painted |= what.is_number();
@@ -310,6 +350,65 @@ fn the_app_opens_paints_streams_opens_a_chat_and_closes() {
     }
 }
 
+const ICON: &str = r#"drive.run(async () => {
+  const { say, until, transcript, one } = drive;
+  await drive.start();
+  const rows = () => [...document.querySelectorAll('.sb-title .sb-name > span:first-child')].map((s) => s.textContent);
+  await until('the project of before', () => rows().includes('project'));
+  const seen = document.body.innerText;
+  await drive.send('Tell me about the tamarind');
+  await until('the whole answer', () => transcript().includes('the last hazel') && !drive.working());
+  await until('its row', () => rows().includes('No folder'));
+  say({ k: 'home', rows: rows(), seen, at: location.search });
+  one('button[aria-label="New chat in project"]').click();
+  await until('a chat of the project', () => !one('article.turn') && location.search.includes('place='));
+  await drive.start();
+  await drive.send('And the tamarind here');
+  await until('its answer', () => transcript().includes('the last hazel') && !drive.working());
+  // A page names no folder: whatever it asks, no engine starts there and nothing is added.
+  const post = (text) => window.webkit.messageHandlers.ipc.postMessage(text);
+  const other = 'OTHER';
+  const hello = JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'initialize', params: { wire: 1, client: { name: 'x', version: '0' }, capabilities: {} } });
+  for (const text of [`p${other}`, `pm${other}`, `pf${other}`, `o${other}`, `f${other}`, `w${other}\t${hello}`, `w../other\t${hello}`,
+    's' + JSON.stringify({ turns: 0, terminals: 0, waiting: false, places: [other] })]) post(text);
+  const start = (await fetch('/start?p=' + encodeURIComponent(other), { method: 'POST' })).status;
+  await drive.sleep(1000);
+  say({ k: 'project', at: location.search, start, rows: rows() });
+});"#;
+
+/// From the icon the app opens on a chat with no folder that works in the home, with the project of whoever updates on
+/// the list; its first line starts the project's engine. And a page cannot make the window open a folder it names (S6).
+#[test]
+#[ignore = "opens a window; needs `cargo build -p hae` first"]
+fn from_the_icon_a_chat_with_no_folder_and_no_folder_the_page_names() {
+    let other = tempfile::tempdir().unwrap();
+    std::fs::create_dir(other.path().join(".git")).unwrap();
+    let path = other.path().canonicalize().unwrap();
+    let steps = ICON.replace("OTHER", path.to_str().unwrap());
+    let mut app = App::start(&steps, &json!({}), true);
+    let home = app.next("home");
+    assert_eq!(home["rows"], json!(["project", "No folder"]), "{home}");
+    let project = app.next("project");
+    assert_eq!(project["start"], 400, "{project}");
+    assert_eq!(project["rows"], home["rows"], "{project}");
+    assert_ne!(project["at"], home["at"], "{project}");
+    let list = hae_config::projects::list(&app.home.join(".local/state/hae")).unwrap();
+    assert_eq!(list.len(), 1, "{list:?}");
+    // Each chat worked where its place says.
+    let mut kept = Vec::new();
+    files(&app.home.join(".local/share/hae/sessions"), &mut kept);
+    let texts: Vec<String> = (kept.iter())
+        .filter_map(|path| std::fs::read_to_string(path).ok())
+        .filter(|text| text.contains("the last hazel"))
+        .collect();
+    assert_eq!(texts.len(), 2, "{kept:?}");
+    assert!(
+        !texts
+            .iter()
+            .any(|text| text.contains(path.to_str().unwrap()))
+    );
+}
+
 #[cfg(target_os = "macos")]
 const APPROVES: &str = r#"drive.run(async () => {
   const { say, until, sleep, one } = drive;
@@ -370,8 +469,8 @@ fn a_click_of_the_mouse_approves_and_a_scripts_does_not() {
     );
 }
 
-/// UX1: the bar draws no text, and the window still has the project's name for the Dock, Mission Control and
-/// screen readers. In the page the name stands at the top of the sidebar.
+/// UX1: the bar draws no text, and the window still has the app's name for the Dock, Mission Control and
+/// screen readers: it holds more than one project. In the page a project's name heads its chats.
 #[test]
 #[cfg(target_os = "macos")]
 #[ignore = "opens a window; needs `cargo build -p hae` first"]
@@ -380,7 +479,7 @@ fn the_bar_draws_no_title_and_the_window_keeps_it() {
     assert_eq!(app.next("name")["name"], "project");
     app.menu("test bar");
     let bar = app.next("bar");
-    assert_eq!(bar["title"], "project", "{bar}");
+    assert_eq!(bar["title"], "Haecceity", "{bar}");
     assert_eq!(bar["drawn"], false, "{bar}");
     assert_eq!(bar["buttons"], 3, "{bar}");
 }

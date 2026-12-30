@@ -71,7 +71,7 @@ Edges (`A → B` = A depends on B), from each crate's `Cargo.toml` `[dependencie
 | `hae-fixture-forge` | – | Dev-only: a loopback fake GitHub for the team tests and the `real-team` e2e (`hae-fake-forge`). |
 | `hae-fixture-web` | net (`test-support`) | Dev-only (`publish = false`, only ever a dev-dependency): the fixture web of the web engine tests (§5.1), virtual hosts on one loopback listener (TLS and plain), `FixtureResolver`, request recorder. WE4. |
 | `hae-serve` | protocol, host | `hae serve` (UI4a shell, UI4b wiring): HTTP on 127.0.0.1 with one canonical origin, pairing and bearer tokens (no cookie), the embedded web app under a strict CSP (its look, the Inter font and the Lucide icons are same-origin files of the bundle, UI7v; approval cards and the Capabilities pages, UI7d: the page sends `TrustDecide` only after `trust/list` on its connection, a still detail drawn to its end and a person's own gesture, and the host's gates of WIRE §4.2 decide), the wire over WebSocket and stdio; every WIRE §4 method on the host's slots (`methods.rs`), the web commands, the command itself (`run.rs`: banner, `--open`, `p`+Enter, Ctrl+C). |
-| `hae-app` | protocol, config | The desktop app (DA1 to DA6): the program `hae-app`, installed beside `hae`. On macOS a window of the system's web view (`wry`, `tao`) with the page's own files; on Linux behind the feature `window`, in no release yet. It starts the engine itself (`hae serve --app`) and speaks the wire over a private socket: no port, no pairing, no token (§5 "The desktop app"). |
+| `hae-app` | protocol, config | The desktop app (DA1 to DA6): the program `hae-app`, installed beside `hae`. On macOS a window of the system's web view (`wry`, `tao`) with the page's own files; on Linux behind the feature `window`, in no release yet. It starts the engines itself, one a place (a project, or the chats with no folder; `hae serve --app --parent`) and speaks the wire over a private socket: no port, no pairing, no token (§5 "The desktop app"). |
 | `hae-isolation` | config | The isolation's `Judge`, one policy for both systems, and on Linux the supervisor behind a seccomp filter (§7). |
 | `hae-acp` | protocol, host | `hae acp` (UI6): the Agent Client Protocol v1 on stdio through `agent-client-protocol` (=5.9.0), one host connection on the slots (interactive, never paired): sessions, prompts, tool calls, permission round trips, plan and question asks, modes and config options. |
 | `hae-knowledge` | protocol | The knowledge core: graph types, the `Store` trait and `MemStore`, the map renderer, query and model-tier contracts; `scrub`/`suspicious` from `hae_protocol::text`. Also `rusqlite` (bundled, FTS5), `petgraph`, `tree-sitter` with one grammar per code language, `ignore`, `pulldown-cmark`, `jsonc-parser`, `toml_edit`. KC1 `SqliteStore` (`sqlite/`, FTS5 + personalised PageRank ranking), KC2 extractors (`extract/`), KC3 `observe` and the model tier's prompt and parser; KC4's `hae-core/src/knowledge.rs` (`KnowledgeCore`) drives it from the engine (§4 "Knowledge core"), KC1's `crates/hae/src/knowledge_cmd.rs` from the CLI. |
@@ -146,7 +146,7 @@ wire 1` names the embedded web bundle, UI10). Each is a constant, and a change t
 | Session file | `hae_core::SESSION_FORMAT_VERSION` (2), `hae-core/src/session.rs` | top-level `format_version` of each session file | 2 (PV1) adds `provider`, `model` being the id on it; a version-1 file loads with provider `nvidia`. Missing means 1 (files from before the key resume, fixture `tests/fixtures/ses_v1.json`); newer is refused whole (`CoreError::SessionFormat`) and skipped by `--continue`. The optional `project` key (T29-001) is ignored by older `hae`, so it needs no bump; sessions without it, or without a prompt, are not eligible for `--continue` |
 
 Frozen without a number (a change is a deliberate edit of a pinning test): the permission model (`default_ruleset`
-pinned by `permission.rs::default_ruleset_is_pinned`, whose `edit <state_dir>/trust/* ask` is the trust store (TR1; held in yolo and in any case spelling), followed by the MC6 `deny` rules of `read`/`edit`/`grep`/`glob`/`list` for every credential place (`permission.rs::credentials`: `<data_dir>/mcp-auth`, `<data_dir>/forge-auth`, `<data_dir>/team/*/publish.key`; T48-016; and every project's knowledge store, the registry and the sessions, `<data_dir>/knowledge`, `<data_dir>/sessions`; T49-019; and the chats' pictures, `<data_dir>/blobs`; AT1), which `run.rs::credentials` holds whatever a later rule allows and also applies to a `bash` naming one; contract in the doc comments of `evaluate` and
+pinned by `permission.rs::default_ruleset_is_pinned`, whose `edit <state_dir>/trust/* ask` is the trust store (TR1; held in yolo and in any case spelling), followed by the MC6 `deny` rules of `read`/`edit`/`grep`/`glob`/`list` for every credential place (`permission.rs::credentials`: `<data_dir>/mcp-auth`, `<data_dir>/forge-auth`, `<data_dir>/team/*/publish.key`; T48-016; and every project's knowledge store, the registry and the sessions, `<data_dir>/knowledge`, `<data_dir>/sessions`; T49-019; and the chats' pictures, `<data_dir>/blobs`; AT1; the saved tool outputs `<data_dir>/tool-output` are a `no_read` row of the isolation policies alone, T146-004, because `read` opens a chat's own), which `run.rs::credentials` holds whatever a later rule allows and also applies to a `bash` naming one; contract in the doc comments of `evaluate` and
 `default_ruleset`) and the tool trait and built-in tool definitions (contract in the module docs of `tool.rs` and
 `registry.rs`; names and argument names pinned by `hae-tools/tests/snapshots/registry__builtin_definitions.snap`).
 
@@ -572,14 +572,52 @@ withdraws a waiting prompt by its `seq`; the slot counts the `UserInput`s it sen
 engine's `QueueChanged` goes out as `session/queue_changed`); `session/rename` (a person titles any chat of the project: a live one through
 `Op::SetTitle`, a closed one in its file, written only while it is still the one read, `SessionStore::retitle`); `team/export` (the
 team's board as one HTML page, for a page a person drives; the browser saves it, the host writes no file); notifications `session/event`, `session/prompt`, `session/queue_changed`, `session/resync`,
-`session/closed`, `host/sessions_changed`), a strict CSP and the security headers on every response, the embedded web
+`session/closed`, `host/sessions_changed`, sent too when a listed chat's state changes), `places/list|edit|open|found`, `folders/list` and `session/move` (below), a strict CSP and the security headers on every response, the embedded web
 app (`crates/hae-serve/web/`, built from `ui/`: React 19, TypeScript, Vite; `BUILD.json` names its sources' hash,
 shown by `hae --version`) and its licence notices at `/licenses.txt`. The page folds snapshots and events into the
 transcript, sends ops, and draws the cards and the Capabilities pages; it is not the gate: every rule above is the
 host's. Tests: `cargo test -p hae-host -p hae-serve`, `ui/tools/test.sh`, `ui/tools/e2e.sh mock|real`.
 
+**Places: one engine a project** (SB0 to SB10, 0.3.2). A **place** is a project of the person's list, or
+the home. One engine process has one place, because the rows of the isolation that name a config's secret files, the person's `read` rules for commands and the judge of opened files are one a
+process (`hae_config::child`, `opened`): with two projects in one, the second load would take the first's away. So no engine changed; a **parent** starts several.
+
+```
+the page ── one channel ──▶ the window (hae-app/src/places.rs)   or   hae serve (hae-serve/src/hub.rs)
+                              ├─ hae serve --app --parent <version> --no-project     the home engine, always there
+                              └─ hae serve --app --parent <version> --sleeps         a project's, at most 4 (PROJECTS_AT_ONCE)
+```
+
+- **The parent** holds no chat and does not read the wire beyond the first line. Which engine it starts, refuses, waits for and ends is one table without a process, `hae_config::places::Engines`,
+  for both parents. An engine is started by the first line for its place, in the folder `projects.json` has for the id, judged again. It says `!\tidle` and `!\tbusy` and never ends
+  itself; the parent ends it after 60 s of rest, or the longest idle one to make room. One that died is started again by the person alone. One of another version runs nothing.
+- **The channel to an engine** is one Unix socket pair, its input and output. A line is `<n>\t<wire message>`, `n` one connection of one page, never used twice (`hae-serve/src/mux.rs`, at most 32). A
+  page's text with a line feed or a carriage return is refused.
+- **`hae serve` is a parent** where no command of the agent reaches its port: `/ws` is the home engine, `/ws?place=<id>` a project's. It checks the pairing token itself; no engine sees it. An
+  engine behind it has `--behind <port>` and the transport `Behind`: a person's, paired as the parent's own first line says, never the app's. Where a command can reach the port (another `--port` with the
+  isolation on, or the isolation only partly on) it is **one process with one place**, as before 0.3.2 (`SlotsConfig.one_place`). `--stdio` is always that, and so are `hae` and `hae run`.
+- **An engine opens the chats of its own place alone** (`SlotsConfig.under_parent`; refused with `not_here`). Nothing but `session/move` changes a chat's place.
+- **The home engine is the lobby**: `places/*`, `folders/list` and `session/move` are its methods, for a person's page; an engine with a project answers "method not found".
+  `places/list` gives the projects and, of each chat, its id, title, times and place, from one read of the chat files that is kept by their size and time (`ChatHeads`).
+- **`<state>/projects.json`** (`hae_config::projects`) is the list: 0600, under a lock, written whole. The one judge, `projects::judge`, keeps the home and what is above it, the places of keys,
+  Haecceity's own and the browsers' folders from being a project, by the real path, whoever asks. `--gone <folder>` starts the engine that only shows the chats of a folder that is not there.
+- **The page** (`ui/src/state/{app,places}.ts`) has one client a live place and shows one; the others only say which chats run.
+
+**A chat with no folder** (`LoadedConfig.no_project`) is an engine whose project is an empty folder of Haecceity's own, `<data_dir>/no-project/` (an empty `.git` in it; not empty: it does not start),
+and whose working folder is the home. The loader knows it by that folder and turns the team, the language servers, the knowledge core and project extensions off, above every layer. So:
+
+- **Every folder is outside** and asks (`check_external`). A folder ask has no `always` and `metadata.once` (`home`, `keys`, `holds`, `pattern`) for the home, above it, a place of keys
+  (`places::guarded_places`), one that holds one, or a name that reads as a pattern: **in every chat, of a project too**. There `list` gives one level; `glob` and `grep` of such a folder, or with none named, are refused unasked.
+- **A command asks once, with its folder** in `metadata.workdir`. What it can reach is what any allowed command can: the home but for the isolation's rows. With no folder named it runs in the home.
+- **Manual and Plan alone**, refused elsewhere at the host and in the engine; another one from the start or the config becomes Manual, and the chat says so.
+- **Nothing in the home speaks as a project's**, and Haecceity writes nothing into the empty folder: `/init`, `/learn`, `/diff`, `/review` and `/security-review` answer "this chat has no folder". Hooks run in the home without `HAE_PROJECT_DIR`.
+- **No copy of a file is kept** (every file is outside), so going back puts none back; an edit's ask carries `metadata.kept: false`. **It cannot be forgotten**: `/knowledge forget` needs the store.
+- **`session/move`** gives a chat at rest to a project, once: `project` and `moved` change in its file and nothing else. No answer goes with it.
+
+`hae`, `hae run` and `hae serve --stdio` in the home are not this: there the home is the project, read without asking (`home_warning`).
+
 **Terminals in the page** (TM1 to TM5, 0.3.2; `crates/hae-serve/src/term/`, `ui/src/terminal/`). A paired page may open a
-shell of the person's own account, in the project's folder, under the chat (`terminal/open|list|attach|write|resize|ack|
+shell of the person's own account, in the project's folder (the home in a chat with no folder), under the chat (`terminal/open|list|attach|write|resize|ack|
 rename|close`). **Rule R2: nothing in the engine can reach a terminal, by construction.** A terminal has no `Op`, no
 `AgentEvent`, no tool, no slash command, no hook event and no MCP surface; its code is in `hae-serve`, which only the binary
 links, so the engine cannot name it. Pinned by `only_the_binary_depends_on_hae_serve` and
@@ -602,11 +640,13 @@ have chats. The desktop app has the system's chooser and is refused all three. T
 a page opens is said in the terminal of `hae serve`. Limits: 200 names, 10,000 entries, 2 seconds, two reads at once.
 
 **The desktop app** (DA1 to DA7, 0.3.2; `crates/hae-app`). `hae app` starts the program `hae-app`, which shows the same page in the
-system's web view and starts one engine a window, `hae serve --app`, on one end of a Unix socket pair given as its input and
-output (`hae-serve/src/app.rs`). Nothing listens and there is no token: the engine takes that connection for a person's front end
+system's web view. It starts one engine a place, shared by its windows (`places.rs`): `hae serve --app --parent <version>`, with `--no-project` for the
+chats with no folder, else in the project's folder with `--sleeps`; each on one end of a Unix socket pair given as its input and output (`hae-serve/src/app.rs`). A page names
+a place by the id of the list (`projects.json`), never by a folder; the window reads the folder from the list and judges it again. It ends an engine
+idle for a minute, and the longest idle one when a project more is asked for than may be awake (`hae_config::places::Engines`). Nothing listens and there is no token: the engine takes that connection for a person's front end
 because of how it was started, so every rule for a paired page holds and no rule is new. The socket leaves the engine's input and
 output before any child starts. The window does no more than carry lines, open dialogs and links: it has no wire method of its own.
-A second start hands its folder to the running copy over a private socket (`one.rs`) and ends. A command of the agent can neither
+A second start hands its folder to the running copy over a private socket (`one.rs`) and ends; the folder becomes a project in the window in front. A command of the agent can neither
 start the app, reach its sockets nor change its files (`hae_core::isolation`, `PERSON_VERBS`).
 
 **New versions and updates** (UP1, UP2, 0.3.2; `crates/hae-host/src/update.rs`, `crates/hae/src/update_cmd.rs`, `crates/hae-serve/src/update.rs`).
@@ -630,7 +670,7 @@ nothing installs by itself: a check only ever changes a line of text.
 - **Who may.** `update` is a row of `PERSON_VERBS`: refused under a session, a forced ask in a command. On the wire (additive, wire 1) `InitializeResult.update`
   (`latest`, `install`, `tell`) goes to a person's page only; `update/start` takes no parameter and is accepted from the `App` transport alone
   (`gate::update_start`), never a browser, stdio or a connection that answers by itself, since a pairing token is not a person; `update/ended` says how it ended.
-- **The window** (`crates/hae-app/src/again.rs`) believes its own look, not the page's verb `u`: it opens the same folders again only when `hae` and `hae-app` both answer
+- **The window** (`crates/hae-app/src/again.rs`) believes its own look, not the page's verb `u`: it opens again, on the project of the window in front, only when `hae` and `hae-app` both answer
   one version that is not its own.
 - **The launcher's policy only grows.** On macOS a running engine starts its children through the program on disk, which after an update is the new one.
   So a field of `hae_config::child::Policy` and an argument of the launcher are added with a default, never removed, renamed or given another meaning: a
@@ -1602,6 +1642,8 @@ go through `external_directory` as usual.
   files the edit tools wrote; what a command, a server or a hook changed is named, never put back.
 - MCP OAuth/PKCE: implemented in 0.3.0 (MC6). MCP prompts and resources: 0.3.2 (MP1, MP2). Not built: the
   legacy SSE transport, resource templates and subscriptions, a tool result's sound and its pictures after the first (named, not kept). A dead server is restarted by `Op::McpRestart` and by the lazy restart in `hae-mcp`.
+- Projects in the sidebar: a chat that moves between projects or back to no folder, forgetting a chat with no folder, copies of files for going back in one, the map and the trust of a folder that moved (both are
+  kept by its path), a setting for how many projects work at once, the rules of a chat with no folder for `hae` in `~` in a terminal, the mark that a chat's record is with the team.
 - `ask_user` in `hae run` outside plan mode (by design: nobody answers), `apply_patch`. (Web search is `web_search`,
   WE9.) Permission modes and plan mode are implemented in the engine
   (v0.2.1 W2) and the TUI (W4); the CLI flags (W3) are a separate package.

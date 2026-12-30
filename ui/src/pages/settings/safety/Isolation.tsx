@@ -1,7 +1,6 @@
 // Settings › Isolation (map-SETTINGS §3 N8, `[A4]`): the page only tightens. "Turn it on" when the isolation is off,
 // "Move inside" for each thing started outside it; nothing here opens the wall. The host serves both rows as never
 // changed and takes exactly these two directions.
-import "./safety.css";
 import type { JsonValue } from "../../../gen";
 import { useStore } from "../../../state/store";
 import { visible } from "../../../text/visible";

@@ -47,6 +47,11 @@ pub fn policies(data: &Path, state: &Path, config: &Path, home: Option<&Path>) -
             model_no_read.push(place);
         }
     }
+    // T146-004: every chat's tool outputs saved whole, which are that chat's text. Only here, not
+    // in the tools' table: `read` opens a chat's own (T30-008).
+    let outputs = Place::Folder(resolve(&data.join("tool-output")));
+    git_no_read.push(outputs.clone());
+    model_no_read.push(outputs);
     // Both policies: git needs a browser's folder no more than a command does.
     for dir in home.map_or_else(Vec::new, |home| {
         crate::permission::browsers_in(home, Some(config), cfg!(target_os = "macos"))

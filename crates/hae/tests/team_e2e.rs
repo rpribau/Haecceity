@@ -188,9 +188,16 @@ struct Served {
     unread: VecDeque<Value>,
 }
 
-fn serve(p: &Project, config: &Value, env: &[(&str, &str)]) -> Child {
+/// `hae serve` for a browser, or over `--stdio` with its output piped.
+fn serve(p: &Project, config: &Value, env: &[(&str, &str)], stdio: bool) -> Child {
     let mut cmd = Command::new(BIN);
-    cmd.args(["serve", "--port", "0"])
+    let how: &[&str] = if stdio {
+        &["--stdio"]
+    } else {
+        &["--port", "0"]
+    };
+    cmd.arg("serve")
+        .args(how)
         .current_dir(&p.dir)
         .env_clear()
         .env("PATH", std::env::var("PATH").unwrap_or_default())
@@ -199,8 +206,9 @@ fn serve(p: &Project, config: &Value, env: &[(&str, &str)]) -> Child {
         .env("HAE_CONFIG_CONTENT", config.to_string())
         .stdin(Stdio::piped())
         // Nothing in web mode writes stdout; a pipe nobody reads could only fill and stall it.
-        .stdout(Stdio::null())
-        .stderr(Stdio::piped())
+        .stdout(if stdio { Stdio::piped() } else { Stdio::null() })
+        // Nobody reads it over stdio.
+        .stderr(if stdio { Stdio::null() } else { Stdio::piped() })
         .kill_on_drop(true);
     for (var, dir) in [
         ("XDG_CONFIG_HOME", "config"),
@@ -267,7 +275,7 @@ fn event_type(v: &Value) -> &str {
 
 impl Served {
     async fn start(p: &Project, config: &Value, env: &[(&str, &str)]) -> Self {
-        let mut child = serve(p, config, env);
+        let mut child = serve(p, config, env, false);
         let (port, secret) = pairing_link(&mut child).await;
         let token = pair(port, &secret).await;
         let mut request = format!("ws://127.0.0.1:{port}/ws")
@@ -2325,25 +2333,90 @@ async fn a_refused_push_is_never_reported_as_done() {
     panic!("the kept packet was not sent by the next sync");
 }
 
-/// T94-001: the home folder as the project is said at once and its files are never walked.
-#[tokio::test(flavor = "multi_thread")]
-async fn a_home_folder_is_served_without_a_walk() {
+/// A home folder with a source file in it, as the folder `hae` is started in.
+fn home_project() -> Project {
     let mut p = Project::new();
     p.dir = p.home.path().canonicalize().unwrap();
     p.write("src/retry.rs", "pub fn retry() {}\n");
+    p
+}
+
+/// SIDEBAR.md D10 (T146-007): the page of `hae serve` started in the home has a chat with no folder,
+/// which has no knowledge core: nothing is walked and no store is made.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_home_folder_is_served_without_a_walk() {
+    let p = home_project();
     let server = MockNvidia::start(vec![answer("ok")]).await;
     let mut s = Served::start(&p, &config(&server, json!({})), &[]).await;
     assert!(!s.slot.is_empty(), "{:?}", s.events);
-    // A turn settles the start build before the map is read.
     s.turn("hello").await;
-    let (text, is_error, data) = s.command("knowledge", "").await;
-    assert!(!is_error, "{text}");
-    assert_eq!(data["map"]["files"], 0, "{text} {data}");
-    let said = s
-        .events
+    let (text, is_error, _) = s.command("knowledge", "").await;
+    assert!(is_error, "{text}");
+    assert_eq!(text, "/knowledge: this chat has no folder");
+    let store = p.home.path().join("data/hae/knowledge");
+    assert!(!store.exists(), "a store was made: {}", store.display());
+}
+
+/// T94-001, D12: over `--stdio` the home is the project as before: the core is on, it is said at once
+/// and the home's files are never walked.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_home_folder_over_stdio_is_the_project_and_is_not_walked() {
+    let p = home_project();
+    let server = MockNvidia::start(vec![answer("ok")]).await;
+    let mut child = serve(&p, &config(&server, json!({})), &[], true);
+    let mut stdin = child.stdin.take().unwrap();
+    let mut lines = BufReader::new(child.stdout.take().unwrap()).lines();
+    let mut seen: Vec<Value> = Vec::new();
+    macro_rules! send {
+        ($id:expr, $method:expr, $params:expr) => {
+            let line = json!({"jsonrpc": "2.0", "id": $id, "method": $method, "params": $params});
+            stdin
+                .write_all(format!("{line}\n").as_bytes())
+                .await
+                .unwrap();
+        };
+    }
+    macro_rules! until {
+        ($what:expr, $pred:expr) => {
+            within($what, async {
+                loop {
+                    let line = lines.next_line().await.unwrap().expect("the server ended");
+                    let v: Value = serde_json::from_str(&line).unwrap();
+                    seen.push(v.clone());
+                    if $pred(&v) {
+                        break v;
+                    }
+                }
+            })
+            .await
+        };
+    }
+    send!(
+        1,
+        "initialize",
+        json!({"wire": 1, "client": {"name": "e2e", "version": "1"},
+               "capabilities": {"interactive": true}})
+    );
+    until!("initialize", |v: &Value| v["id"] == 1);
+    send!(2, "session/open", json!({}));
+    let opened = until!("session/open", |v: &Value| v["id"] == 2);
+    let slot = opened["result"]["slot"].clone();
+    assert!(slot.is_string(), "{opened}");
+    // A turn settles the start build before the map is read.
+    let op = json!({"type": "user_input", "text": "hello"});
+    send!(3, "session/op", json!({"slot": slot, "op": op}));
+    until!("the turn's end", |v: &Value| event_type(v)
+        == "turn_finished");
+    let op = json!({"type": "command", "name": "knowledge", "args": ""});
+    send!(4, "session/op", json!({"slot": slot, "op": op}));
+    let reply = until!("/knowledge", |v: &Value| event_type(v) == "command_reply");
+    let e = &reply["params"]["event"];
+    assert_ne!(e["is_error"], true, "{reply}");
+    assert_eq!(e["data"]["map"]["files"], 0, "{reply}");
+    let said = seen
         .iter()
         .any(|v| v.to_string().contains("is your home folder"));
-    assert!(said, "{:?}", s.events);
+    assert!(said, "{seen:?}");
 }
 
 /// T94-001: why a session did not open reaches the page, which used to get "engine exit".

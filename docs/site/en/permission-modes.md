@@ -10,6 +10,8 @@ A mode says what runs without asking you. Press Shift+Tab on an empty message to
 | **plan** | Reading, and commands that only read | Nothing is changed. It ends with a plan for you to approve |
 | **yolo** | Everything but a short list | [That list](#yolo) |
 
+[A chat with no folder](no-folder.md) has only manual and plan.
+
 A new chat starts in **manual**. To start in another mode, use **Settings › Permissions** in the page, or the command line:
 
 ```sh
@@ -32,7 +34,7 @@ In the terminal, press Tab to move the keys to the question. Then:
 | Key | Answer |
 |---|---|
 | `o` | Yes, once |
-| `a` | Yes, and do not ask again for this kind of thing in this chat. Not every ask offers it. The line `always` says exactly what it would allow. |
+| `a` | Yes, and do not ask again for this kind of thing in this chat. Not every ask offers it: a yes to your home folder, or to a folder of keys such as `~/.ssh`, is always for once. The line `always` says exactly what it would allow. |
 | `r` | No. The turn ends. |
 | `f` | No, with a reason. The agent reads the reason and goes on. |
 
@@ -70,11 +72,12 @@ In plan mode a command runs only when Haecceity can tell that it reads and nothi
 
 These ask in every mode except yolo:
 
-- reading or changing a file outside the project
+- reading or changing a file outside the project. In [a chat with no folder](no-folder.md) that is every file.
 - reading or changing a `.env` file, unless [a rule of yours](permission-rules.md) allows it
 - a command that feeds code to an interpreter, such as `cat <<EOF | sh`, or whose shell syntax Haecceity cannot read
 - a web address that did not come from a search or from a page the agent read, and that could carry your data out
 - loading a skill you installed from somewhere else
+- changing a file in a folder of keys, such as `~/.ssh`, or a file your shell runs when it starts, such as `~/.zshrc`. "For this chat" is not offered for it.
 
 These ask in every mode, yolo included:
 
@@ -94,7 +97,7 @@ Yolo approves everything outside the second list above: commands, files outside 
 hae --yolo
 ```
 
-For the page it is `hae serve --yolo`. The desktop app does not offer it.
+For the page it is `hae serve --yolo`. The desktop app does not offer it, and no chat without a folder has it.
 
 ## Auto mode is not a sandbox
 

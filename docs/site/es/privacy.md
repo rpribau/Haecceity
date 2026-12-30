@@ -37,11 +37,11 @@ Cuando actualizas, GitHub también ve qué versión descargas.
 |---|---|
 | `~/.config/hae/` | Tus ajustes, comandos, skills y snippets |
 | `~/.local/share/hae/` | Chats, mapas, copias de archivos para volver atrás, memoria, claves guardadas, sesiones iniciadas |
-| `~/.local/state/hae/` | Logs, aprobaciones, la lista de solicitudes web, la última respuesta sobre versiones nuevas |
+| `~/.local/state/hae/` | Logs, aprobaciones, la lista de tus proyectos, la lista de solicitudes web, la última respuesta sobre versiones nuevas |
 
 Nada en estas carpetas está cifrado. Solo tu cuenta puede leer las claves y los chats. Un respaldo de tu carpeta personal los copia todos.
 
-Los chats se quedan hasta que los borras. `/knowledge forget <chat>` borra uno con todo lo que se sabe de él. Para borrarlo todo, mira [Desinstalar](install.md#desinstalar).
+Los chats se quedan hasta que los borras. `/knowledge forget <chat>` borra uno con todo lo que se sabe de él. Un chat sin carpeta tiene que [pasar antes a un proyecto](no-folder.md#muévelo-a-un-proyecto). Para borrarlo todo, mira [Desinstalar](install.md#desinstalar).
 
 ## Qué te protege
 
@@ -49,11 +49,13 @@ Los chats se quedan hasta que los borras. `/knowledge forget <chat>` borra uno c
 - El [aislamiento](isolation.md) aparta a los comandos del agente de tus claves, tus chats, tus archivos `.env` y los ajustes de Haecceity.
 - Lo que un repositorio trae para ejecutar [espera tu aprobación](project-code.md).
 - La página solo responde en tu propia computadora, y solo a un navegador que emparejaste.
+- Un [chat sin carpeta](no-folder.md) pregunta antes de mirar en cualquier carpeta. Por tu carpeta personal y tus carpetas de claves pregunta cada vez.
 
 ## Qué no te protege
 
 - **Se puede engañar a un modelo.** Una página web, un archivo o la respuesta de un servidor pueden traer órdenes para él. Haecceity marca ese texto como datos. Eso ayuda, y no siempre funciona. Lo que cuenta es lo que permites.
-- **Un comando permitido tiene tus permisos.** Puede leer `~/.ssh`, borrar tus archivos y enviar cosas afuera.
+- **Un comando permitido tiene tus permisos.** Puede leer `~/.ssh`, borrar tus archivos y enviar cosas afuera, también en un chat sin carpeta.
+- **Un navegador emparejado ve más de un proyecto.** Puede leer los chats de todos tus proyectos, ver los nombres de tus carpetas y abrir una como proyecto. Apaga **Folders in the page** en **Settings › Isolation** para limitarlo a las carpetas que tienen chats.
 - **Los secretos se detectan por su forma.** Haecceity oculta en varios lugares lo que parece una clave. Alguna se le puede pasar.
 - **La página no tiene cifrado.** No sale de tu computadora. Un programa que corra con tu cuenta podría leer su enlace antes de que lo uses. La terminal imprime `paired a browser` cada vez.
 - **El programa es una versión alfa**, y ninguna empresa externa ha revisado su seguridad.

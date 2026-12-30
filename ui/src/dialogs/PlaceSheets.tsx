@@ -1,7 +1,6 @@
 // The sheets of a chat's place (SIDEBAR.md §8.3; the approved mock, ui-mock-3/sidebar.html): Move to a project…, and
 // Forget this chat… from the menu of a chat, whose engine may not be the one on screen. A chat's title and a folder are
 // hostile text, shown through `visible()` (R22).
-import "../views/chat-place.css";
 import { useEffect, useState } from "react";
 import type { Op, PlacesRefusal, SessionEventParams, SessionOpenResult } from "../gen";
 import { controller } from "../start";

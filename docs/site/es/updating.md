@@ -23,7 +23,7 @@ Las versiones anteriores a la 0.3.2 no tienen este comando. Usa [la línea de in
 
 Haz clic en **Update**, en la línea que aparece al pie de la barra lateral o en **Settings › About**. Haecceity pregunta una vez y te dice qué se detiene: los turnos en curso. El mensaje que estés escribiendo no se conserva.
 
-Después de **Update and open again**, descarga y comprueba la versión nueva, se cierra y se abre otra vez con las mismas carpetas. Tus chats se conservan. Abre desde la barra lateral el que tenías a la vista. Mientras diga **Updating to 0.3.3…**, no cierres ni recargues esa ventana: eso detiene la actualización.
+Después de **Update and open again**, descarga y comprueba la versión nueva, se cierra y se abre otra vez en el proyecto donde estabas. Tus chats se conservan. Abre desde la barra lateral el que tenías a la vista. Mientras diga **Updating to 0.3.3…**, no cierres ni recargues esa ventana: eso detiene la actualización.
 
 En un navegador no hay botón **Update**. La página te muestra `hae update` para que lo copies, porque una página solo demuestra que se emparejó un navegador, no que seas tú quien lo pide. Quien inició `hae serve` tiene una terminal.
 

@@ -22,6 +22,9 @@ pub(crate) fn run() -> ExitCode {
         eprintln!("hae: {} needs a program", child::LAUNCH_ARG);
         return ExitCode::from(127);
     }
+    // [SA14] A descriptor opened before a policy reads through every rule (measured); T144-001: one
+    // that is a sibling's pipe is not this program's to hold open, policy or not.
+    child::close_inherited();
     // Fails only for a group leader, which the engine never starts here.
     let _ = nix::unistd::setsid();
     if let Iso::Policy(policy) = iso {
@@ -156,7 +159,6 @@ pub(crate) mod macos {
         argv: &[CString],
         env: &[CString],
     ) -> Result<Infallible, String> {
-        close_inherited();
         let mut open = Vec::new();
         if !policy.brokers.is_empty() {
             let (sessions, others) = bound_sockets(local_git(argv));
@@ -300,24 +302,6 @@ pub(crate) mod macos {
         sessions.retain(|p| p.is_absolute());
         others.retain(|(pid, p)| p.is_absolute() && !terminals.contains(pid));
         (sessions, others.into_iter().map(|(_, p)| p).collect())
-    }
-
-    /// `[SA14]` A descriptor opened before the policy reads through every rule (measured), and
-    /// macOS has no atomic `pipe2`: a pipe another thread of the engine made a moment before the
-    /// spawn reaches the child open (measured: two in a hook). The launcher is one thread and
-    /// owns nothing yet, so everything above stdio is closed before the profile applies.
-    fn close_inherited() {
-        let fds: Vec<i32> = std::fs::read_dir("/dev/fd")
-            .map(|dir| {
-                dir.flatten()
-                    .filter_map(|e| e.file_name().to_str()?.parse().ok())
-                    .collect()
-            })
-            .unwrap_or_default();
-        for fd in fds.into_iter().filter(|fd| *fd > 2) {
-            // The listing's own descriptor is already closed: EBADF, ignored.
-            let _ = nix::unistd::close(fd);
-        }
     }
 
     fn arg(s: &str) -> Result<CString, String> {

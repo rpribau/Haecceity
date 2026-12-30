@@ -30,13 +30,15 @@ Un comando **tampoco puede** escribir en tus terminales abiertas ni leerlas, ni 
 
 Un comando **puede**:
 
-- leer y cambiar todos tus demás archivos, dentro y fuera del proyecto, incluida `~/.ssh`
+- leer y cambiar todos tus demás archivos, dentro y fuera del proyecto, incluidos `~/.ssh` y `~/.zshrc`
 - usar la red
 - pedirle algo a un programa que corre fuera de los límites, como Docker
 
+Lo mismo vale en [un chat sin carpeta](no-folder.md), con una diferencia: un comando que no nombra una carpeta corre en tu carpeta personal, así que un `rm -r *` descuidado la alcanza completa. La pregunta antes del comando muestra la carpeta.
+
 El aislamiento protege los secretos de Haecceity y unos cuantos más. No es un sandbox. Si un comando se ejecuta o no, lo decide el [modo de permiso](permission-modes.md).
 
-Las herramientas con las que el agente lee y edita archivos no son comandos. Preguntan antes de salir del proyecto, menos en yolo.
+Las herramientas con las que el agente lee y edita archivos no son comandos. Preguntan antes de salir del proyecto, menos en yolo. Sin proyecto, preguntan por cada carpeta.
 
 ## Archivos .env
 

@@ -88,7 +88,7 @@ test("providers: the key's source in words, a provider's sheet with the variable
   await expect(table).toContainText("Saved here on 21 Dec.");
   await expect(table).not.toContainText("NVIDIA_API_KEY");
   await table.getByRole("button", { name: "NVIDIA", exact: true }).click();
-  await expect(page.getByRole("heading", { name: "NVIDIA", level: 3 })).toBeFocused();
+  await expect(page.getByRole("heading", { name: "NVIDIA", level: 2 })).toBeFocused();
   await expect(page.locator(".st-provsheet")).toContainText("so its address is not changed from this page");
   await expect(page.locator(".st-provsheet")).not.toContainText("NVIDIA_API_KEY");
   await page.locator(".st-provsheet .srow").first().getByRole("button", { name: "Details" }).click();

@@ -1,12 +1,16 @@
-//! The words the system draws: the window's title and the closing question (DESKTOP-APP.md §3.1; the
-//! other counts are the mock's, `docs/design/ui-mock-3/desktop.js`).
+//! The words the system draws: the window's title, the picker's and the closing question (SIDEBAR.md §8.5; the
+//! other counts are of the mock `docs/design/ui-mock-3/desktop.js`).
 
+use std::collections::BTreeSet;
 use std::path::Path;
+
+use hae_config::places::HOME;
 
 use crate::page::Running;
 
+/// The title of every window.
+pub const TITLE: &str = "Haecceity";
 pub const STOP: &str = "Stop and close";
-pub const STOP_RELOAD: &str = "Stop and reload";
 pub const STOP_AGAIN: &str = "Stop and open again";
 pub const KEEP: &str = "Keep the window";
 pub const KEEP_ALL: &str = "Keep the windows";
@@ -39,79 +43,97 @@ fn in_sentence(name: &str) -> String {
     format!("“{}”", name.replace(['“', '”'], "'"))
 }
 
-/// The question before `act` ("Closing", "Reloading") stops what runs in `project`; `None`: nothing
-/// runs, so nothing is asked. `running` is `None` when the page did not answer.
-pub fn question(project: &str, act: &str, running: Option<Running>) -> Option<(String, String)> {
-    let project = in_sentence(project);
-    let Some(Running {
-        turns, terminals, ..
-    }) = running
-    else {
-        return Some((
-            format!("A turn may be running in {project}."),
-            format!("{act} stops it."),
-        ));
+/// The title of the picker that asks where a gone folder is now: `project` is the name the window's own
+/// list has for it (R22).
+pub fn find_title(project: &str) -> String {
+    format!("Where is {} now?", in_sentence(&name(project)))
+}
+
+/// What runs under every window.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Runs {
+    pub turns: u64,
+    pub terminals: u64,
+    /// Where a turn runs.
+    pub places: BTreeSet<String>,
+    /// A page did not answer: a turn may run that no other page knows of.
+    pub unsure: bool,
+}
+
+/// [S115] Each page counts the same engines, so the places are joined and the largest count holds, never
+/// the sum. `None`: a page that did not answer.
+pub fn joined<'a>(pages: impl IntoIterator<Item = Option<&'a Running>>) -> Runs {
+    let mut all = Runs::default();
+    for page in pages {
+        let Some(page) = page else {
+            all.unsure = true;
+            continue;
+        };
+        all.turns = all.turns.max(page.turns);
+        all.terminals = all.terminals.max(page.terminals);
+        all.places.extend(page.places.iter().cloned());
+    }
+    all
+}
+
+/// What runs without the turns the person was told of a moment ago, in the page's question before the update: not
+/// asked twice. Terminals, and turns no word of that page named, are still asked about.
+pub fn untold(mut all: Runs, told: &Running) -> Runs {
+    all.places.retain(|place| !told.places.contains(place));
+    if all.places.is_empty() {
+        all.turns = all.turns.saturating_sub(told.turns);
+    }
+    all
+}
+
+/// The question before closing stops what runs; `None`: nothing runs, so nothing is asked. `project`: the name
+/// the window's own list has for a place, never the page's text.
+pub fn question(all: &Runs, project: impl Fn(&str) -> Option<String>) -> Option<(String, String)> {
+    let loose = all.places.contains(HOME);
+    let projects: Vec<&String> = all.places.iter().filter(|p| *p != HOME).collect();
+    // All of them by name (DA0, proposal 9).
+    let mut names: Vec<String> = (projects.iter())
+        .map(|p| project(p).map_or("a project".to_owned(), |p| in_sentence(&name(&p))))
+        .collect();
+    let place = names.pop().map(|last| match names.is_empty() {
+        true => last,
+        false => format!("{} and {last}", names.join(", ")),
+    });
+    let place = match (place, loose) {
+        (place, false) => place,
+        (None, true) => Some("a chat with no folder".to_owned()),
+        (Some(place), true) => Some(format!("{place} and in a chat with no folder")),
     };
+    let place = place.map_or(String::new(), |place| format!(" in {place}"));
+    if all.places.len() > 1 {
+        return Some((
+            format!("Something is running{place}."),
+            "Closing stops all of it.".into(),
+        ));
+    }
+    let turns = all.turns.max(all.places.len() as u64);
     let turn = match turns {
         0 => None,
-        1 => Some("A turn is running".to_owned()),
-        n => Some(format!("{n} turns are running")),
+        1 => Some(format!("A turn is running{place}")),
+        n => Some(format!("{n} turns are running{place}")),
     };
-    let terminal = match (terminals, &turn) {
+    // The page does not say where the terminals are.
+    let terminal = match (all.terminals, &turn) {
         (0, _) => None,
         (1, None) => Some("A terminal is open".to_owned()),
         (1, Some(_)) => Some("a terminal is open".to_owned()),
         (n, _) => Some(format!("{n} terminals are open")),
     };
-    let what = match (turns, terminals) {
+    let what = match (turns, all.terminals) {
         (1, 1) => "both",
-        (1, 0) | (0, 1) => "it",
+        (0, 0) | (1, 0) | (0, 1) => "it",
         _ => "them",
     };
     let parts: Vec<String> = turn.into_iter().chain(terminal).collect();
-    (!parts.is_empty()).then(|| {
-        (
-            format!("{} in {project}.", parts.join(" and ")),
-            format!("{act} stops {what}."),
-        )
-    })
-}
-
-/// The one question before quitting stops what runs in several projects (proposal 9 of the mock's
-/// notes): each is named with what runs in it. With one it is [`question`].
-pub fn quitting(projects: &[(String, Option<Running>)]) -> Option<(String, String)> {
-    let mut each: Vec<(String, String)> = projects
-        .iter()
-        .filter_map(|(project, running)| question(project, "Closing", *running))
-        .collect();
-    if each.len() < 2 {
-        return each.pop();
-    }
-    let head = format!("Something is running in {} projects.", each.len());
-    let lines: Vec<String> = each.into_iter().map(|(line, _)| line).collect();
-    Some((
-        head,
-        format!("{}\nClosing stops all of it.", lines.join("\n")),
-    ))
-}
-
-/// What runs without the turns the person was told of a moment ago, in the page's question before the update: not
-/// asked twice. Its terminals and every other window are still asked about.
-pub fn untold(running: Running) -> Running {
-    Running {
-        turns: 0,
-        ..running
-    }
-}
-
-/// What runs in two windows on one project; `None`: a page did not answer and nothing is known to run.
-pub fn both(a: Option<Running>, b: Option<Running>) -> Option<Running> {
-    let (x, y) = (a.unwrap_or_default(), b.unwrap_or_default());
-    let all = Running {
-        // T131-005: counts a page says, so they must not wrap to "nothing runs".
-        turns: x.turns.saturating_add(y.turns),
-        terminals: x.terminals.saturating_add(y.terminals),
-        waiting: x.waiting || y.waiting,
+    let head = match parts.is_empty() {
+        true if all.unsure => "A turn may be running".to_owned(),
+        true => return None,
+        false => parts.join(" and "),
     };
-    (a.is_some() && b.is_some() || all.turns.saturating_add(all.terminals) > 0).then_some(all)
+    Some((format!("{head}."), format!("Closing stops {what}.")))
 }

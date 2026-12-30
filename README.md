@@ -271,11 +271,11 @@ repository's.<br><br>
 </picture>
 </p>
 
-- **Web UI** (`hae serve`): the same engine in your browser, on `127.0.0.1` only, paired with a one-time link, no
+- **Web UI** (`hae serve`): the same engine in your browser, with all your projects in the sidebar and chats that need no folder, on `127.0.0.1` only, paired with a one-time link, no
   cookies. Every ask goes through the same rules as the terminal. Files, pictures and pages go with a message, a message can
   steer a running turn, you can go back in a chat, and a terminal of your own opens under it. Alpha:
   [`docs/WEB-UI.md`](docs/WEB-UI.md).
-- **Desktop app** (`hae app`, macOS): that page in a window, with no port and no pairing.
+- **Desktop app** (its icon, or `hae app`; macOS): that page in a window, with no port and no pairing. It opens on a chat and asks for no folder.
   [`docs/WEB-UI.md`](docs/WEB-UI.md#the-desktop-app-macos).
 - **Headless** (`hae run`): one turn, the answer on stdout; `--format json` prints one event per line; `--check` runs
   your command after the turn and sets the exit code. It starts in auto mode, where only the harness's own guards

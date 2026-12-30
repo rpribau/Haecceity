@@ -5,7 +5,7 @@
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
-use hae_config::places::{machine, tilde};
+use hae_config::places::{disk_path, machine, tilde};
 use hae_config::projects::{self, Judge, Project, Refused};
 use hae_core::{ChatHead, CoreError};
 use hae_protocol::visible;
@@ -111,7 +111,23 @@ pub(crate) fn answer(result: impl serde::Serialize) -> Result<Value, RpcError> {
 pub async fn list(slots: &Slots, conn: &str, _: Value) -> Result<Value, RpcError> {
     let state = lobby(slots, conn)?;
     let slots = slots.clone();
-    answer(apart(move || read(slots.host(), &state)).await?)
+    let one_place = slots.config().one_place;
+    let mut list = apart(move || read(slots.host(), &state)).await?;
+    if one_place {
+        // R27: the chats with no folder, and nothing of a project.
+        list.chats.retain(|chat| chat.place.is_none());
+        list.projects.clear();
+        list.folders.clear();
+    }
+    answer(list)
+}
+
+/// R27: what names or changes another place, where this one is alone.
+fn beside_others(slots: &Slots) -> Result<(), RpcError> {
+    match slots.config().one_place {
+        true => Err(refused(PlacesRefusal::Off)),
+        false => Ok(()),
+    }
 }
 
 pub(crate) fn read(host: &Host, state: &Path) -> Result<PlacesListResult, RpcError> {
@@ -218,9 +234,10 @@ enum Place {
 
 /// D11: a chat of `project` is one with no folder: of the empty folder, the home or above it.
 fn loose(host: &Host, home: &Path, project: &Path) -> bool {
-    project == host.project_root()
-        || home.starts_with(project)
-        || std::env::home_dir().is_some_and(|h| h.starts_with(project))
+    let project = disk_path(project);
+    project == disk_path(host.project_root())
+        || disk_path(home).starts_with(&project)
+        || std::env::home_dir().is_some_and(|h| disk_path(&h).starts_with(&project))
 }
 
 fn name(folder: &Path) -> String {
@@ -249,6 +266,7 @@ fn settle(host: &Host, state: &Path, projects: &[Project], heads: &[ChatHead]) -
 /// `places/edit`: it names no folder (R11).
 pub async fn edit(slots: &Slots, conn: &str, params: Value) -> Result<Value, RpcError> {
     let state = lobby(slots, conn)?;
+    beside_others(slots)?;
     let p: PlacesEditParams = parse(params)?;
     id(&p.id, "id")?;
     apart(move || projects::edit(&state, &p.id, p.op).map_err(of_the_list)).await?;
@@ -259,6 +277,7 @@ pub async fn edit(slots: &Slots, conn: &str, params: Value) -> Result<Value, Rpc
 /// `session/move` (§4, R10): a chat with no folder goes to a project, once.
 pub async fn move_chat(slots: &Slots, conn: &str, params: Value) -> Result<Value, RpcError> {
     let state = lobby(slots, conn)?;
+    beside_others(slots)?;
     let p: SessionMoveParams = parse(params)?;
     id(&p.to, "to")?;
     let host = slots.host();

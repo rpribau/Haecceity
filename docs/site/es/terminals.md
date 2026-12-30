@@ -1,6 +1,6 @@
 # Terminales en la página
 
-Haz clic en el ícono de terminal, en la esquina inferior derecha del chat, o presiona Ctrl+`. Debajo del chat se abre un shell en la carpeta del proyecto. `/terminal` hace lo mismo.
+Haz clic en el ícono de terminal, en la esquina inferior derecha del chat, o presiona Ctrl+`. Debajo del chat se abre un shell en la carpeta del proyecto, o en tu carpeta personal si el chat no tiene carpeta. `/terminal` hace lo mismo.
 
 Es tu propio shell, con tu propia cuenta. La primera vez, la página te lo dice y te pregunta.
 
@@ -15,6 +15,7 @@ En sentido contrario, **Put in terminal**, junto a un comando, lo escribe en tu 
 ## Cómo se usa
 
 - Puedes abrir hasta ocho, en pestañas. Arrastra el borde del panel para cambiar su altura.
+- Ves las terminales del proyecto en el que estás. Las de otro proyecto siguen corriendo y ahí están cuando regresas.
 - Si cierras el panel o recargas la página, todo sigue corriendo.
 - Una terminal que ninguna página muestra termina a los 15 minutos. Todas terminan cuando se detiene `hae serve`.
 - Mantén presionada ⌘ (Ctrl) para abrir un enlace.

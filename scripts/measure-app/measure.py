@@ -42,6 +42,8 @@ PROJECTS = int(re.search(r"PROJECTS_AT_ONCE: usize = (\d+)", (HERE.parent.parent
 PROJECT_BUDGETS = {
     "memory at rest, every project awake": (200, "MB"),
     "CPU at rest, every project awake": (0.2, "% of a core"),
+    "the first list of 500 chats": (300, "ms"),
+    "a list after it": (20, "ms"),
 }
 UNIT = (
     "The **parser** reads `src/lib.rs` and returns a value.\n\n- first point with some words\n- second point\n\n"
@@ -193,17 +195,16 @@ def show(title, costs):
 
 
 class App:
-    """One start of the app on a project of its own, with `steps` run in its page."""
+    """One start of the app as from its icon, on a chat with no folder, with `steps` run in its page."""
 
     def __init__(self, bin_dir, url, steps, chat=False):
         self.folder = tempfile.TemporaryDirectory(prefix="hae-measure-", ignore_cleanup_errors=True)
         root = Path(self.folder.name).resolve()
-        project, data = root / "project", root / "data/hae"
-        (project / ".git").mkdir(parents=True)
+        data = root / "data/hae"
         (data / "web").mkdir(parents=True)
         (data / "web/notice-shown").touch()
         if chat:
-            long_chat(data / "sessions", project)
+            long_chat(data / "sessions", data / "no-project")
         config = {"learn": {"ledger": False}, "knowledge": {"model": {"mode": "off"}},
                   "provider": {"base_url": url, "api_key": "test-key", "requests_per_minute": 0, "max_retries": 0}}
         # The screen's own variables, and nothing else of the person's.
@@ -217,7 +218,10 @@ class App:
         self.root, self.env = root, env
         self.load, self.said = os.getloadavg()[0], queue.Queue()
         self.at = time.time() * 1000
-        self.process = subprocess.Popen([bin_dir / "hae-app", project], env=env, stdin=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True)
+        self.process = subprocess.Popen([bin_dir / "hae-app"], cwd=root, env=env, stdin=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True)
+        # The window leaves the person's screen whatever happens to this program.
+        kill = "import os, sys, time; time.sleep(90); os.kill(int(sys.argv[1]), 9)"
+        self.watchdog = subprocess.Popen([sys.executable, "-I", "-c", kill, str(self.process.pid)])
         threading.Thread(target=self.listen, daemon=True).start()
 
     def listen(self):
@@ -249,6 +253,8 @@ class App:
         self.load = max(self.load, os.getloadavg()[0])
         self.process.kill()  # the engine sees its channel close, saves and ends
         self.process.wait()
+        self.watchdog.kill()
+        self.watchdog.wait()
         time.sleep(0.5)
         self.folder.cleanup()
 
@@ -303,12 +309,12 @@ def stream(bin_dir, url, keep):
 class Engine:
     """One engine as a parent has it (SIDEBAR.md §2.3): numbered lines on a socket pair, one page, number 1."""
 
-    def __init__(self, bin_dir, version, folder, env):
-        (folder / ".git").mkdir(parents=True)
+    def __init__(self, bin_dir, version, folder, env, kind="--sleeps"):
+        (folder / ".git").mkdir(parents=True, exist_ok=True)
         ours, theirs = socket.socketpair()
         ours.settimeout(30)
         env = {name: value for name, value in env.items() if not name.startswith(("HAE_APP_", "HAE_TEST_"))}
-        self.process = subprocess.Popen([bin_dir / "hae", "serve", "--app", "--parent", version, "--sleeps"], cwd=folder, env=env, stdin=theirs, stdout=theirs)
+        self.process = subprocess.Popen([bin_dir / "hae", "serve", "--app", "--parent", version, kind], cwd=folder, env=env, stdin=theirs, stdout=theirs)
         theirs.close()
         self.socket, self.lines, self.asked = ours, ours.makefile("r", encoding="utf-8"), 0
         self.call("initialize", {"wire": 1, "client": {"name": "measure", "version": "0"}, "capabilities": {"interactive": True, "trust_screen": True}})
@@ -334,6 +340,22 @@ class Engine:
             self.process.kill()
 
 
+def lists(bin_dir, version, root, env):
+    """Milliseconds of the first `places/list` over 500 chats of six messages, and of the one after it."""
+    for n in range(500):
+        long_chat(root / "data/hae/sessions", root / f"project{n % 12}", turns=1, name=f"chat{n}")
+    home = Engine(bin_dir, version, root / "project0", env, kind="--no-project")
+    times = []
+    try:
+        for _ in range(2):
+            start = time.monotonic()
+            home.call("places/list", {})
+            times.append((time.monotonic() - start) * 1000)
+    finally:
+        home.close()
+    return times
+
+
 def projects(bin_dir, url, count, keep):
     """So many projects awake, each with an empty chat, and then a long chat in two of them."""
     engines = []
@@ -355,6 +377,7 @@ def projects(bin_dir, url, count, keep):
                 engine.call("session/open", {"resume": f"long{n}"})
             time.sleep(3)
             long = sample(names(), 1)
+            first, again = lists(bin_dir, version, app.root, app.env)
         finally:
             for engine in engines:
                 engine.close()
@@ -365,6 +388,9 @@ def projects(bin_dir, url, count, keep):
     show("and a long chat in two of them", long)
     keep("memory at rest, every project awake", rest["all"][0], app, seen.startswith("visible"))
     keep("CPU at rest, every project awake", rest["all"][1], app, seen.startswith("visible"))
+    # Between two programs: no window is drawn for it.
+    keep("the first list of 500 chats", first, app, True)
+    keep("a list after it", again, app, True)
 
 
 def measure(bin_dir, runs, only_projects=None):

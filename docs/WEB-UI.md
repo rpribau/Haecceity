@@ -1,7 +1,7 @@
 # The web UI (alpha)
 
-`hae serve` serves a chat page for the project you start it in, built into the `hae` binary: nothing else
-to install. It runs the same engine as the TUI, with the same permission rules, trust rules and sessions. This guide
+`hae serve` serves a chat page for your projects, built into the `hae` binary: nothing else to install. Started in a project's
+folder it opens a chat there; started in your home folder it opens [a chat with no folder](#a-chat-with-no-folder). It runs the same engine as the TUI, with the same permission rules, trust rules and sessions. This guide
 is for using it. Labels, keys and messages below are the ones the page and the binary print; where the page has a
 button, its name is in **bold**.
 
@@ -11,7 +11,7 @@ Firefox, Safari and other systems have not been checked by a person yet. On macO
 
 ## Start
 
-In the project folder, with your provider's key in the environment as for the TUI (README "API key", docs/PROVIDERS.md),
+In a project's folder, or in your home folder for a chat with no folder, with your provider's key in the environment as for the TUI (README "API key", docs/PROVIDERS.md),
 or with none: then `hae serve` prints `No key for <provider>: the page opens on the set-up.` before its banner and the
 page opens on **The set-up** (below). `hae serve --stdio`, `hae run` and `hae acp` still stop without a key.
 
@@ -38,9 +38,9 @@ Options (`hae serve --help`):
 | `--open` | Open the pairing link in the default browser |
 | `--stdio` | Speak the wire on stdin/stdout: no web UI, no pairing (see "Scripts and editors") |
 | `--permission-mode <MODE>` | The mode new chats start in: `manual`, `accept-edits`, `plan` or `auto` (instead of the one in your settings) |
-| `--yolo` | Allow yolo mode, with the TUI's refusals (root, a git repository) |
-| `--max-sessions <MAX_SESSIONS>` | Live sessions at most [default: 4] (1-16) |
-| `--model <MODEL>`, `--agent <AGENT>` | As for the TUI |
+| `--yolo` | Allow yolo mode, with the TUI's refusals (root, a git repository). It is judged for each project; one it refuses runs without it and the terminal says why. A chat with no folder never has it |
+| `--max-sessions <MAX_SESSIONS>` | Live sessions at most in each project [default: 4] (1-16) |
+| `--model <MODEL>`, `--agent <AGENT>` | As for the TUI, for the place `hae serve` was started in alone |
 
 **Stop** with Ctrl+C: it prints `Stopping: closing every session…`, saves every session and exits 0. Open pages show
 the reconnecting banner until you start it again.
@@ -49,6 +49,8 @@ the reconnecting banner until you start it again.
 [the isolation](PROVIDERS.md#the-isolation-of-the-agents-commands) on, no command of any `hae` can connect to the ports 29760
 to 29775, and `hae serve` takes one of them. With another `--port` it works, and says at start: `port N is not one the
 agent's commands are kept from: terminals are off, and a command that reads your browser's files can act as the page.`
+There the page also shows **one place alone**, the project `hae serve` was started in (in the home folder, the chats with no folder), and
+opens no other folder: a command holding the page's sign-in would else read the chats of your other projects.
 A program of yours that connects for whoever asks (a proxy, a port forward, a browser with a debugging port) still leads there.
 
 **On another machine**: the server listens on 127.0.0.1 only. Start it with a fixed port there
@@ -77,10 +79,11 @@ One place at a time beside the sidebar: the **chat**, **Knowledge**, **Team** (a
 place; in the chat it is the chat's title (click it to rename: **Chat title**, Enter saves). Esc in a place goes back
 to the chat.
 
-- **Sidebar** (**Chats and places**): the project, **New chat**, **Go to anything** (⌘K, Ctrl+K elsewhere),
-  **Knowledge**, **Review** (only while something waits, with its count), the project's chats under Today, Yesterday
-  and Earlier, each with its state ("A turn is running", "Waits for you", "The turn failed"), and at the foot
-  [a line when a new version is out](#a-new-version) and **Settings**. **Rename** is in the **…** menu of a chat's row, or F2 on the row; the chat need not be open (Enter keeps, Esc leaves). Until the first chat: "Saved chats of this project appear here." At 860 px or narrower the sidebar is a sheet
+- **Sidebar** (**Chats and places**): **Go to anything** (⌘K, Ctrl+K elsewhere), the folder icon (**Open a folder…**), the plus (**New
+  chat**, with no folder), [your projects](#projects-in-the-sidebar) with their chats, **No folder**, and at the foot
+  [a line when a new version is out](#a-new-version), **Knowledge** and **Team** with the project's name, **Review** (only while something
+  waits, with its count) and **Settings**. Where the page serves one place alone the sidebar has the project's name, **New chat**, and the
+  chats under Today, Yesterday and Earlier. **Rename** is in the **…** menu of a chat's row, or F2 on the row; the chat need not be open (Enter keeps, Esc leaves). At 860 px or narrower the sidebar is a sheet
   from the header's menu button; Esc or a tap outside closes it, and choosing anything in it closes it.
 - **The chat** (the transcript): each turn reads **Request → Work → Outcome**. Your request is the turn's heading; the
   work is a quiet indented log, one line per call ("Read", "Edited", "Ran", …; a run of reads or searches folds into
@@ -92,7 +95,7 @@ to the chat.
 - **The empty chat**: the project's name, "Haecceity knows N things in this project: F files and S past sessions." (the
   link opens the map; absent when the map is off or empty) and **Waiting for you** with Review's count when project
   code waits.
-- **Composer**: "Tell Haecceity what to do". Beside it **+** (attach, or a snippet: below). Below it **Mode: …**, **Agent: …** (hidden on narrow windows), the context
+- **Composer**: "Tell Haecceity what to do". Beside it **+** (attach, or a snippet: below). Below it the place of the chat (the project's name, or `~`; its tip is the folder), **Mode: …**, **Agent: …** (hidden on narrow windows), the context
   used by the last call, **Model and thinking: …**, and **Send** or **Stop**. Under it, where they act, the keys:
   ↵ send · ⇧↵ new line · / commands · @ files and subagents · ⇧⇥ next mode · Esc stop (hidden at 860 px or narrower).
 - **Status** (above the composer, only when there is something to say): "Retrying in N s (attempt N): …",
@@ -110,7 +113,7 @@ text stays in the composer.
 
 ### Go to anything (⌘K)
 
-One box finds a chat (the server searches every chat's words), a thing in the map, a Settings section or row (by its
+One box finds a chat of any project by its name, a project, a thing in the map (of the project on screen), a Settings section or row (by its
 name or its config key), and the page's actions (**New chat**, **Open the knowledge map**, **Review what waits to
 run**, **Settings**, the theme choices, **Third-party licences**) and the commands by what they do, `/name` on the
 right. ↑ ↓ move, Enter opens, Esc closes. The highlighted row stays the one you saw while later results arrive. A
@@ -119,9 +122,68 @@ composer to finish.
 
 ### New chat
 
-**New chat** (the sidebar, the palette, or `/new` in the composer) starts a chat with the config as it is now: a
+**New chat** at the top of the sidebar and in the palette starts a chat with no folder; the plus beside a project's name starts one in
+that project, and so does `/new` where you are. Each has the config as it is now: a
 setting you saved in Settings applies to it. The chat you leave stays in the list and keeps the settings it started
 with.
+
+### Projects in the sidebar
+
+Every folder you open is a **project**, with its chats under its name, newest first, and the chats that belong to none stand apart under
+**No folder**. The app and the browser share the list (`~/.local/state/hae/projects.json`). It starts with the folders the app had
+remembered, or empty.
+
+- **Open a folder.** In the app the icon and **File › Open Folder…** open the system's picker. In a browser the icon opens
+  [the page's own chooser](#open-a-folder-from-a-browser). `hae app` and `hae serve` started in a folder add it too. A folder inside a git
+  repository is the repository. No path is typed, and opening a folder approves nothing in it (Review).
+- **What cannot be a project:** your home folder and the ones above it; a folder of keys, or one that holds it; your browsers' folders; Haecceity's own.
+- **A project's name** folds it; a chat in it that waits, runs or is open is still shown. The plus starts a chat in it. **…** has **New chat here**,
+  **Find a chat…**, **Move up**, **Move down** and **Take off the list** (its folder and chats stay; the toast has **Undo**; not while a chat of it runs).
+- **Five chats** show under a project and three under **No folder**; "195 more" shows twenty more a press.
+- **A chat's dot** says "waits for you", "running" or "failed". Its **…** menu has **Rename** (F2), **Move to a project…** (a chat with no folder) and
+  **Forget this chat…**; the last two are off while it runs or waits ("Stop it first").
+- **Several projects work at once**, at most four beside the chats with no folder. For a fifth: "Four projects are working, and that is the most at
+  once. Wait for one, or stop one." A project where nothing runs rests after a minute and wakes at your next click. Going to another project stops nothing.
+- **Knowledge, Team, Review, the terminals and Settings** are the open chat's project's; the title says whose ("Settings · tamarind").
+- **When a project's engine stops** ("stopped" beside its name), the others go on; **Start again** starts that one.
+- **A folder that is gone**: "folder not found". Its chats can be read and take no message. **Find the folder…** says where it is now: its chats go with it;
+  the map is read again and what you trusted there is asked again, because both are kept by the folder's path.
+
+### A chat with no folder
+
+It works from your home folder, and nothing there is open at the start. The agent asks for each folder the first time (**Look into this folder?**, once
+or for this chat), then for each change and each command, whose ask shows the folder it runs in.
+
+- **Asked every time, never "for this chat":** your home folder itself, a folder above it, a folder of keys (`~/.ssh`, `~/.aws`, …), one that holds such a folder
+  (`~/.config`), and one with `*`, `?` or `\` in its name. This holds in a project's chats as well. Listing the home gives its names only, and a search of the whole home is refused: the agent has to name a folder.
+- **Modes: Manual and Plan.** The others are greyed ("Needs a project"). A chat whose settings say another mode starts in Manual and says so.
+- **What an allowed command can do**, in the words of the empty chat: "A command you allow can read and change files anywhere in your home folder, and runs in
+  your home folder unless it names another. The ask shows the command and the folder it runs in. Going back does not put files back here."
+- **A yes to a change for this chat** covers every later change in the folders you allowed.
+- **It has no** map, project memory, team, language server, nor `AGENTS.md`, `hae.jsonc` or `.mcp.json` from the home: nothing in the home speaks as a project's. Your own
+  config, agents, commands, skills, servers and hooks are there; hooks run in the home. `/init`, `/learn`, `/diff`, `/review` and
+  `/security-review` say "this chat has no folder". A rule of yours with a relative pattern does not apply.
+- **Going back** takes the messages out and puts no file back; each edit's ask says so before.
+- **It cannot be forgotten** until it is moved to a project: forgetting is the map's work, and it has none.
+- **Move to a project…** moves it once, at rest, and not back. From your next message on the agent works there by that project's rules; what you allowed is
+  asked again; the files it made stay where they are. The chat keeps a line where it moved.
+- What you allowed for the chat ends when it closes: ten minutes after no page shows it and nothing runs in it.
+
+The chats that `hae` in a terminal made in your home folder stand under **No folder** too. Opened and used in the page, such a chat becomes one with no
+folder, by these rules, and `hae --continue` in `~` no longer finds it (`hae --session <id>` does). `hae` in `~` in a terminal has **not** these rules: there the home is the project, read without asking.
+
+### Open a folder from a browser
+
+The chooser shows folders of the machine `hae serve` runs on, and starts with that machine's name ("On marlin"), so that a page over a port forward
+shows whose folders they are. Folders with chats come first. Letters narrow the list, ↑ ↓ move, Enter goes in, ⌫ goes one folder up, and **Open this folder** opens the
+one you are in.
+
+- **It gives names of folders, one level at a time, and nothing else:** no file, no size, no hidden folder, no folder of keys, nothing outside your home and your disks. No
+  model, chat or log gets them. The terminal of `hae serve` says each folder that a page opens: `opened ~/code/new-thing as a project, from the page`.
+- At most 200 names at a time ("1,040 more. Type some letters to find one."), and 2 seconds a folder: a disk that does not answer says so, with **Try again**.
+- macOS may ask once before Haecceity looks into Desktop, Documents or Downloads, in the name of the program that started `hae serve`.
+- **It is there where terminals are.** With **Settings › Isolation › Folders in the page** (`folders.browse`) or **Terminals in the page** off, only folders that have
+  chats are offered and opened. To add another: `hae` in it once, and a message. Where a command can reach the port there is none ([the port](#start)).
 
 ### Prompts, queue and Stop
 
@@ -193,8 +255,8 @@ choose what the page offers; your words stay in the editor.
 
 ### A terminal under the chat
 
-The terminal icon in the lower right corner of the chat, Ctrl+`, `/terminal` or **New terminal** in ⌘K opens a real shell of your account, in the project's folder, in a pane under the
-chat. The first time in a browser the page says what it is and asks: **Open terminal**, **Not now**. The icon closes the pane too, and
+The terminal icon in the lower right corner of the chat, Ctrl+`, `/terminal` or **New terminal** in ⌘K opens a real shell of your account, in the project's folder (your home folder in a chat with no folder), in a pane under the
+chat. The pane shows the terminals of the project on screen; those of the others go on. The first time in a browser the page says what it is and asks: **Open terminal**, **Not now**. The icon closes the pane too, and
 is not there where terminals are off.
 
 - Up to eight, in tabs you can rename. Drag the pane's edge to size it. Hiding it, or loading the page again, keeps what runs and
@@ -290,6 +352,8 @@ what the mode means beside its name.
 | plan mode | reads and plans; changes nothing until you approve the plan |
 | YOLO | approves every tool call, .env and outside the project included (only with `hae serve --yolo`) |
 
+A chat with no folder has manual and plan mode alone.
+
 Even YOLO still asks about repeated failing calls and hae's own config files, and no mode runs project code that
 waits for trust (see Review).
 
@@ -304,7 +368,7 @@ another window." Offline, every answer is off with "Answers wait until the conne
 
 - **A permission** ("Run this command?", "Edit this file?", "Write this file?", "Fetch this page?", …): what would run,
   the diff for an edit, then **Don't run…** (with an optional reason the model reads), **Allow `<pattern>` for this
-  chat** (only when the ask offers one), and the primary, named by what it does: **Run once**, **Edit once**, **Write
+  chat** (only when the ask offers one: never for your home folder or a folder of keys), and the primary, named by what it does: **Run once**, **Edit once**, **Write
   once**, **Apply once**, **Fetch once**, **Search once**, **Start once** (else **Allow once**). A refusal without a
   reason ends the turn; with one the model reads it and continues.
 - **Plan ready: N steps**: the steps numbered with the files each names, **Then:** how it runs after (Ask each time,
@@ -404,7 +468,7 @@ settings file. On a narrow screen the sections come first and one opens on its o
 | **Models** | The model for new chats and how much it thinks, the models to try when it is not available, favourites |
 | **Providers and keys** | Set up a model, replace or remove a saved key; the waits, the tries after a failure, requests a minute |
 | **Permissions** | How a new chat starts (Manual, Accept edits, Plan, Auto). YOLO is never set from the page |
-| **Isolation** | Turn the isolation of the agent's commands back on; take a program off the list started outside it; terminals in the page |
+| **Isolation** | Turn the isolation of the agent's commands back on; take a program off the list started outside it; terminals in the page, and folders in the page |
 | **Connections** | The MCP servers: add one, use or stop one in this project, its waits and tools, remove it |
 | **Web** | Web search on or off, only these sites, never these sites, the searches in a turn and a chat, where it searches |
 | **Knowledge and chats** | The map, what a model describes and may spend, chats on the map, what is read and left out |
@@ -537,8 +601,8 @@ the project has no map yet, the engine's words are shown ("No knowledge map for 
 When this machine holds more than one project's store (`/knowledge me`), the map has a sixth concept, **Me**: your
 projects, each with its repository, the branches you worked on and your cards, and a line between two projects when one
 uses or names the other or both are one repository ([the rule](KNOWLEDGE.md#what-links-two-projects)); a project's
-inspector says it in words. This window serves one project, so
-another project's own map opens from that project's `hae serve`.
+inspector says it in words. The map on screen is that of the open chat's project: for another project's own map, open a chat of it. In a chat with
+no folder **Knowledge** is off.
 
 ## Team
 
@@ -602,14 +666,17 @@ text; a directive is never rendered as HTML or Markdown.
 On macOS the install line also puts **Haecceity** in the Applications folder of your home (`~/Applications`). It is this same page in
 a window of its own, with no port, no link and no pairing. Open it from its icon, or with `hae app` in a project's folder.
 
-- **Windows.** The first start from the icon asks for a folder; later ones open the last project. **File** has **New Window**, **Open
-  Folder…** and **Open Recent** (ten folders). `hae app` in a project that is open brings its window to the front. The title bar shows
-  no text: the project's name is at the top of the sidebar, and the Dock and Mission Control still name the window by it.
+- **The start.** From its icon the app opens on a new [chat with no folder](#a-chat-with-no-folder) and asks for no folder; `hae app` in a project opens a new chat there. It no longer
+  opens the last project: the folders you had open are in [the sidebar](#projects-in-the-sidebar).
+- **One window for all projects.** **File › Open Folder…** (⌘O), **Open Recent** (ten folders) and `hae app` while the app runs open the project in the window in
+  front. **New Window** (⌘N) is a second view of the same projects, with a new chat of its own. A chat open in the other window has a mark, and a click on it brings that window
+  forward. The title bar shows no text; the Dock and Mission Control name every window Haecceity.
 - **Your keys.** Opened from the icon, the app asks your login shell once for its settings, so keys and programs such as `npx` are
   there. When it could not, a new chat and the set-up say so: quit, and run `hae app` in a terminal.
-- **Closing** a window while a turn runs or a terminal is open asks first; Enter and Esc keep the window. Every chat is saved.
-- **When the engine stops**, the page says "The engine stopped. Your chats are saved up to the last step." with **Start again**.
-  **View › Reload** starts a new engine too, so what runs stops (it asks first).
+- **Closing the last window**, or quitting, while a turn runs or a terminal is open asks first and names the project ("A turn is running in tamarind.", "Something is running in 3 projects."); Enter
+  and Esc keep the window. Closing another window stops nothing. Every chat is saved.
+- **When an engine stops**, the page says "The engine stopped. Your chats are saved up to the last step." with **Start again**, for that project alone.
+  **View › Reload** loads the page again and stops nothing.
 - Links of an answer open in your browser, web and mail links only.
 - **To update it**, click **Update** ([A new version](#a-new-version)). If the app and `hae` are of two versions, the page says "Haecceity was
   updated. Quit it and open it again.", with the install line and **Copy** for when that does not help.
@@ -633,10 +700,10 @@ connects, and says what it learned at the next connection (a reload, or the next
 **The button is in the app only.** A browser's page is whoever holds its pairing, which need not be you; whoever started `hae serve` has a
 terminal. `hae serve` refuses the request itself, so a changed page gains nothing.
 
-**Update** in the app asks once: "The new version is downloaded and checked. Then Haecceity closes and opens again with the same folders.
+**Update** in the app asks once: "The new version is downloaded and checked. Then Haecceity closes and opens again with your projects.
 Your chats are kept." It names the turns that run and what is not kept (the message you are typing, messages that wait for the turn to end).
 After **Update and open again** you can go on working while the line says **Updating to 0.3.3…**. Then the window looks for itself whether `hae` and
-the app are both of the new version, asks before it stops a terminal or anything in another window, and opens your folders again, not the chat that was open.
+the app are both of the new version, asks before it stops a terminal or anything in another window, and opens again with your projects, not on the chat that was open.
 
 | The line or About says | Meaning and what to do |
 |---|---|
@@ -666,7 +733,7 @@ theme**, **Switch to the light theme** and **Follow the system theme** (kept in 
 Every tab of a paired browser can open a chat: a new tab opens a new chat, a link from the sidebar (or
 `?session=<id>`) opens that one. Two tabs on the same chat show the same transcript, including a prompt sent from the
 other tab and a turn already running; an ask answered in one tab closes in the other. At most `--max-sessions` chats
-are live at once (default 4): past that an idle one is closed (saved), or the server answers "too many live sessions;
+of a project are live at once (default 4): past that an idle one is closed (saved), or the server answers "too many live sessions;
 close one first".
 
 ## Reconnecting
@@ -718,6 +785,9 @@ Everything else is changed in the page or in the settings file.
   terminal, and the terminal tells you each time a browser pairs.
 - **No cookies**: the token is sent by the page itself; another website you visit cannot ride on it, open the socket or
   show the page in a frame.
+- **A paired page reaches all your projects**: the titles and chats of each project on the list, the names of your folders (and any of them as a project, whose
+  code still waits for trust), and a shell. **Folders in the page** and **Terminals in the page** take the last two away; on a port the agent's commands can reach, the
+  page has one project and neither.
 - **The page is not the gate**: `hae serve` checks every answer and every trust decision itself (who sent it, once,
   for the item and hash shown); the page only shows them.
 - **Trust needs your own click** on a page you opened (a real pointer or key, after reading to the end): no script,
@@ -746,6 +816,11 @@ or remote script (CSP). No TLS: loopback only, by design.
   again.
 - A picture of more than 48 megapixels shows its name and size until you open it.
 - The limits of the terminals are [with them](#a-terminal-under-the-chat).
+- **Projects.** A chat moves from no folder to a project, never between projects or back. A chat that runs in a project this page has not opened since it was loaded has no dot, and then
+  **Take off the list** does not know that it runs. Whether **No folder** is folded is not kept. The page was tried with several real projects in Chrome alone, and the app by its tests alone.
+- **The folders of keys are the ones Haecceity knows.** A key kept somewhere else is asked about like any folder.
+- A long chat read in each of four projects within ten minutes uses more memory than the app's budget for one (about 485 to 585 MB by calculation, not measured).
+- In a chat with no folder a `.gitignore` in your home holds for `list`, `glob` and `grep` in its folders: with `*` in it (dotfiles kept in git) they find nothing.
 - An update from the app was tried once on a Mac against a stand-in for GitHub, never from a real release. The page has no "check now": `hae update --check`
   in a terminal asks.
 - Updating and removing skills, importing servers and every secret but a model provider's key and a server's value stay in the terminal
@@ -769,6 +844,12 @@ or remote script (CSP). No TLS: loopback only, by design.
 | "hae serve refused this browser. Open a new link." | The token was refused: open a new link |
 | `pairing refused: open the newest link the terminal printed` (a page from an old link) | Use the newest link |
 | "Reconnecting to hae serve…" | The server stopped or the network dropped: start it again, or **Retry now** |
+| `Haecceity does not open this folder: it holds keys. The page opens a chat with no folder.` | `hae serve` was started in `~/.ssh` or the like: start it in a project |
+| `… is not empty: Haecceity keeps it empty for chats with no folder. Move what is in it away.` | Something was put into `~/.local/share/hae/no-project`: move it away, and start again |
+| "Four projects are working, and that is the most at once. …" | Wait for one, or stop one |
+| "folder not found" beside a project | It was moved or renamed: **Find the folder…** |
+| "Haecceity was updated. Start it again to open tamarind." | `hae` was replaced while this one runs: stop `hae serve` (or quit the app) and start it again |
+| The sidebar has one project and no folder icon | `hae serve` listens on another port than its sixteen: leave out `--port` ([the port](#start)) |
 | `open http://127.0.0.1:N` | You opened `localhost` or another name: use the printed `127.0.0.1` address |
 | **Review** with a count in the sidebar | Project code or a memory write waits for your decision |
 | **No key for <provider>** in a turn | The chosen model's provider has no key: **Set it up here**, or choose a model that has one |

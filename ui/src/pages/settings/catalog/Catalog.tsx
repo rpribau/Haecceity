@@ -19,7 +19,6 @@ import { SignIn } from "../signin/SignIn";
 import { Secrets } from "../tools/Secrets";
 import { fieldRow } from "../tools/servers";
 import { Recipe } from "./Recipe";
-import "./catalog.css";
 
 /** "‹ Connections", "‹ Results": back one step. */
 export function Back({ word, onBack }: { word: string; onBack: () => void }) {

@@ -45,17 +45,24 @@ impl Channel {
     }
 
     /// Serves the one connection until the window closes it, or dies; the connections of several
-    /// pages, by their numbers, when a parent carries them.
+    /// pages, by their numbers, when a parent carries them; `behind`: that parent is a `hae serve`.
     pub(crate) async fn serve(
         self,
         server: Arc<Server>,
         parent: Option<Parent>,
+        behind: bool,
     ) -> std::io::Result<()> {
         self.0.set_nonblocking(true)?;
         let (reader, writer) = tokio::net::UnixStream::from_std(self.0)?.into_split();
         let reader = tokio::io::BufReader::new(reader);
         match parent {
-            Some(parent) => mux::serve(server, Transport::App, parent, reader, writer).await,
+            Some(parent) => {
+                let transport = match behind {
+                    true => Transport::Behind,
+                    false => Transport::App,
+                };
+                mux::serve(server, transport, parent, reader, writer).await
+            }
             None => serve_lines(server, Transport::App, reader, writer).await,
         }
     }
@@ -75,7 +82,12 @@ impl Channel {
         match self {}
     }
 
-    pub(crate) async fn serve(self, _: Arc<Server>, _: Option<Parent>) -> std::io::Result<()> {
+    pub(crate) async fn serve(
+        self,
+        _: Arc<Server>,
+        _: Option<Parent>,
+        _: bool,
+    ) -> std::io::Result<()> {
         match self {}
     }
 }

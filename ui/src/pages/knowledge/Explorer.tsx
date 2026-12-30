@@ -4,7 +4,6 @@
 // verbs through `session/op` `Command` (`commandFor`), one reply at a time; `tree.ts` keeps what was loaded and
 // `layout.ts` places it within the draw budget (§9.6). Every label, text, path and line is project or model text:
 // shown through `visible` / `visibleLines`, never as markup.
-import "../knowledge.css";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useReducer, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
 import { trustedOk } from "../../dialogs/gesture";
 import { KnowledgeGraph, type GraphHandle } from "../../render/KnowledgeGraph";

@@ -4,8 +4,6 @@
 // (`/team people --forge`); nothing is written until the confirm (`--confirm <hash>`), which opens only after the plan
 // was drawn to its end and 300 ms passed, from the person's own pointer or key (Review's TrustGate). Every string the
 // engine sends (git author names, logins, a roster's names, a forge's words) is shown through `visible`, as text.
-import "../pages.css";
-import "./team.css";
 import { Fragment, useEffect, useRef, useState, type KeyboardEvent, type MouseEvent, type ReactNode } from "react";
 import { trustedOk } from "../../dialogs/gesture";
 import { Icon } from "../../icons/Icon";

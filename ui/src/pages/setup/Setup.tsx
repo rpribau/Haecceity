@@ -9,8 +9,6 @@
 // store, `localStorage`, a URL, a toast or the console; it crosses the paired connection once, in `setup/key_set`,
 // from a person's own click or key, and is never sent back. It is dropped on a save, when the step is left, when the
 // set-up closes and after the tab was hidden for a minute.
-import "../pages.css";
-import "./setup.css";
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent, type MouseEvent, type ReactNode } from "react";
 import type { SetupModelsResult, SetupProvider, SetupStatusResult } from "../../gen";
 import { trustedOk } from "../../dialogs/gesture";

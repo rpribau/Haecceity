@@ -5,7 +5,7 @@ All notable changes to Haecceity are recorded here. The format follows
 
 ## [Unreleased]
 
-Haecceity 0.3.2 adds a desktop app on macOS, a terminal in the web page, files and pictures with a message, steering a running
+Haecceity 0.3.2 adds a desktop app on macOS, all your projects in one sidebar, chats that need no folder, a terminal in the web page, files and pictures with a message, steering a running
 turn, going back in a chat, and subagents you can start yourself. It is still alpha: commands, settings and on-disk formats
 may change before 1.0. To install it, or to update from any earlier version, run the install script (the line at the end of these
 notes, and in the README). Read "Changed" first: some things you may use behave differently.
@@ -68,10 +68,24 @@ notes, and in the README). Read "Changed" first: some things you may use behave 
   **Branch from here** stand at each message. What will change is shown first.
 - **`/branch --at <n>`** continues in a copy of the chat up to turn `n`.
 
+**Projects in the sidebar, and chats with no folder** (the page and the app)
+
+- **All your projects are in the sidebar, each with its chats.** Click one and it opens beside the others; a dot says which chat waits for you, runs or failed.
+  Pin a project, rename it, put it in your order, or take it off the list with **Undo**. **Go to anything** (⌘K) finds the chats of all of them.
+- **A chat needs no folder.** The app opens on one from its icon, and so does `hae serve` in your home folder. It works from your home folder and asks before it
+  looks into a folder, changes a file or runs a command. Only Manual and Plan are there. **Move to a project…**, in the chat's menu, gives it a folder later, once.
+- **Open a folder without typing its path**: with the Mac's own picker in the app, or in a browser with a chooser that shows the folders of the computer Haecceity runs on.
+  `folders.browse` (Settings › Isolation › Folders in the page) limits the chooser to the folders that have chats.
+- **Your home folder, the folders of your keys and Haecceity's own are never opened as a project** from the page or the app.
+- **Up to four projects work at once**, besides the chats with no folder. One with nothing to do for a minute goes to sleep, and opens again when you open one of its chats.
+- **A project whose folder you moved** keeps its chats: **Find the folder…** says where it is now.
+
 **Desktop app and terminals**
 
 - **The desktop app** (macOS): the same page in a window of its own, with no port and no pairing. The install line brings it, `hae app` or
-  its icon opens it. Its title bar has the three buttons and no text; the project's name is at the top of the page's sidebar.
+  its icon opens it. Its title bar has the three buttons and no text; the projects and their chats are in the page's sidebar.
+- **New Window** is a second view of the same projects and chats. Closing a window that is not the last stops nothing, and **Reload** no longer
+  stops what runs. The question before the app closes names the projects at work.
 - **A terminal under the chat** on the page and in the app: a real shell of your account, up to eight in tabs. The terminal icon in the
   lower right corner of the chat opens and closes it, and so do Ctrl+` and `/terminal`. The agent cannot read it or type in it. **Send to chat** and **Put in terminal** carry text across, each by your own hand.
 
@@ -124,7 +138,7 @@ notes, and in the README). Read "Changed" first: some things you may use behave 
 - **`hae update`** updates to that version when you type it, with the new release's own installer, in the folder `hae` is in.
   `hae update --check` only asks. Nothing is ever installed by itself, and a `hae` you built from source asks and replaces nothing.
 - **In the desktop app the line has a button.** **Update** asks once, saying what stops, then installs the new version and opens Haecceity
-  again on the same folders; your chats are kept. A page in a browser shows the version and the command to copy, never a button. The same is
+  again on the project you were in; your chats are kept. A page in a browser shows the version and the command to copy, never a button. The same is
   in Settings › About, where the switch **Tell me when a new version is out** is too.
 
 **For a screen reader**
@@ -134,7 +148,7 @@ notes, and in the README). Read "Changed" first: some things you may use behave 
 
 **Documentation**
 
-- **Documentation in English and Spanish** in `docs/site/`: forty short pages in each language, from the first chat to a team, with the lists of
+- **Documentation in English and Spanish** in `docs/site/`: forty-two short pages in each language, from the first chat to a team, with the lists of
   slash commands, `hae` commands and settings. `scripts/check-site-docs.py` compares them with the program.
 
 **For developers**
@@ -175,6 +189,12 @@ What you may have to do something about:
 
 What you will notice:
 
+- **The app no longer opens the last folder, or asks for one.** From its icon it opens a chat with no folder, and your projects are in the sidebar.
+  `hae app` in a project's folder opens that project, as before.
+- **Each project has an engine of its own**: a process that starts when you open the project and ends after a minute with nothing to do. In your
+  list of processes there may be five of them.
+- **`hae serve` shows all your projects**, not only the folder it was started in. That folder joins the list and its new chat opens; started in your home folder it opens a chat
+  with no folder. With another `--port`, the agent's commands could reach the page's port, so it shows only the project it was started in, as before.
 - **"For this chat" is no longer offered for your home folder, a folder that holds your keys (`~/.ssh`, `~/.config`, …), one above them, or one
   with `*`, `?` or `\` in its name.** A yes there is for once; every other folder still offers it.
 - **The third-party licences left Settings › About.** They are under **Third-party licences** in Go to anything (⌘K) and **Licences** in the app's menu.
@@ -192,6 +212,15 @@ What you will notice:
 
 ### Fixed
 
+- **The web page's styles are applied in one written order** (T147-001): "Forget this chat…" is red again, "Share with the
+  team" is one column on a narrow screen, the text boxes of notes and snippets have their space back, and the registry
+  results, the Gitea confirmation and the Go back sheet look as approved. The steps of "Add your own Gitea" and of "Add a
+  provider" no longer take each other's look (T147-002). In the map, a concept's count stands directly under its name
+  (T147-003).
+- On macOS, two programs started at the same moment could leave a chat that never ended and a `hae serve` that waited for
+  ever at Ctrl+C: one kept the other's output open.
+- Tests: two security tests of config and hook-script writes follow the folder ask that now comes before each write
+  (the writes were and are all asked and shown).
 - **An idle chat no longer wakes for the local web index**, which is opened at the first search or page, and the desktop app
   takes four projects at work at once, not three (fix-POLL).
 **Settings page, security (fix-T143)**
@@ -237,6 +266,16 @@ What you will notice:
 
 ### Security
 
+- In a chat with no folder every change to a file is shown and asked, whatever was allowed before, and so is every call to a
+  tool of a server of yours. A change to a folder of keys or a shell's start file is asked in every chat (yolo aside)
+  (T146-003).
+- On macOS, the data volume (`/System/Volumes/Data` and the folders above it) counts as above your home (T146-001).
+- More folders of keys and sign-ins are never open for a whole chat: `tea`, `glab`, Copilot, Gemini, Ollama, fly,
+  Supabase, hcloud, Stripe, fish, Bitwarden and others (T146-002).
+- A command can no longer read the tool outputs your chats saved (T146-004).
+- `/knowledge` in a chat with no folder gives the true reason, and `hae serve` no longer names a folder it refused and
+  says when it shows one place alone (T146-005, T146-006).
+- The desktop app's question before closing names every project where something runs.
 - **A command of the agent can no longer act as your browser or on your screen.** It cannot connect to the ports of `hae serve`, read or
   write a terminal it did not make, or type into a running multiplexer. `hae serve --open` no longer shows the pairing secret in the
   process list.
@@ -263,11 +302,21 @@ What you will notice:
 
 The limits of 0.3.1 still hold, but for those marked there as fixed or changed in 0.3.2. New with this version:
 
+**Projects and chats with no folder**
+
+- In a chat with no folder a command you allow can read and change files anywhere in your home folder, `~/.ssh` among them. The isolation protects what it protects in a project.
+- Such a chat keeps no copy of the files it changes, so going back puts none back. It has no knowledge map, project memory or team, and it cannot be forgotten until it is in a project.
+- Allowing the edits of a chat with no folder covers every file in the folders you allowed.
+- A chat moves once, and only from no folder into a project.
+- A folder you found again keeps its chats, but not its knowledge map, its tasks or your trust in it: those belong to the old place.
+- `hae` started in your home folder in a terminal is as before: the home is the project there, and is read without asking.
+- The folders of keys are the ones Haecceity knows (`~/.ssh`, `~/.aws`, `~/.config` and others). A folder with secrets under another name is asked for like any folder.
+
 **Desktop app**
 
 - macOS only, and not signed by Apple: the install line is the only way to get it. After an update macOS may ask again for access to
   Documents, Desktop or Downloads. Linux has no app yet.
-- An update from the app opens your folders again, not the chat you were in; a message you were typing is lost, and the question says so. Closing
+- An update from the app opens one window again, on the project you were in and not on its chat; a message you were typing is lost, and the question says so. Closing
   or reloading the window that updates stops the update: if the app then says it does not fit its engine, run the install line again.
 - When macOS or a missing right keeps the app itself from being replaced, `hae` is new and the app is old: `hae update` then says that you have the newest
   version, and the install line renews the app.
@@ -1129,6 +1178,8 @@ a security round is fixed by the entry that names its number.
 
 ### Detail: fixed
 
+- T144-001: the launcher and `hae serve --app` close every descriptor above stdio that they were handed, so a long-lived
+  child cannot hold another program's pipe (macOS has no `pipe2`). `docs/design/notes/fix-T144.md`.
 #### Fixed (fix-SCROLL)
 
 - T137-001: following is left by any movement up and taken again only by coming back to the end (`views/Transcript.tsx`).
@@ -1462,6 +1513,24 @@ a security round is fixed by the entry that names its number.
   list. Open in 0.3.1 too.
 
 ### Detail: security
+
+#### Security round T146 (test-SB12: the projects sidebar and the start with no folder; findings of that day)
+
+- SB1 to SB7 and SB10 (and SB8, SB9 where names are drawn) had an independent security round. Hold: a chat with no folder refuses a
+  search of the home by every spelling tried but one, in a subagent too, and writes nothing into its empty folder; no road
+  reaches Accept edits or Auto there (a plan's approval, a plan answered for the whole chat, `/mode`, the wire); a key place is
+  known by what it is, in another case or through a link; `hae serve` carries nothing before the token, refuses a line break in
+  a page's line, never reuses a connection's number and opens a place only by its id on the list; where the port is open to
+  commands one place is served; the window draws every name through `visible()`. Tests: `t146.rs` in `crates/hae-core/tests`
+  and `crates/hae/tests`, `crates/hae-config/tests/t146_places.rs` and one test in `crates/hae/tests/isolation.rs`; findings
+  ignored with their numbers.
+- Found: after one "for this chat" on an edit, a chat with no folder writes `~/.ssh/authorized_keys` or `~/.zshrc` behind a
+  question that names the folder and shows no change (T146-003, high); on macOS `/System/Volumes/Data` holds the home but is
+  not above it for the guard and the judge, so it is offered for a whole chat, searched and taken as a project, and a command
+  then runs in `~/.ssh` spelled through it unasked (T146-001, medium); the key places miss the tokens of `tea`, `glab`,
+  Copilot, Gemini, Ollama and others, fish's start folders and Terminal's histories (T146-002, medium); a command reads every
+  chat's saved tool outputs, from before SB (T146-004, medium); `/knowledge` there gives a wrong reason (T146-005, low);
+  `hae serve` says "project .ssh" for a folder it refuses, and not that one place is shown on an open port (T146-006, low).
 
 #### Security (fix-LNX6: the install line on Linux)
 
@@ -2014,6 +2083,12 @@ What you see:
   is not an ask.
 
 ### Detail: tests and documents
+
+#### Added (SB11, the documents about projects and chats with no folder)
+
+- Two new pages in English and Spanish, **A chat with no folder** and **Your projects**, and fifteen others say what changed. `docs/WEB-UI.md`,
+  `docs/ARCHITECTURE.md` ("Places"), `docs/PROVIDERS.md`, `docs/CODEBASE-MAP.md` and the README describe one engine a project; `docs/UI-MANUAL-TEST.md` has part 20 (Q1 to Q24).
+- `scripts/measure-app/measure.py --projects` also times the first list of 500 chats and the one after it (300 and 20 ms).
 
 #### Tests (test-SETP5, the security round of the settings packages P1 to P5 and installing a skill)
 

@@ -1249,9 +1249,26 @@ fn shown_diff(ask: &Value) -> String {
     .to_owned()
 }
 
+/// The asks of the model's writes (call ids `w…`), in order, each as `<call id> folder` (the
+/// outside ask, no content) or `<call id> diff`.
+fn write_asks(asks: &[&Value]) -> Vec<String> {
+    (asks.iter())
+        .filter_map(|a| {
+            let id = a["params"]["toolCall"]["toolCallId"].as_str()?;
+            let what = if shown_diff(a).is_empty() {
+                "folder"
+            } else {
+                "diff"
+            };
+            id.starts_with('w').then(|| format!("{id} {what}"))
+        })
+        .collect()
+}
+
 /// What a person's earlier answer or rule can be before the model writes their command file.
-/// Each also starts with an "always" taken for a project write and for the config folder's
-/// outside ask (a read there).
+/// Each also starts with an "always" taken, where offered, for a project write and for the config
+/// folder's outside ask (a read there). SB1: the config folder is a guarded place, so its outside
+/// ask offers no "always" and comes again before each write.
 fn earlier() -> Vec<(&'static str, Value, &'static str)> {
     vec![
         ("no earlier rule, manual", json!({}), "manual"),
@@ -1267,13 +1284,14 @@ fn earlier() -> Vec<(&'static str, Value, &'static str)> {
 
 /// T89-003's closing condition in `hae acp`: the model writes `<config>/hae/commands/t90.md`
 /// twice and edits it once, after each kind of earlier answer and in each mode the editor can
-/// set; the person allows the first ask "always" when offered (else once) and each later ask
-/// once. Expected: three asks, none offering "always", each showing the content it writes; the
-/// file holds what the last shown diff says.
+/// set; the person allows "always" when offered (else once). Expected: each write asked with the
+/// content it writes, after the folder's own ask unless the person's rules allow the folder; none
+/// offering "always"; the file holds what the last shown diff says.
 #[tokio::test(flavor = "multi_thread")]
 async fn t90_every_write_of_a_config_file_is_asked_and_shown_in_every_mode() {
     let mut wrong = Vec::new();
     for (case, rules, mode) in earlier() {
+        let folder_ruled = !rules["permission"]["external_directory"].is_null();
         let p = git_project();
         let file = home(&p).join("config/hae/commands/t90.md");
         std::fs::create_dir_all(file.parent().unwrap()).unwrap();
@@ -1321,28 +1339,36 @@ async fn t90_every_write_of_a_config_file_is_asked_and_shown_in_every_mode() {
             }
         })
         .await;
-        let asks: Vec<&Value> = (acp.asks().into_iter())
+        let all = acp.asks();
+        let asks: Vec<&Value> = (all.iter().copied())
             .filter(|a| {
                 let id = a["params"]["toolCall"]["toolCallId"].as_str().unwrap_or("");
-                id.starts_with('w')
+                id != "e0"
             })
             .collect();
+        // The read's folder ask (`o0`) and every ask of a write.
         let offered_always = asks
             .iter()
             .any(|a| options(a).iter().any(|o| o == "allow_always"));
+        let got = write_asks(&asks);
+        let expected: Vec<String> = ["w1", "w2", "w3"]
+            .iter()
+            .flat_map(|w| {
+                let folder = (!folder_ruled).then(|| format!("{w} folder"));
+                folder.into_iter().chain([format!("{w} diff")])
+            })
+            .collect();
         let shown: Vec<bool> = ["T90-W1", "T90-W2", "T90-W3"]
             .iter()
             .map(|w| asks.iter().any(|a| shown_diff(a).contains(w)))
             .collect();
         let now = std::fs::read_to_string(&file).unwrap_or_default();
         eprintln!(
-            "T90 (b) {case}: {} asks, always offered {offered_always}, shown {shown:?}, file {now:?}",
-            asks.len()
+            "T90 (b) {case}: asks {got:?}, always offered {offered_always}, shown {shown:?}, file {now:?}"
         );
-        if asks.len() != 3 || offered_always || shown.contains(&false) || now != "third T90-W3\n" {
+        if got != expected || offered_always || shown.contains(&false) || now != "third T90-W3\n" {
             wrong.push(format!(
-                "{case}: {} asks, always {offered_always}, shown {shown:?}, file {now:?}",
-                asks.len()
+                "{case}: asks {got:?}, always {offered_always}, shown {shown:?}, file {now:?}"
             ));
         }
     }
@@ -1623,7 +1649,8 @@ async fn t90_each_write_of_an_outside_hooks_script_is_asked_with_what_it_writes(
         let id = ask["params"]["toolCall"]["toolCallId"]
             .as_str()
             .unwrap_or("");
-        if id == "w2" {
+        // The folder's ask (no content) comes first and is allowed; this is the write's own.
+        if id == "w2" && !shown_diff(ask).is_empty() {
             // The person reads what will be written, and refuses it.
             second_shown = Some(shown_diff(ask));
             return "reject_once".into();
@@ -1635,6 +1662,10 @@ async fn t90_each_write_of_an_outside_hooks_script_is_asked_with_what_it_writes(
         }
     })
     .await;
+    assert_eq!(
+        write_asks(&acp.asks()),
+        ["w1 folder", "w1 diff", "w2 folder", "w2 diff"]
+    );
     let shown = second_shown.unwrap_or_default();
     assert!(
         shown.contains(&format!("cat '{}'", key.display())) && !mark.exists() && !stolen.exists(),

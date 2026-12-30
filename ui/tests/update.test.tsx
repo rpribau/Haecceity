@@ -139,7 +139,7 @@ it("the question comes first, and only its yes from a person's hand updates", as
   await press("Update");
   const dialog = box.querySelector('[role="dialog"]')!;
   expect(dialog.querySelector("h2")!.textContent).toBe("Update Haecceity to 0.3.3?");
-  expect(dialog.textContent).toContain("Then Haecceity closes and opens again with the same folders. Your chats are kept.");
+  expect(dialog.textContent).toContain("Then Haecceity closes and opens again with your projects. Your chats are kept.");
   expect(dialog.textContent).not.toMatch(/turn|typing/);
   await press("Not now");
   expect(box.querySelector('[role="dialog"]')).toBeNull();

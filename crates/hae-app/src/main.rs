@@ -1,12 +1,11 @@
-//! `hae-app [folder [--permission-mode MODE]]`: the window on one project. `hae app` starts it with
-//! the folder; its icon
-//! starts it with none, for the last project.
+//! `hae-app [folder [--permission-mode MODE]]`: the window. `hae app` starts it with the folder, which is
+//! opened as a project; its icon starts it with none, for a chat with no folder (SIDEBAR.md D10).
 
 use std::io::IsTerminal;
 use std::path::Path;
 use std::process::ExitCode;
 
-use hae_app::{one, settings, shell};
+use hae_app::{one, shell};
 
 fn main() -> ExitCode {
     let mut args = std::env::args_os().skip(1);
@@ -39,19 +38,17 @@ fn main() -> ExitCode {
             Ok(folder) if folder.is_dir() => Some(folder),
             _ => return failed("the project's folder cannot be opened"),
         },
-        None => state
-            .iter()
-            .flat_map(|state| settings::folders(state))
-            .find_map(|folder| folder.canonicalize().ok().filter(|f| f.is_dir())),
+        None => None,
     };
     let engine = match hae_app::engine::find() {
         Ok(engine) => engine,
         Err(e) => return failed(&e),
     };
     // A copy that runs has another mode, so a start with one is a copy of its own.
+    // It takes the home for no folder, as `hae app` in it does.
     if mode.is_none()
-        && let (Some(state), Some(folder)) = (&state, &folder)
-        && one::give(state, folder)
+        && let (Some(state), Some(folder)) = (&state, folder.clone().or(std::env::home_dir()))
+        && one::give(state, &folder)
     {
         return ExitCode::SUCCESS;
     }

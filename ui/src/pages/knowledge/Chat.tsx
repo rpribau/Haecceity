@@ -3,7 +3,6 @@
 // a file, a symbol, a commit and a card, Came from on a card, a note's own view, Keep on what the model named, and a
 // turn read in full in the source panel. Everything is the engine's answer; every title, prompt, answer, note and
 // name is hostile text, drawn through `visible` as text. The writing gestures open the sheets of dialogs/ChatSheets.
-import "../chats.css";
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { openSheet } from "../../dialogs/ChatSheets";
 import { trustedOk } from "../../dialogs/gesture";

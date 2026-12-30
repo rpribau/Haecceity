@@ -117,6 +117,15 @@ impl Connection {
         self.shared.connection_id()
     }
 
+    /// [S113] The pairing its parent named, for a connection [`Transport::Behind`] one.
+    pub(crate) fn of_pairing(&self, pairing: usize) {
+        lock(&self.shared.person).pairing = pairing;
+    }
+
+    pub(crate) fn pairing(&self) -> usize {
+        self.shared.owner()
+    }
+
     pub fn initialized(&self) -> bool {
         lock(&self.state).initialized
     }
@@ -283,8 +292,9 @@ impl Connection {
             return Outcome::Reply(error(Some(id), codes::INVALID_REQUEST, what, None));
         }
         // A person's front end: a browser with the token, or the desktop app, which is trusted
-        // because of how the engine was started (DESKTOP-APP.md S2). Never stdio.
-        let person = matches!(self.shared.transport, Transport::Websocket | Transport::App);
+        // because of how the engine was started (DESKTOP-APP.md S2), or a browser whose token this
+        // engine's parent checked (SIDEBAR.md [S113]). Never stdio.
+        let person = self.shared.transport != Transport::Stdio;
         // The token is checked before anything else, the wire version included (WIRE §3).
         if self.shared.transport == Transport::Websocket {
             let token = params

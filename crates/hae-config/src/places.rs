@@ -83,6 +83,11 @@ pub fn key_places_in(
             ".claude.json",
             ".codex",
             ".hermes",
+            ".gemini",
+            ".ollama",
+            ".fly",
+            ".supabase",
+            ".zsh_sessions",
         ],
     );
     places.extend(under(
@@ -98,9 +103,17 @@ pub fn key_places_in(
             "sops",
             "doctl",
             "opencode",
+            "fish/conf.d",
+            "fish/functions",
+            "tea",
+            "glab-cli",
+            "github-copilot",
+            "hcloud",
+            "stripe",
+            "hub",
         ],
     ));
-    places.extend(under(".local/share", data, &["opencode"]));
+    places.extend(under(".local/share", data, &["opencode", "fish"]));
     places.extend(if macos {
         under(
             "Library",
@@ -115,11 +128,19 @@ pub fn key_places_in(
                 "Containers",
                 "Application Support/com.apple.TCC",
                 "Mobile Documents",
+                "HTTPStorages",
+                "Application Support/tea",
+                "Application Support/Bitwarden",
             ],
         )
     } else {
         let mut linux = under(".local/share", data, &["keyrings", "kwalletd"]);
         linux.push(home.join(".pki/nssdb"));
+        linux.extend(under(
+            ".config",
+            config,
+            &["Bitwarden", "1Password", "autostart", "systemd/user"],
+        ));
         linux
     });
     places.sort();
@@ -194,9 +215,24 @@ pub fn once_in(dir: &Path, home: &Path, places: &[PathBuf]) -> Option<Once> {
     Guard::new(home, places).once(dir)
 }
 
+/// An edit of one of `files` reaches a guarded place: a yes given for something else never covers
+/// it (T146-003). A place the project at `root` itself lies in is not one: there it is the project.
+pub fn reaches_guarded(files: &[PathBuf], root: &Path) -> bool {
+    let Some(home) = std::env::home_dir() else {
+        return false;
+    };
+    let root = chain(root);
+    let places: Vec<Chain> = (guarded_places(&home).iter())
+        .map(|p| chain(p))
+        .filter(|p| !under(&root, p))
+        .collect();
+    (files.iter().map(|f| chain(f))).any(|f| places.iter().any(|p| under(&f, p)))
+}
+
 /// [`once_in`] for many folders: the home and the places are looked up once.
 pub(crate) struct Guard {
     home: Chain,
+    real_home: PathBuf,
     places: Vec<Chain>,
 }
 
@@ -204,6 +240,7 @@ impl Guard {
     pub(crate) fn new(home: &Path, places: &[PathBuf]) -> Self {
         Self {
             home: chain(home),
+            real_home: disk_path(home),
             places: places.iter().map(|p| chain(p)).collect(),
         }
     }
@@ -225,9 +262,22 @@ impl Guard {
             .then_some(Once::Pattern)
     }
 
-    /// `dir` is the home or a folder above it.
+    /// `dir` is the home or a folder above it, by any path the disk gives it (T146-001).
     pub(crate) fn above_home(&self, dir: &Path) -> bool {
-        under(&self.home, &chain(dir))
+        let dir = disk_path(dir);
+        // macOS's data volume holds every account's home through firmlinks.
+        let volume = cfg!(target_os = "macos")
+            && ["/System", "/System/Volumes", DATA_VOLUME]
+                .iter()
+                .any(|v| dir == Path::new(v));
+        volume
+            || under(&self.home, &chain(&dir))
+            // A second mount or a firmlink: `dir` holds the home under the names below some
+            // ancestor of it.
+            || (self.real_home.ancestors().skip(1)).any(|a| {
+                (self.real_home.strip_prefix(a))
+                    .is_ok_and(|below| same_file(&dir.join(below), &self.real_home))
+            })
     }
 }
 
@@ -240,8 +290,27 @@ pub fn is_under(dir: &Path, place: &Path) -> bool {
 /// in lower case.
 type Chain = Vec<(Option<(u64, u64)>, Vec<String>)>;
 
-fn chain(path: &Path) -> Chain {
+const DATA_VOLUME: &str = "/System/Volumes/Data";
+
+/// `path` as the disk has it: links resolved, and on macOS a path through the data volume as the
+/// one its firmlink gives (`/System/Volumes/Data/Users/x` is `/Users/x`).
+pub fn disk_path(path: &Path) -> PathBuf {
     let real = crate::keys::real_path(path);
+    if cfg!(target_os = "macos")
+        && let Ok(rest) = real.strip_prefix(DATA_VOLUME)
+        && let Some(first) = rest.components().next()
+        && same_file(
+            &Path::new(DATA_VOLUME).join(first),
+            &Path::new("/").join(first),
+        )
+    {
+        return Path::new("/").join(rest);
+    }
+    real
+}
+
+fn chain(path: &Path) -> Chain {
+    let real = disk_path(path);
     real.ancestors()
         .map(|a| {
             let below = real.strip_prefix(a).unwrap_or(Path::new(""));
@@ -557,6 +626,13 @@ impl Engines {
             }
         }
         places
+    }
+
+    /// The caller ends the engine of `place` now, whatever it says of itself: it runs on a folder that is
+    /// not its place's any more. False: none runs, or it is being ended.
+    pub fn end(&mut self, place: &str) -> bool {
+        let engine = self.running.get_mut(place).filter(|e| !e.ending);
+        engine.map(|e| e.ending = true).is_some()
     }
 
     /// The process of `place` is gone. `true`: its parent ended it, so its next line starts it again.

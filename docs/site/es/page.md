@@ -6,7 +6,7 @@ En la carpeta de un proyecto, ejecuta:
 hae serve --open
 ```
 
-Tu navegador se abre en Haecceity. La terminal muestra esto y queda ocupada mientras usas la página:
+Tu navegador se abre en un chat nuevo de ese proyecto. La terminal muestra esto y queda ocupada mientras usas la página:
 
 ```text
 Haecceity 0.3.2 · web UI (alpha) · project billing
@@ -16,7 +16,9 @@ Open this link once to pair your browser (valid 5 minutes):
 Press p then Enter for a new link. Ctrl+C stops the server and saves every session.
 ```
 
-Para terminar, presiona Ctrl+C en esa terminal. Todos los chats quedan guardados.
+Para terminar, presiona Ctrl+C en esa terminal. Los chats de todos los proyectos quedan guardados.
+
+Si lo ejecutas en tu carpeta personal, la página se abre en [un chat sin carpeta](no-folder.md).
 
 ## El enlace
 
@@ -30,9 +32,9 @@ Si la terminal dice `paired a browser` y no fuiste tú, detén el servidor.
 
 <!-- figure: la página con un turno terminado: la barra lateral a la izquierda, el chat, la línea del resultado, y el cuadro de mensaje con el modo y el modelo debajo -->
 
-- **La barra lateral**: tus chats de este proyecto, **New chat** y los lugares: **Knowledge**, **Team**, **Settings**, y **Review** cuando algo te espera.
+- **La barra lateral**: **Go to anything**, tus [proyectos](projects.md) con sus chats, los chats sin carpeta (**No folder**) y los lugares: **Knowledge**, **Team**, **Settings**, y **Review** cuando algo te espera.
 - **El chat**: tu mensaje, debajo el trabajo, y una línea que dice [qué se observó](check-the-work.md).
-- **El cuadro de mensaje**: con **+** para [adjuntar](attach.md), y debajo el modo, el agente, qué tan lleno está el contexto y el modelo.
+- **El cuadro de mensaje**: con **+** para [adjuntar](attach.md), y debajo la carpeta en la que trabaja el chat, el modo, el agente, qué tan lleno está el contexto y el modelo.
 
 Una pregunta de Haecceity se abre dentro del chat, en la línea que espera. Lo que estás escribiendo nunca se mueve hacia ella.
 
@@ -47,7 +49,7 @@ Una pregunta de Haecceity se abre dentro del chat, en la línea que espera. Lo q
 | Shift+Tab | Siguiente [modo](permission-modes.md), con el cuadro vacío |
 | `/` | Comandos |
 | `@` | Archivos y subagentes |
-| ⌘K (Ctrl+K) | Ir a lo que sea: un chat, un archivo del mapa, un ajuste, un comando |
+| ⌘K (Ctrl+K) | Ir a lo que sea: un chat, un proyecto, un archivo del mapa, un ajuste, un comando |
 | Ctrl+\` | Abre o cierra [la terminal](terminals.md) |
 | F6 | Siguiente parte de la página |
 
@@ -55,7 +57,7 @@ La página usa el tema claro u oscuro de tu sistema. En ⌘K hay comandos para c
 
 ## Varios chats y ventanas
 
-Cada pestaña puede mostrar un chat distinto, y dos pestañas pueden mostrar el mismo. Puede haber hasta cuatro chats activos a la vez; `--max-sessions` cambia ese número. Un chat del que sales sigue corriendo y se guarda.
+Cada pestaña puede mostrar un chat distinto, y dos pestañas pueden mostrar el mismo. Puede haber hasta cuatro chats activos a la vez en cada proyecto; `--max-sessions` cambia ese número. Hasta cuatro proyectos pueden [trabajar al mismo tiempo](projects.md#varios-proyectos-a-la-vez). Un chat del que sales sigue corriendo y se guarda.
 
 Si se cae la conexión, la página dice **Reconnecting to** `hae serve` y se pone al día sola. Tu borrador se conserva.
 
@@ -73,6 +75,6 @@ Desde tu computadora, redirige el puerto y abre el enlace que imprimió la termi
 ssh -L 29765:127.0.0.1:29765 you@host
 ```
 
-Sin `--port`, Haecceity toma el primer puerto libre entre 29760 y 29775. Los comandos del agente no se pueden conectar a esos dieciséis. Con otro puerto sí pueden, y por eso ahí la página no tiene terminales; el servidor te dice la razón al arrancar.
+Sin `--port`, Haecceity toma el primer puerto libre entre 29760 y 29775. Los comandos del agente no se pueden conectar a esos dieciséis. Con otro puerto sí pueden. Ahí la página no tiene terminales y solo muestra el proyecto en el que la iniciaste. El servidor te avisa al arrancar.
 
-Quien tenga tu navegador emparejado y llegue al puerto puede usar Haecceity como si fueras tú, con todo y terminales. No pongas el puerto detrás de un proxy público.
+Quien tenga tu navegador emparejado y llegue al puerto puede usar Haecceity como si fueras tú: los chats de todos tus proyectos, los nombres de tus carpetas y las terminales. No pongas el puerto detrás de un proxy público. Para que la página no recorra tus carpetas, desactiva **Folders in the page** en **Settings › Isolation**.

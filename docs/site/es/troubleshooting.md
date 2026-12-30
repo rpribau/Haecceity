@@ -45,6 +45,8 @@ Cada línea que dice `warn` o `fail` trae un `fix`. Dentro de un chat, `/doctor`
 | `Operation not permitted` | El [aislamiento](isolation.md#lo-que-deja-de-funcionar) cerró ese archivo o programa. |
 | Un programa no encuentra sus variables | El [aislamiento](isolation.md#archivos-env) oculta los archivos `.env` que no permitiste. |
 | Se detiene y pregunta después de que la misma llamada falló varias veces | Se está repitiendo. Dile qué hacer en su lugar, o cambia de modelo. |
+| Dice `this chat has no folder` | Ese comando necesita un proyecto. [Mueve el chat](no-folder.md#muévelo-a-un-proyecto), o empieza uno en un proyecto. |
+| No conoce el proyecto | El chat no tiene carpeta: debajo del cuadro de mensaje ves `~`. Empieza un chat nuevo en el proyecto. |
 | Responde sin hacer el trabajo | Algunos modelos usan mal las herramientas. Prueba con otro. |
 | No se ejecuta un servidor o un hook del proyecto | [Espera tu aprobación](project-code.md). Escribe `/trust`. |
 
@@ -58,6 +60,12 @@ Cada línea que dice `warn` o `fail` trae un `fix`. Dentro de un chat, `/doctor`
 | **Reconnecting to** `hae serve` | Se detuvo. Inícialo otra vez y abre el enlace nuevo. |
 | `open http://127.0.0.1:…` | Escribiste `localhost`. Usa la dirección que indica. |
 | **Not updated** o **Could not check for a new version** | En [Actualizar](updating.md#cuando-no-funciona) está cada mensaje. |
+| **folder not found** junto a un proyecto | Su carpeta se movió o cambió de nombre. Haz clic en **Find the folder…** y [di dónde está](projects.md#cuando-una-carpeta-ya-no-está). |
+| **That is your home folder. Chats with no folder already work from it.** | Tu carpeta personal no puede ser un proyecto. Elige una carpeta dentro de ella, o usa [un chat sin carpeta](no-folder.md). |
+| **Haecceity does not open this folder: it holds keys.** | Elige otra carpeta. No pongas tu proyecto en carpetas como `~/.config`. |
+| **Four projects are working, and that is the most at once.** | Espera a que uno termine, o detén uno. |
+| La página solo muestra un proyecto | `hae serve` corre con un `--port` [fuera de sus dieciséis](projects.md#donde-solo-se-ve-un-proyecto). Quita `--port`. |
+| **Haecceity was updated. Start it again to open** … | Cierra la app, o detén `hae serve`, y vuelve a iniciar. |
 | La app no encuentra `npx` o tu clave | Ciérrala y ejecuta `hae app` desde una terminal. |
 
 ## La terminal

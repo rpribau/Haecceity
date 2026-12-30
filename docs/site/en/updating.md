@@ -23,7 +23,7 @@ Versions before 0.3.2 do not have this command. Use [the install line](#with-the
 
 Click **Update**, in the line at the foot of the sidebar or in **Settings › About**. Haecceity asks once and says what stops: the turns that are running. A message you are typing is not kept.
 
-After **Update and open again**, it downloads and checks the new version, closes, and opens again with the same folders. Your chats are kept. Open the one you were in from the sidebar. While you read **Updating to 0.3.3…**, do not close or reload that window: that stops the update.
+After **Update and open again**, it downloads and checks the new version, closes, and opens again on the project you were in. Your chats are kept. Open the one you were in from the sidebar. While you read **Updating to 0.3.3…**, do not close or reload that window: that stops the update.
 
 In a browser there is no **Update** button. The page shows `hae update` to copy, because a page only proves that a browser was paired, not that you are the one asking. Whoever started `hae serve` has a terminal.
 

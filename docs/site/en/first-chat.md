@@ -9,7 +9,9 @@ cd billing
 hae
 ```
 
-If you prefer the browser, use `hae serve --open` instead. The steps are the same there.
+If you prefer the browser, use `hae serve --open` instead. [The desktop app](desktop-app.md) opens on a chat with no folder: click **Open a folder…** in its sidebar and choose the project. The steps are the same there.
+
+For work that is in no project, start [a chat with no folder](no-folder.md).
 
 Haecceity works on the folder you open it in. When that folder is inside a git repository, it works on the whole repository.
 

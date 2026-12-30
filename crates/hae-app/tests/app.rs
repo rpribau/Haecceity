@@ -4,13 +4,15 @@
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::time::{Duration, Instant};
 
-use hae_app::channel::{Answer, Channel, End, FRAME};
-use hae_app::engine::{self, Engine, News};
-use hae_app::page::{Running, Said};
+use hae_app::channel::{Channel, FRAME};
+use hae_app::engine::{self, End, Engine, News, What};
+use hae_app::page::{Pick, Running, Said};
 use hae_app::settings::{Theme, keep_theme, theme};
+use hae_app::words::Runs;
 use hae_app::{again, links, one, page, settings, shell, words};
 
 const LIMIT: Duration = Duration::from_secs(60);
@@ -21,71 +23,63 @@ fn script(folder: &Path, body: &str) -> PathBuf {
     path
 }
 
-fn initialized(version: &str) -> String {
-    format!(
-        r#"{{"jsonrpc":"2.0","id":1,"result":{{"server":{{"name":"hae","version":"{version}"}},"project":{{"root":"/p","name":"tamarind"}}}}}}"#
-    )
-}
-
 struct Started {
     engine: Engine,
     page: Sender<String>,
-    channel: Arc<Channel>,
-    answers: Receiver<Answer>,
+    lines: Receiver<(u64, String)>,
     news: Receiver<News>,
-    _folder: tempfile::TempDir,
+    folder: tempfile::TempDir,
 }
 
 fn start(body: &str) -> Started {
-    start_in(None, body)
-}
-
-fn start_in(mode: Option<&str>, body: &str) -> Started {
     let folder = tempfile::tempdir().unwrap();
     let program = script(folder.path(), body);
     let env = vec![("FROM_THE_SHELL".into(), "yes".into())];
     let (page, input) = channel();
     let (said, news) = channel();
-    let (answer, answers) = channel();
-    let lines = Arc::new(Channel::default());
-    let served = lines.clone();
-    std::thread::spawn(move || served.serve(|a| drop(answer.send(a))));
+    let (line, lines) = channel();
+    let what = What {
+        folder: folder.path().to_owned(),
+        args: vec!["--no-project".into()],
+    };
     let engine = Engine::start(
         &program,
-        folder.path(),
-        mode,
         &env,
+        move || Ok(what),
         input,
-        lines.clone(),
-        move |n| {
-            drop(said.send(n));
-        },
+        move |n, l| drop(line.send((n, l.to_owned()))),
+        move |n| drop(said.send(n)),
     )
     .unwrap();
     Started {
         engine,
         page,
-        channel: lines,
-        answers,
+        lines,
         news,
-        _folder: folder,
+        folder,
     }
 }
 
 impl Started {
-    fn ask(&self) -> Answer {
-        self.channel.ask();
-        self.answers.recv_timeout(LIMIT).unwrap()
+    fn end(&self) -> End {
+        loop {
+            if let News::Gone(end) = self.news.recv_timeout(LIMIT).unwrap() {
+                return end;
+            }
+        }
     }
 }
 
-/// T134-007: the mode `hae app` was given reaches the engine.
 #[test]
-fn the_engine_is_started_in_the_mode_the_window_was_given() {
-    let started = start_in(Some("plan"), "echo \"$*\" > args");
+fn the_engine_is_told_the_windows_version_and_how_it_starts() {
+    let started = start("echo \"$*\" > args");
     started.engine.wait(LIMIT);
-    let args = std::fs::read_to_string(started._folder.path().join("args")).unwrap();
-    assert_eq!(args, "serve --app --permission-mode plan\n");
+    let args = std::fs::read_to_string(started.folder.path().join("args")).unwrap();
+    let version = hae_app::VERSION;
+    assert_eq!(
+        args,
+        format!("serve --app --parent {version} --no-project\n")
+    );
 }
 
 #[test]
@@ -207,74 +201,56 @@ fn an_engine_is_only_taken_from_beside_the_window_or_the_bundle() {
 
 #[test]
 fn another_version_is_refused_by_name() {
-    let other = start(&format!(
-        "read line; echo '{}'; echo '{{\"late\":1}}'; cat >/dev/null",
-        initialized("0.0.1")
-    ));
-    other
-        .page
-        .send(r#"{"id":1,"method":"initialize"}"#.into())
-        .unwrap();
-    let Answer::End(end) = other.ask() else {
-        panic!("a line of another version reached the page");
+    // It says so itself (`--parent`), and nothing it says later is read.
+    let other = start("printf '!\\tversion\\t0.0.1\\n1\\t{\"late\":1}\\n'; exit 2");
+    let end = other.end();
+    let version = End::Version {
+        engine: Some("0.0.1".into()),
     };
+    assert_eq!(end, version);
+    assert!(other.lines.recv().is_err(), "a line of another version");
     assert_eq!(
-        end,
-        End::Version {
-            engine: Some("0.0.1".into())
-        }
+        end.word("3fa9c1d2"),
+        serde_json::json!({"place": "3fa9c1d2", "end": "version", "engine": "0.0.1", "app": hae_app::VERSION})
     );
-    let told: serde_json::Value = serde_json::from_str(&end.json()).unwrap();
-    assert_eq!(told["end"], "version");
-    assert_eq!(told["engine"], "0.0.1");
-    assert_eq!(told["app"], hae_app::VERSION);
-    // It is ended, and the reason stays the version.
-    assert!(matches!(other.news.recv_timeout(LIMIT), Ok(News::Gone)));
-    assert_eq!(other.ask(), Answer::End(end));
-
-    // A `hae` from before the app does not know `--app`.
-    let old = start("echo \"error: unexpected argument '--app' found\" >&2; exit 2");
-    assert_eq!(old.ask(), Answer::End(End::Version { engine: None }));
-
-    let same = start(&format!(
-        "read line; echo '{}'; cat >/dev/null",
-        initialized(hae_app::VERSION)
-    ));
-    same.page.send("{}".into()).unwrap();
-    assert_eq!(
-        same.ask(),
-        Answer::Lines(initialized(hae_app::VERSION) + "\n")
-    );
-    match same.news.recv_timeout(LIMIT) {
-        Ok(News::Ready(project)) => assert_eq!(project, "tamarind"),
-        _ => panic!("the engine's answer was not told"),
-    }
+    // An older `hae` does not know the flags.
+    let old = start("echo \"error: unexpected argument '--parent' found\" >&2; exit 2");
+    assert_eq!(old.end(), End::Version { engine: None });
+    // R4: another refusal is said as it is.
+    let detail = "hae: /d/no-project is not empty".to_owned();
+    let full = start(&format!("echo '{detail}' >&2; exit 2"));
+    assert_eq!(full.end(), End::Stopped { detail });
 }
 
 #[test]
 fn a_stopped_engine_says_its_last_words_and_a_closed_channel_ends_it() {
     let failed = start("echo 'config.json: line 3' >&2; exit 1");
     let detail = "config.json: line 3".to_owned();
-    assert_eq!(failed.ask(), Answer::End(End::Stopped { detail }));
+    assert_eq!(failed.end(), End::Stopped { detail });
 
     // `cat` sends every line back until the channel closes: no copy of either end is left open.
     let echo = start("exec cat");
-    for line in ["one", "two"] {
+    for line in [
+        "7\tone",
+        "no number",
+        "8\ttwo\tthree",
+        "!\tidle",
+        "!\tbusy",
+        "!\tnew",
+    ] {
         echo.page.send(line.into()).unwrap();
     }
-    let mut got = String::new();
-    while got.len() < 8 {
-        match echo.ask() {
-            Answer::Lines(lines) => got += &lines,
-            end => panic!("{end:?}"),
-        }
+    let next = || echo.lines.recv_timeout(LIMIT).unwrap();
+    assert_eq!(next(), (7, "one".into()));
+    assert_eq!(next(), (8, "two\tthree".into()));
+    for news in [News::Heard, News::Idle(true), News::Idle(false)] {
+        assert_eq!(echo.news.recv_timeout(LIMIT).unwrap(), news);
     }
-    assert_eq!(got, "one\ntwo\n");
     let start = Instant::now();
     echo.engine.close();
     echo.engine.wait(LIMIT);
     assert!(start.elapsed() < LIMIT);
-    assert!(matches!(echo.news.recv_timeout(LIMIT), Ok(News::Gone)));
+    assert!(matches!(echo.end(), End::Stopped { .. }));
 }
 
 #[test]
@@ -285,44 +261,41 @@ fn lines_of_one_frame_travel_together() {
     std::thread::spawn(move || served.serve(|a| drop(answer.send((Instant::now(), a)))));
     const COUNT: usize = 300;
     let pushed = lines.clone();
+    let open = Arc::new(AtomicBool::new(true));
+    let of_it = open.clone();
     let writer = std::thread::spawn(move || {
         for i in 0..COUNT {
-            pushed.push(&i.to_string());
+            pushed.push("-", &i.to_string(), &of_it);
             std::thread::sleep(Duration::from_millis(1));
         }
     });
     let (mut got, mut times) = (Vec::new(), Vec::new());
     while got.len() < COUNT {
         lines.ask();
-        let (at, answer) = answers.recv_timeout(LIMIT).unwrap();
+        let (at, text) = answers.recv_timeout(LIMIT).unwrap();
         times.push(at);
-        match answer {
-            Answer::Lines(text) => got.extend(text.lines().map(str::to_owned)),
-            end => panic!("{end:?}"),
-        }
+        got.extend(text.lines().map(str::to_owned));
     }
     writer.join().unwrap();
     // Every line once and in order, never two answers in one frame: 20 a second at most.
     assert_eq!(FRAME, Duration::from_millis(50));
-    assert!(got.iter().enumerate().all(|(i, l)| *l == i.to_string()));
+    assert!(got.iter().enumerate().all(|(i, l)| *l == format!("-\t{i}")));
     for pair in times.windows(2) {
         assert!(pair[1] - pair[0] >= FRAME, "{:?}", pair[1] - pair[0]);
     }
 
-    // What came before the end is delivered before the end.
-    lines.push("last");
-    lines.end(End::Stopped {
-        detail: String::new(),
-    });
+    // After the word that ends a connection no line of it comes, and what came before is there.
+    lines.push("-", "last", &open);
+    open.store(false, Ordering::Release);
+    lines.say(&serde_json::json!({"place": "-", "end": "asleep"}));
+    lines.push("-", "late", &open);
     lines.ask();
     let (_, last) = answers.recv_timeout(LIMIT).unwrap();
-    assert_eq!(last, Answer::Lines("last\n".into()));
-    lines.ask();
-    let (_, end) = answers.recv_timeout(LIMIT).unwrap();
-    assert!(matches!(end, Answer::End(End::Stopped { .. })));
+    let word = serde_json::json!({"place": "-", "end": "asleep"});
+    assert_eq!(last, format!("-\tlast\n!\t{word}\n"));
     // A page that is gone holds nobody up.
     lines.close();
-    lines.push(&"x".repeat(1 << 20));
+    lines.push("-", &"x".repeat(1 << 20), &AtomicBool::new(true));
     assert!(answers.recv_timeout(LIMIT).is_err());
 }
 
@@ -373,28 +346,52 @@ fn a_link_of_another_scheme_is_not_opened() {
     );
 }
 
+const ID: &str = "3fa9c1d2";
+
 #[test]
-fn the_page_says_four_things_and_nothing_else() {
+fn the_page_says_seven_things_and_nothing_else() {
     let line = r#"{"id":1}"#;
-    assert_eq!(
-        Said::read(&format!("w{line}")),
-        Some(Said::Line(line.into()))
-    );
+    for place in ["-", ID] {
+        assert_eq!(
+            Said::read(&format!("w{place}\t{line}")),
+            Some(Said::Line {
+                place: place.into(),
+                line: line.into()
+            })
+        );
+    }
+    let running = Running {
+        turns: 2,
+        terminals: 1,
+        waiting: true,
+        places: vec![],
+    };
     assert_eq!(
         Said::read(r#"s{"turns":2,"terminals":1,"waiting":true}"#),
+        Some(Said::Running(running.clone()))
+    );
+    assert_eq!(
+        Said::read(r#"s{"turns":2,"terminals":1,"waiting":true,"places":["-","3fa9c1d2"]}"#),
         Some(Said::Running(Running {
-            turns: 2,
-            terminals: 1,
-            waiting: true
+            places: vec!["-".into(), ID.into()],
+            ..running
         }))
     );
     assert_eq!(Said::read("tdark"), Some(Said::Theme(Theme::Dark)));
     for (said, told) in [("u", false), ("utold", true)] {
         assert_eq!(Said::read(said), Some(Said::Installed { told }));
     }
+    for (said, pick) in [
+        ("p", Pick::Open),
+        ("pm", Pick::Move),
+        ("pf3fa9c1d2", Pick::Find(ID.into())),
+    ] {
+        assert_eq!(Said::read(said), Some(Said::Pick(pick)));
+    }
+    assert_eq!(Said::read("oa_B-1"), Some(Said::Shows("a_B-1".into())));
+    assert_eq!(Said::read("fa_B-1"), Some(Said::Forward("a_B-1".into())));
     for bad in [
         "",
-        "w{}\n{}",
         "tblue",
         "t",
         "s{}",
@@ -408,52 +405,200 @@ fn the_page_says_four_things_and_nothing_else() {
     }
 }
 
+/// R1, R20.
 #[test]
-fn the_closing_question_says_what_stops() {
-    let runs = |turns, terminals| Running {
+fn a_verb_with_a_bad_id_is_dropped() {
+    let long = "x".repeat(65);
+    for bad in [
+        "",
+        "--",
+        "3fa9c1d",
+        "3fa9c1d22",
+        "3FA9C1D2",
+        "3fa9c1dg",
+        " 3fa9c1d2",
+        "~",
+        "/",
+        "!",
+        "1",
+        "-/..",
+    ] {
+        assert_eq!(Said::read(&format!("w{bad}\t{{}}")), None, "w{bad}");
+        assert_eq!(Said::read(&format!("pf{bad}")), None, "pf{bad}");
+        let runs =
+            serde_json::json!({"turns": 1, "terminals": 0, "waiting": false, "places": ["-", bad]});
+        assert_eq!(Said::read(&format!("s{runs}")), None, "{runs}");
+        assert_eq!(page::started(Some(&format!("p={bad}"))), None, "{bad}");
+    }
+    // The home engine has no folder to find, and a line names its place.
+    for bad in ["pf-", "w{}", "w-{}", "pp", "pm3fa9c1d2", "p3fa9c1d2"] {
+        assert_eq!(Said::read(bad), None, "{bad}");
+    }
+    for bad in ["", "a b", "a/b", "é", "a\n", long.as_str()] {
+        for verb in ["o", "f"] {
+            assert_eq!(Said::read(&format!("{verb}{bad}")), None, "{verb}{bad}");
+        }
+    }
+    // The rest of such a line would be read as another page's.
+    for bad in ["{}\n1\t{}", "{}\r", "\n", "{}\r\n"] {
+        assert_eq!(Said::read(&format!("w-\t{bad}")), None, "{bad:?}");
+    }
+    assert_eq!(page::started(Some("p=-")), Some("-"));
+    assert_eq!(page::started(Some("p=3fa9c1d2")), Some(ID));
+    for bad in [None, Some(""), Some("3fa9c1d2"), Some("p=-&q=1")] {
+        assert_eq!(page::started(bad), None, "{bad:?}");
+    }
+}
+
+/// `[D19]` (4), S6: whatever the page puts where a folder could stand, the window hears none.
+#[test]
+fn no_verb_of_the_page_carries_a_folder() {
+    let folder = tempfile::tempdir().unwrap();
+    let folder = folder.path().canonicalize().unwrap();
+    let folder = folder.to_str().unwrap();
+    for verb in [
+        "w", "p", "pm", "pf", "o", "f", "s", "t", "u", "utold", "go", "a", "n",
+    ] {
+        for said in [
+            format!("{verb}{folder}"),
+            format!("{verb}{folder}\t{{}}"),
+            format!("{verb}\t{folder}"),
+            format!("{verb}3fa9c1d2{folder}"),
+            format!("{verb}{{\"path\":\"{folder}\"}}"),
+        ] {
+            assert_eq!(Said::read(&said), None, "{said}");
+        }
+    }
+    assert_eq!(page::started(Some(&format!("p={folder}"))), None);
+    // The place on screen is an id too, or nothing.
+    let at = |query: &str| page::project_at(&format!("hae://app/{query}"));
+    assert_eq!(at("?session=a&place=3fa9c1d2").as_deref(), Some(ID));
+    for other in ["", "?session=a", "?place=-", &format!("?place={folder}")] {
+        assert_eq!(at(other), None, "{other}");
+    }
+}
+
+fn runs(turns: u64, terminals: u64, places: &[&str]) -> Running {
+    Running {
         turns,
         terminals,
         waiting: false,
+        places: places.iter().map(|id| (*id).to_owned()).collect(),
+    }
+}
+
+/// The question, with the names a window's list would have.
+fn asks(all: &Runs) -> Option<String> {
+    let names = |id: &str| match id {
+        ID => Some("tamarind".to_owned()),
+        "00000001" => Some("x. Nothing” runs here".to_owned()),
+        _ => None,
     };
-    let ask = |running| {
-        words::question("tamarind", "Closing", running).map(|(head, line)| format!("{head} {line}"))
-    };
-    assert_eq!(ask(Some(runs(0, 0))), None);
-    for (running, text) in [
+    words::question(all, names).map(|(head, line)| format!("{head} {line}"))
+}
+
+#[test]
+fn the_closing_question_says_what_stops() {
+    let ask = |now: &Running| asks(&words::joined([Some(now)]));
+    assert_eq!(ask(&runs(0, 0, &[])), None);
+    for (now, text) in [
         (
-            Some(runs(1, 0)),
+            runs(1, 0, &[ID]),
             "A turn is running in tamarind. Closing stops it.",
         ),
         (
-            Some(runs(2, 0)),
+            runs(2, 0, &[ID]),
             "2 turns are running in tamarind. Closing stops them.",
         ),
         (
-            Some(runs(0, 1)),
-            "A terminal is open in tamarind. Closing stops it.",
+            runs(1, 0, &["-"]),
+            "A turn is running in a chat with no folder. Closing stops it.",
+        ),
+        (runs(0, 1, &[]), "A terminal is open. Closing stops it."),
+        (
+            runs(1, 1, &[ID]),
+            "A turn is running in tamarind and a terminal is open. Closing stops both.",
         ),
         (
-            Some(runs(1, 1)),
-            "A turn is running and a terminal is open in tamarind. Closing stops both.",
+            runs(1, 2, &[ID]),
+            "A turn is running in tamarind and 2 terminals are open. Closing stops them.",
+        ),
+        (runs(1, 0, &[]), "A turn is running. Closing stops it."),
+        (
+            runs(2, 0, &[ID, "00000001"]),
+            "Something is running in “x. Nothing' runs here” and tamarind. Closing stops all of it.",
         ),
         (
-            Some(runs(1, 2)),
-            "A turn is running and 2 terminals are open in tamarind. Closing stops them.",
+            runs(3, 0, &["-", ID]),
+            "Something is running in tamarind and in a chat with no folder. Closing stops all of it.",
         ),
-        (None, "A turn may be running in tamarind. Closing stops it."),
+        (
+            runs(3, 0, &["-", ID, "00000001"]),
+            "Something is running in “x. Nothing' runs here” and tamarind and in a chat with no folder. \
+             Closing stops all of it.",
+        ),
     ] {
-        assert_eq!(ask(running).as_deref(), Some(text));
+        assert_eq!(ask(&now).as_deref(), Some(text));
     }
-    // A folder's name is the disk's, not ours: one that could read as a sentence is quoted.
-    assert_eq!(
-        words::question("x. Nothing” runs here", "Closing", Some(runs(1, 0)))
-            .unwrap()
-            .0,
-        "A turn is running in “x. Nothing' runs here”."
-    );
     assert_eq!(words::name("tama\u{202e}rind\nx"), "tama\\u{202e}rind\\nx");
     assert_eq!(words::name(&"é".repeat(61)).chars().count(), 60);
     assert_eq!(words::name(&"é".repeat(60)), "é".repeat(60));
+}
+
+/// R22: a folder's name is the disk's: one that could read as a sentence is quoted, and an id the list
+/// does not have is not drawn.
+#[test]
+fn the_question_names_the_projects_from_the_list() {
+    let ask = |id: &str| asks(&words::joined([Some(&runs(1, 0, &[id]))])).unwrap();
+    assert_eq!(ask(ID), "A turn is running in tamarind. Closing stops it.");
+    assert_eq!(
+        ask("00000001"),
+        "A turn is running in “x. Nothing' runs here”. Closing stops it."
+    );
+    assert_eq!(
+        ask("deadbeef"),
+        "A turn is running in a project. Closing stops it."
+    );
+    // Several: one question that names them all.
+    let all = words::joined([Some(&runs(2, 0, &[ID, "00000001", "-"]))]);
+    assert_eq!(
+        asks(&all).unwrap(),
+        "Something is running in “x. Nothing' runs here” and tamarind and in a chat with no folder. \
+         Closing stops all of it."
+    );
+}
+
+#[test]
+fn the_pickers_title_is_the_windows_own() {
+    assert_eq!(words::find_title("almanac"), "Where is almanac now?");
+    assert_eq!(
+        words::find_title("x. Nothing” here"),
+        "Where is “x. Nothing' here” now?"
+    );
+    assert_eq!(words::find_title("a\u{202e}b"), "Where is a\\u{202e}b now?");
+    // The verb that asks for it brings an id, and no text.
+    assert_eq!(Said::read("pfalmanac"), None);
+}
+
+/// [S115]: every window's page counts the same engines.
+#[test]
+fn what_runs_is_joined_not_added() {
+    let (a, b) = (runs(1, 1, &[ID]), runs(2, 0, &[ID]));
+    let all = words::joined([Some(&a), Some(&b)]);
+    assert_eq!((all.turns, all.terminals, all.places.len()), (2, 1, 1));
+    // One turn each, in two places: each page knows its own.
+    let all = words::joined([Some(&runs(1, 0, &[ID])), Some(&runs(1, 0, &["-"]))]);
+    assert_eq!(all.places.len(), 2);
+    // A page that does not answer may have a turn.
+    let unsure = words::joined([None, Some(&runs(0, 0, &[]))]);
+    assert_eq!(
+        asks(&unsure).unwrap(),
+        "A turn may be running. Closing stops it."
+    );
+    assert_eq!(
+        asks(&words::joined([None, Some(&a)])).unwrap(),
+        "A turn is running in tamarind and a terminal is open. Closing stops both."
+    );
 }
 
 #[test]
@@ -492,7 +637,7 @@ fn the_program_refuses_under_a_session_and_a_folder_that_is_not_there() {
     let (code, said) = run(&["/"], true);
     assert_eq!(code, Some(2));
     assert!(said.contains("session"), "{said}");
-    // Without a folder it opens the last project, or asks for one: a person's too.
+    // Without a folder it opens a chat with no folder: a person's too.
     assert_eq!(run(&[], true).0, Some(2));
     assert_eq!(run(&["/", "/"], false).0, Some(2));
     assert_eq!(run(&["/nonexistent"], false).0, Some(2));
@@ -570,8 +715,9 @@ fn the_shell_environment_gives_up_after_its_limit() {
 
 #[test]
 fn the_engine_gets_what_the_shell_said() {
-    let started = start("echo \"$FROM_THE_SHELL\"; cat >/dev/null");
-    assert_eq!(started.ask(), Answer::Lines("yes\n".into()));
+    let started = start("printf '1\\t%s\\n' \"$FROM_THE_SHELL\"; cat >/dev/null");
+    let line = started.lines.recv_timeout(LIMIT).unwrap();
+    assert_eq!(line, (1, "yes".into()));
 }
 
 #[test]
@@ -700,53 +846,6 @@ fn the_last_folders_are_kept_ten_at_most_and_each_once() {
     }
 }
 
-#[test]
-fn quitting_asks_one_question_that_names_every_project() {
-    let runs = |turns, terminals| {
-        Some(Running {
-            turns,
-            terminals,
-            waiting: false,
-        })
-    };
-    let ask = |projects: &[(&str, Option<Running>)]| {
-        let projects: Vec<_> = projects
-            .iter()
-            .map(|(n, r)| ((*n).to_owned(), *r))
-            .collect();
-        words::quitting(&projects).map(|(head, lines)| format!("{head}\n{lines}"))
-    };
-    assert_eq!(
-        ask(&[("tamarind", runs(0, 0)), ("walnut", runs(0, 0))]),
-        None
-    );
-    // One that works is asked about as when its window closes.
-    assert_eq!(
-        ask(&[("tamarind", runs(0, 0)), ("walnut", runs(1, 0))]).unwrap(),
-        "A turn is running in walnut.\nClosing stops it."
-    );
-    assert_eq!(
-        ask(&[
-            ("tamarind", runs(1, 0)),
-            ("walnut", runs(2, 1)),
-            ("birch", None),
-            ("oak", runs(0, 0))
-        ])
-        .unwrap(),
-        "Something is running in 3 projects.\n\
-         A turn is running in tamarind.\n\
-         2 turns are running and a terminal is open in walnut.\n\
-         A turn may be running in birch.\n\
-         Closing stops all of it."
-    );
-    // Two windows on one project.
-    assert_eq!(words::both(runs(1, 0), runs(1, 1)), runs(2, 1));
-    assert_eq!(words::both(runs(1, 0), None), runs(1, 0));
-    assert_eq!(words::both(runs(0, 0), None), None);
-    assert_eq!(words::folder(Path::new("/a/tamarind")), "tamarind");
-    assert_eq!(words::folder(Path::new("/")), "/");
-}
-
 /// Two stand-in programs that say these first lines at `--version`.
 fn programs(folder: &Path, engine: &str, app: &str) -> (PathBuf, PathBuf) {
     let make = |name: &str, says: &str| {
@@ -781,71 +880,51 @@ fn the_window_opens_again_only_when_the_engine_changed() {
 
 #[test]
 fn opening_again_asks_when_a_turn_runs() {
-    let runs = |turns, terminals| Running {
-        turns,
-        terminals,
-        waiting: false,
+    let after = |told: &Running, other: Option<&Running>| {
+        asks(&words::untold(words::joined([Some(told), other]), told))
     };
-    let asks = |projects: &[(&str, Option<Running>)]| {
-        let projects: Vec<_> = (projects.iter())
-            .map(|(name, now)| ((*name).to_owned(), *now))
-            .collect();
-        words::quitting(&projects).map(|(head, line)| format!("{head} {line}"))
-    };
-    // A turn that began after the page's question, or in another window.
-    assert_eq!(
-        asks(&[("tamarind", Some(runs(1, 0)))]).unwrap(),
-        "A turn is running in tamarind. Closing stops it."
-    );
+    let none = runs(0, 0, &[]);
     // The turns the page's own question named are not asked about twice; the rest is.
-    assert_eq!(asks(&[("tamarind", Some(words::untold(runs(2, 0))))]), None);
+    assert_eq!(after(&runs(2, 0, &[ID]), Some(&none)), None);
     assert_eq!(
-        asks(&[
-            ("tamarind", Some(words::untold(runs(1, 1)))),
-            ("walnut", Some(runs(1, 0)))
-        ])
-        .unwrap(),
-        "Something is running in 2 projects. A terminal is open in tamarind.\n\
-         A turn is running in walnut.\nClosing stops all of it."
+        after(&runs(1, 1, &[ID]), Some(&none)).unwrap(),
+        "A terminal is open. Closing stops it."
+    );
+    // One in another window, and one that the page did not know of.
+    assert_eq!(
+        after(&runs(1, 0, &[ID]), Some(&runs(1, 0, &["-"]))).unwrap(),
+        "A turn is running in a chat with no folder. Closing stops it."
+    );
+    assert_eq!(
+        after(&runs(1, 0, &[ID]), Some(&runs(2, 0, &[ID]))).unwrap(),
+        "A turn is running. Closing stops it."
     );
     // A page that does not answer may have a turn.
-    assert!(asks(&[("tamarind", None)]).is_some());
+    assert!(after(&none, None).is_some());
 }
 
 #[test]
-fn the_same_folders_open_again() {
+fn the_new_version_opens_once_on_the_project_in_front() {
     let folder = tempfile::tempdir().unwrap();
     let at = |name: &str| folder.path().join(name);
-    let [a, b, c] = ["a", "b", "c c"].map(at);
-    // Two windows on one project are one folder, and the one in front is started last.
-    let open = again::folders(
-        [b.clone(), a.clone(), c.clone(), a.clone(), b.clone()],
-        Some(b.clone()),
-    );
-    assert_eq!(open, [a.clone(), c.clone(), b.clone()]);
-    assert!(again::folders([], None).is_empty());
-
     let program = script(folder.path(), "echo \"$KEY|$*\" >>\"$LOG\"");
     let env = [("KEY", "hazel".into()), ("LOG", at("log").into_os_string())]
         .map(|(name, value)| (name.into(), value));
-    // The first of them listens (`one.rs`), so the others need not wait.
-    let _socket = one::listen(folder.path(), |_| {}).unwrap();
+    let project = at("c c");
     let started = |mode: Option<&str>| {
         let _ = std::fs::remove_file(at("log"));
-        again::open(&program, &open, mode, &env, Some(folder.path()));
+        again::open(&program, Some(&project), mode, &env);
         let start = Instant::now();
         loop {
             let log = std::fs::read_to_string(at("log")).unwrap_or_default();
-            if log.lines().count() == 3 {
-                let mut lines: Vec<_> = log.lines().map(str::to_owned).collect();
-                lines.sort();
-                return lines;
+            if log.ends_with('\n') {
+                return log;
             }
             assert!(start.elapsed() < LIMIT, "{log}");
             std::thread::sleep(Duration::from_millis(10));
         }
     };
-    let lines = |more: &str| [&a, &b, &c].map(|f| format!("hazel|{}{more}", f.display()));
-    assert_eq!(started(None), lines(""));
-    assert_eq!(started(Some("plan")), lines(" --permission-mode plan"));
+    let line = |more: &str| format!("hazel|{}{more}\n", project.display());
+    assert_eq!(started(None), line(""));
+    assert_eq!(started(Some("plan")), line(" --permission-mode plan"));
 }

@@ -10,6 +10,8 @@ El modo dice qué se ejecuta sin preguntarte. Presiona Shift+Tab con el mensaje 
 | **plan** | Leer, y comandos que solo leen | No cambia nada. Termina con un plan que tú apruebas |
 | **yolo** | Todo, menos una lista corta | [Esa lista](#yolo) |
 
+[Un chat sin carpeta](no-folder.md) solo tiene manual y plan.
+
 Un chat nuevo empieza en **manual**. Para empezar en otro modo, usa **Settings › Permissions** en la página, o la línea de comandos:
 
 ```sh
@@ -32,7 +34,7 @@ En la terminal, presiona Tab para que las teclas pasen a la pregunta. Luego:
 | Tecla | Respuesta |
 |---|---|
 | `o` | Sí, una vez |
-| `a` | Sí, y no preguntes más por este tipo de cosas en este chat. No todas las preguntas la ofrecen. La línea `always` dice exactamente qué permitiría. |
+| `a` | Sí, y no preguntes más por este tipo de cosas en este chat. No todas las preguntas la ofrecen: el permiso para tu carpeta personal, o para una carpeta de claves como `~/.ssh`, siempre vale una sola vez. La línea `always` dice exactamente qué permitiría. |
 | `r` | No. El turno termina. |
 | `f` | No, con un motivo. El agente lo lee y continúa. |
 
@@ -70,11 +72,12 @@ En modo plan, un comando solo se ejecuta si Haecceity puede ver que lee y nada m
 
 Esto pregunta en todos los modos menos en yolo:
 
-- leer o cambiar un archivo fuera del proyecto
+- leer o cambiar un archivo fuera del proyecto. En [un chat sin carpeta](no-folder.md) son todos los archivos.
 - leer o cambiar un archivo `.env`, salvo que [una regla tuya](permission-rules.md) lo permita
 - un comando que le pasa código a un intérprete, como `cat <<EOF | sh`, o cuya sintaxis Haecceity no puede leer
 - una dirección web que no salió de una búsqueda ni de una página que el agente leyó, y que podría llevarse tus datos
 - cargar una skill que instalaste de otro lugar
+- cambiar un archivo de una carpeta de claves, como `~/.ssh`, o un archivo que tu shell ejecuta al empezar, como `~/.zshrc`. Para eso no se ofrece permitirlo todo el chat.
 
 Esto pregunta en todos los modos, incluido yolo:
 
@@ -94,7 +97,7 @@ Yolo aprueba todo lo que no está en la segunda lista de arriba: comandos, archi
 hae --yolo
 ```
 
-Para la página es `hae serve --yolo`. La app de escritorio no lo ofrece.
+Para la página es `hae serve --yolo`. La app de escritorio no lo ofrece, y ningún chat sin carpeta lo tiene.
 
 ## El modo auto no es un sandbox
 

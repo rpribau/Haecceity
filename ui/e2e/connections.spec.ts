@@ -114,7 +114,7 @@ test("a server's sheet: tools, required and a wait are direct; a project's serve
   await tools.getByLabel("create_pr").check();
   await tools.getByRole("button", { name: "Save" }).click();
   await expect(page.locator('[data-row="srv-tools"]').getByRole("radio", { name: "Only these" })).toHaveAttribute("aria-checked", "true");
-  await page.locator(".sbody details.st-more > summary").click();
+  await page.locator(".sbody details.st-more > summary", { hasText: /^More$/ }).click();
   const wait = row(page, "srv-wait-tool").locator("input");
   await wait.fill("30");
   await wait.press("Enter");

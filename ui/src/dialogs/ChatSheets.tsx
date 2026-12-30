@@ -4,7 +4,6 @@
 // cancels. Each act is the engine's gated command (`/note`, `/card new`, `/team share`, `/knowledge forget`): the view
 // first, then the confirm with the hash of what was shown where the engine asks for one. Nothing here decides what
 // may leave: the engine refuses, and its refusal is shown as it said it.
-import "../pages/chats.css";
 import { useEffect, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
 import { openPage, refusalText } from "../state/dialogs";
 import { createStore, useStore } from "../state/store";

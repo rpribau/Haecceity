@@ -3,6 +3,10 @@
 //! both ways, `n` a number the parent chose for one connection of one page. The first line of a new
 //! `n` opens a connection and `<n>\t` alone closes it; a number is never used again. The engine's own
 //! words to its parent start with `!`: `!\tidle` and `!\tbusy`. It never ends itself (D7).
+//!
+//! Behind `hae serve` ([`Transport::Behind`]) the first line of a new `n` is the parent's own,
+//! `<n>\t!{"pairing":"<id>"}`: whose page it is, after the parent checked its token. Such a line
+//! at any other place is a page's text, and no JSON.
 
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
@@ -10,6 +14,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use hae_protocol::wire::{RequestId, Transport, codes};
+use serde_json::json;
 use tokio::io::{AsyncBufRead, AsyncWrite, AsyncWriteExt, BufWriter};
 use tokio::sync::mpsc;
 
@@ -87,6 +92,12 @@ where
             continue;
         }
         if !pages.contains_key(&n) {
+            let pairing = pairing(message);
+            if transport == Transport::Behind && pairing.is_none() {
+                tracing::warn!(target: "hae::serve", "a connection with no pairing: dropped");
+                closed.insert(n);
+                continue;
+            }
             if pages.len() >= MAX_CONNECTIONS {
                 let reply = error(
                     request_id(message),
@@ -98,7 +109,12 @@ where
                 let _ = lines.send(Out::Line(n, open, reply)).await;
                 continue;
             }
-            pages.insert(n, open(&server, transport, n, &lines));
+            let page = open(&server, transport, n, &lines);
+            let page = pages.entry(n).or_insert(page);
+            if transport == Transport::Behind {
+                page.connection.of_pairing(pairing.unwrap_or_default());
+                continue;
+            }
         }
         let page = &pages[&n];
         if let Some(reply) = answer(&page.connection, message, whole) {
@@ -143,6 +159,16 @@ fn split(line: &[u8]) -> Option<(u64, &[u8])> {
     }
     let n = std::str::from_utf8(digits).ok()?.parse().ok()?;
     Some((n, &line[tab + 1..]))
+}
+
+/// The parent's own first line of a connection.
+pub(crate) fn pairing_line(pairing: usize) -> String {
+    format!("!{}", json!({ "pairing": pairing.to_string() }))
+}
+
+fn pairing(message: &[u8]) -> Option<usize> {
+    let word: serde_json::Value = serde_json::from_slice(message.strip_prefix(b"!")?).ok()?;
+    word["pairing"].as_str()?.parse().ok()
 }
 
 fn request_id(message: &[u8]) -> Option<RequestId> {

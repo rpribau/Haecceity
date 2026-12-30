@@ -1,6 +1,5 @@
 // The questions of the terminals (TERMINAL-PANE.md §6.6): the first one in this browser, where to start, closing one
 // that is busy, opening a link a program printed. One at a time; Esc and a click beside it are the safe answer.
-import "../pages/chats.css";
 import { useEffect, useRef, type KeyboardEvent, type ReactNode } from "react";
 import { useStore } from "../state/store";
 import { visible } from "../text/visible";

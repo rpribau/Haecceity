@@ -4,7 +4,6 @@
 // Claude plan's settings, and under More its own waits and limit. `provider.*` is the default provider's (`nvidia`);
 // `providers.<id>.*` wins over it. Every one of these applies at the next start (F1): the host's row says so. A held key
 // fixes the address and the dialect ([A5]); the host refuses, and the row says why.
-import "./providers.css";
 import { useEffect, useState, type ReactNode } from "react";
 import type { SettingRow, SetupProvider } from "../../../gen";
 import { useStore } from "../../../state/store";

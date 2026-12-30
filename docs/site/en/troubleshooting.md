@@ -45,6 +45,8 @@ Each line that says `warn` or `fail` has a `fix`. Inside a chat, `/doctor` check
 | `Operation not permitted` | The [isolation](isolation.md#what-stops-working) closed that file or program. |
 | A program does not find its variables | The [isolation](isolation.md#env-files) hides `.env` files that you did not allow. |
 | It stops and asks after the same call failed several times | It repeats itself. Say what to do instead, or change the model. |
+| It says `this chat has no folder` | That command needs a project. [Move the chat](no-folder.md#move-it-into-a-project), or start one in a project. |
+| It does not know the project | The chat has no folder: below the message box you see `~`. Start a new chat in the project. |
 | It answers without doing the work | Some models are weak at using tools. Try another one. |
 | A project's server or hook does not run | It [waits for your approval](project-code.md). Type `/trust`. |
 
@@ -58,6 +60,12 @@ Each line that says `warn` or `fail` has a `fix`. Inside a chat, `/doctor` check
 | **Reconnecting to** `hae serve` | It stopped. Start it again and open the new link. |
 | `open http://127.0.0.1:…` | You typed `localhost`. Use the address it says. |
 | **Not updated** or **Could not check for a new version** | [Updating](updating.md#when-it-does-not-work) has each message. |
+| **folder not found** beside a project | Its folder was moved or renamed. Click **Find the folder…** and [say where it is](projects.md#when-a-folder-is-gone). |
+| **That is your home folder. Chats with no folder already work from it.** | Your home folder cannot be a project. Choose a folder in it, or use [a chat with no folder](no-folder.md). |
+| **Haecceity does not open this folder: it holds keys.** | Choose another folder. Keep your project out of folders such as `~/.config`. |
+| **Four projects are working, and that is the most at once.** | Wait for one to finish, or stop one. |
+| The page shows one project only | `hae serve` runs with a `--port` [outside its own sixteen](projects.md#where-only-one-project-is-shown). Leave out `--port`. |
+| **Haecceity was updated. Start it again to open** … | Quit the app, or stop `hae serve`, and start it again. |
 | The app does not find `npx` or your key | Quit it and run `hae app` from a terminal. |
 
 ## The terminal

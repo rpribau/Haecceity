@@ -910,6 +910,10 @@ fn folds_to(path: &Path, base: &Path, row: &Path) -> bool {
     same
 }
 
+/// T146-003: the metadata of an ask that no rule, "for this chat" or mode but yolo answers: the
+/// person sees what it writes every time.
+pub(crate) const EVERY_TIME: &str = "every_time";
+
 /// `[SA7]` (T84-002): an `edit` naming a place under a `no_write` row, a forced ask: no rule,
 /// "always" or mode lifts it. The rows are the ones the kernel policy is built from. Not the ask
 /// `run.rs::guarded_paths` raises for the paths a `bash` command names (it carries `command`): a
@@ -2464,6 +2468,7 @@ impl PermissionManager {
         if is_marked(permission, patterns)
             || protected_edit(permission, patterns, metadata)
             || metadata[FOLDER_ASKED] == false
+            || metadata[EVERY_TIME] == true
         {
             all_allowed = false;
         }
@@ -2662,6 +2667,8 @@ impl PermissionManager {
                 return Err(ToolError::Failed(message));
             }
         }
+        // T146-003: nor for a key place, or an MCP tool in a chat with no folder.
+        let once = !ask.metadata["once"].is_null() && ask.metadata[EVERY_TIME] == true;
         // No "always" rule could cover a marked command (see `decide`), so none is offered; nor in
         // plan mode, whose approvals would outlive the plan (v0.2.1 §B2 6).
         let protected = protected_edit(&ask.permission, &patterns, &ask.metadata);
@@ -2679,6 +2686,7 @@ impl PermissionManager {
         let always = if is_marked(&ask.permission, &patterns)
             || self.mode() == PermissionMode::Plan
             || protected
+            || once
         {
             Vec::new()
         } else if ask.always.iter().any(|a| a == "*") && self.narrow_ask(&ask.permission, &patterns)

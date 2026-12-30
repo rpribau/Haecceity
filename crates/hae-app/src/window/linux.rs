@@ -122,9 +122,9 @@ fn about(window: &Window) {
 }
 
 /// The folder picker on `on`.
-pub fn pick(on: &Window, done: impl FnOnce(Option<PathBuf>) + 'static) {
+pub fn pick(on: &Window, title: Option<&str>, done: impl FnOnce(Option<PathBuf>) + 'static) {
     let picker = gtk::FileChooserDialog::with_buttons(
-        Some("Open Folder"),
+        title.or(Some("Open Folder")),
         Some(on.gtk_window()),
         gtk::FileChooserAction::SelectFolder,
         &[

@@ -58,6 +58,8 @@ Esto se queda como está:
 - los archivos `.env`, los que están dentro de `.git` y los que deciden qué se ejecuta después, como un hook o una configuración
 - los archivos fuera del proyecto y los de más de 4 MB
 
+En [un chat sin carpeta](no-folder.md) todos los archivos están fuera de un proyecto. Ahí volver atrás quita los mensajes y no restaura ningún archivo, y la pregunta antes de cada cambio lo dice.
+
 Si tus reglas dicen `"edit": "ask"`, Haecceity no guarda copias ni restaura ningún archivo.
 
 Si algo es importante, haz un commit antes de poner al agente a trabajar. Git cubre lo que esto no cubre.

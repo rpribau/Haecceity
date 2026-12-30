@@ -41,6 +41,7 @@ const KNOWN: &[(&str, usize)] = &[
     ("crates/hae/tests/retest_t5.rs", 1),
     ("crates/hae/tests/screen_reader.rs", 1),
     ("crates/hae/tests/serve_e2e.rs", 1),
+    ("crates/hae/tests/serve_places.rs", 1),
     ("crates/hae/tests/t103.rs", 1),
     ("crates/hae/tests/t104.rs", 2),
     ("crates/hae/tests/t117.rs", 5),

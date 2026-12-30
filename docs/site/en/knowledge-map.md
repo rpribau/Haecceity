@@ -6,7 +6,7 @@ You do not have to do anything. The first chat in a project builds the map in th
 
 ## Look at it
 
-In the page, click **Knowledge**. In the terminal, type `/knowledge`:
+In the page, click **Knowledge** in a chat of the project. In the terminal, type `/knowledge`:
 
 ```text
     billing                                                                                project
@@ -86,10 +86,14 @@ To remove a name that is wrong, select it in the page and click **Reject**.
 /knowledge forget ses_00006b342021e12dbf17
 ```
 
+In the page, use **Forget this chat…** in the **…** menu of the chat.
+
 Haecceity says what will be deleted, asks once, and then deletes the chat from this computer: the chat itself, its pictures, its trace, its notes on request, and its place on the map. It cannot delete what you published to a team, what your provider received, or your backups. It tells you so.
+
+[A chat with no folder](no-folder.md) has no map, so it cannot be forgotten there. Move it to a project first.
 
 ## Where it is
 
-One folder per project under `~/.local/share/hae/knowledge/`. It is never sent anywhere by itself. If you delete it, the next chat builds it again from your files, git and your chats. Only the names a model added are lost.
+One folder per project under `~/.local/share/hae/knowledge/`. It is never sent anywhere by itself. If you delete it, the next chat builds it again from your files, git and your chats. Only the names a model added are lost. The map belongs to the folder's path: if you move the folder, Haecceity [builds a new one](projects.md#when-a-folder-is-gone).
 
 To leave folders out, use **Folders left out** in **Settings › Knowledge and chats**. To turn the map off, use **The map of this project** in the same place.

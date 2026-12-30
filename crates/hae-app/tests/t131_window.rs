@@ -114,13 +114,29 @@ const DOCUMENTATION: &str = r#"drive.run(async () => {
   say({ k: 'done', here: location.href, stayed: location.href === before && link.isConnected });
 });"#;
 
-/// Never leaves a window on the screen.
-struct Window(Child);
+/// Never leaves a window on the screen: it goes with the test, and after 90 seconds in any case.
+struct Window(Child, Child);
+
+impl Window {
+    fn watch(window: Child) -> Self {
+        let watchdog = Command::new("/bin/sh")
+            .args(["-c", "sleep 90; kill -9 \"$1\"", "sh"])
+            .arg(window.id().to_string())
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap();
+        Self(window, watchdog)
+    }
+}
 
 impl Drop for Window {
     fn drop(&mut self) {
-        let _ = self.0.kill();
-        let _ = self.0.wait();
+        for child in [&mut self.0, &mut self.1] {
+            let _ = child.kill();
+            let _ = child.wait();
+        }
     }
 }
 
@@ -166,7 +182,7 @@ impl App {
         )
         .unwrap();
         let steps = format!("{DRIVE}\n{}", steps.replace("IN_FRONT", IN_FRONT));
-        let mut window = Window(
+        let mut window = Window::watch(
             Command::new(built)
                 .arg(&project)
                 .env("HOME", &home)
@@ -209,7 +225,7 @@ impl App {
         loop {
             let what = self
                 .lines
-                .recv_timeout(Duration::from_secs(90))
+                .recv_timeout(Duration::from_secs(60))
                 .unwrap_or_else(|e| panic!("{kind}: {e}"));
             assert_ne!(what["k"], "failed", "{what}");
             if what["k"] == kind {

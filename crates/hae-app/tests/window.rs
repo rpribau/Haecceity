@@ -12,10 +12,11 @@ use serde_json::Value;
 /// Stands for the engine: logs every line, answers `initialize`, ends on `bye` or with its channel.
 const ENGINE: &str = r#"#!/bin/sh
 echo start $(date +%s) >>"$LOG"
-while IFS= read -r line; do
+while IFS= read -r whole; do
+  n=${whole%%	*} line=${whole#*	}
   printf '%s\n' "$line" >>"$LOG"
   case $line in
-  *initialize*) echo '{"id":1,"result":{"server":{"version":"VERSION"},"project":{"name":"tamarind"}}}' ;;
+  *initialize*) printf '%s\t{"id":1,"result":{"project":{"name":"tamarind"}}}\n' "$n" ;;
   *bye*) echo 'last words' >&2; break ;;
   esac
 done
@@ -27,13 +28,14 @@ const PAGE: &str = r#"(async () => {
   // The page speaks for itself too (DA3): from here on it hears nothing, so only this script does.
   const fetch = window.fetch;
   window.fetch = () => new Promise(() => {});
-  const say = (o) => window.ipc.postMessage('w' + JSON.stringify(o));
+  const say = (o) => window.ipc.postMessage('w-\t' + JSON.stringify(o));
   const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
   const tried = async (f) => { try { await f(); return 'open'; } catch { return 'refused'; } };
   const begin = async () => {
     say({ id: 1, method: 'initialize' });
     const answer = await fetch('/rx');
-    return answer.status + ((await answer.text()).includes('tamarind') ? ' hello' : ' ?');
+    const text = await answer.text();
+    return answer.status + (text.startsWith('-\t') && text.includes('tamarind') ? ' hello' : ' ?');
   };
   if (!sessionStorage.again) for (const to of ['OTHER/opened', 'file:///etc/passwd', 'hae://app/?second']) window.open(to);
   if (sessionStorage.again) return say({ last: await begin() });
@@ -41,21 +43,33 @@ const PAGE: &str = r#"(async () => {
   out.light = localStorage['hae.theme'] === 'light' && matchMedia('(prefers-color-scheme: light)').matches;
   out.fetch = await tried(() => fetch('OTHER/fetch'));
   out.eval = await tried(() => eval('1'));
-  out.running = (await fetch('/start', { method: 'POST' })).status;
+  out.places = window.haePlaces;
+  out.running = (await fetch('/start?p=-', { method: 'POST' })).status;
+  out.folder = (await fetch('/start?p=/tmp', { method: 'POST' })).status;
   out.file = (await fetch('/BUILD.json')).status;
   location.href = 'OTHER/navigate';
   await sleep(500);
   out.here = location.href;
   say({ bye: 1 });
-  let end;
-  do end = await fetch('/rx'); while (end.status === 200);
-  out.end = end.status + ' ' + (await end.text());
-  out.started = (await fetch('/start', { method: 'POST' })).status;
+  do out.end = await (await fetch('/rx')).text(); while (!out.end.startsWith('!'));
+  out.started = (await fetch('/start?p=-', { method: 'POST' })).status;
   out.again = await begin();
   say(out);
   sessionStorage.again = 1;
   location.reload();
 })()"#;
+
+/// Kills this window after 60 seconds, whatever becomes of the test.
+fn watchdog(window: &std::process::Child) -> std::process::Child {
+    Command::new("/bin/sh")
+        .args(["-c", "sleep 60; kill -9 \"$1\"", "sh"])
+        .arg(window.id().to_string())
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap()
+}
 
 #[test]
 #[ignore = "opens a window"]
@@ -92,7 +106,7 @@ fn the_page_talks_to_its_engine_and_never_leaves_the_app() {
     let address = format!("http://{}", other.local_addr().unwrap());
 
     let mut window = Command::new(at("hae-app"))
-        .arg(folder.path())
+        .arg(at("home"))
         .env("HOME", at("home"))
         .env("LOG", at("log"))
         .env("HAE_TEST_OPENER", at("opener"))
@@ -101,6 +115,7 @@ fn the_page_talks_to_its_engine_and_never_leaves_the_app() {
         .stdin(Stdio::null())
         .spawn()
         .unwrap();
+    let mut watchdog = watchdog(&window);
     let log = || std::fs::read_to_string(at("log")).unwrap_or_default();
     let until = |done: &dyn Fn() -> bool| {
         let start = Instant::now();
@@ -112,7 +127,9 @@ fn the_page_talks_to_its_engine_and_never_leaves_the_app() {
     // Its engine sees the window die and ends.
     window.kill().unwrap();
     window.wait().unwrap();
-    until(&|| log().matches("\nend").count() >= 3);
+    let _ = watchdog.kill();
+    let _ = watchdog.wait();
+    until(&|| log().matches("\nend").count() >= 2);
 
     let log = log();
     println!("{log}");
@@ -126,21 +143,25 @@ fn the_page_talks_to_its_engine_and_never_leaves_the_app() {
         ("fetch", "refused"),
         ("eval", "refused"),
         ("here", "hae://app/"),
-        ("end", r#"410 {"end":"stopped","detail":"last words"}"#),
+        (
+            "end",
+            "!\t{\"place\":\"-\",\"end\":\"stopped\",\"detail\":\"last words\"}\n",
+        ),
         ("again", "200 hello"),
     ] {
         assert_eq!(out[key], value, "{key}: {out}");
     }
-    for key in ["secure", "clipboard", "light"] {
+    for key in ["secure", "clipboard", "light", "places"] {
         assert_eq!(out[key], true, "{key}: {out}");
     }
     assert_eq!(out["running"], 409, "{out}");
+    assert_eq!(out["folder"], 400, "{out}");
     assert_eq!(out["file"], 404, "{out}");
     assert_eq!(out["started"], 204, "{out}");
-    // Loaded again, the page got an engine of its own, and the one before it ended first.
+    // Loaded again, the page found the engine as it was: what runs goes on.
     assert!(log.contains(r#"{"last":"200 hello"}"#), "{log}");
-    assert_eq!(log.matches("start").count(), 3 + 1, "{log}");
-    assert_eq!(log.matches("\nend").count(), 3, "{log}");
+    assert_eq!(log.matches("start 1").count(), 2, "{log}");
+    assert_eq!(log.matches("\nend").count(), 2, "{log}");
     assert!(
         other.accept().is_err(),
         "something reached the other server"
@@ -149,19 +170,24 @@ fn the_page_talks_to_its_engine_and_never_leaves_the_app() {
     assert_eq!(opened, format!("{address}/opened\n"));
 }
 
-/// Stands for the engine of the test below: says its folder and the shell's word, answers `initialize`.
+/// Stands for the engines of the test below: says how it starts, the shell's word and what a page calls a turn.
 const NAMED: &str = r#"#!/bin/sh
-echo "start ${PWD##*/} $FROM_THE_SHELL" >>"$LOG"
-while IFS= read -r line; do
+[ "$1" = --version ] && exit
+case "$*" in *--no-project*) me=home ;; *) me=${PWD##*/} ;; esac
+echo "start $me $FROM_THE_SHELL" >>"$LOG"
+printf '!\tbusy\n'
+while IFS= read -r whole; do
+  n=${whole%%	*} line=${whole#*	}
   case $line in
-  *initialize*) echo '{"id":1,"result":{"server":{"version":"VERSION"},"project":{"name":"'"${PWD##*/}"'"}}}' ;;
-  *shell*) echo "header ${PWD##*/} $line" >>"$LOG" ;;
+  *initialize*) printf '%s\t{"id":1,"result":{}}\n' "$n" ;;
+  *shell*) echo "header $me $line" >>"$LOG" ;;
+  '') echo "left $me" >>"$LOG" ;;
   esac
 done
-echo "end ${PWD##*/}" >>"$LOG"
+echo "end $me" >>"$LOG"
 "#;
 
-/// A page with a turn running.
+/// A page that does what it is told: it goes where the window says, has a turn there, and writes down every word.
 const BUSY: &str = r#"(async () => {
   // The page speaks for itself too (DA3): from here on it hears nothing, so only this script does.
   const fetch = window.fetch;
@@ -171,16 +197,34 @@ const BUSY: &str = r#"(async () => {
   const ipc = window.webkit.messageHandlers.ipc;
   const say = ipc.postMessage.bind(ipc);
   ipc.postMessage = () => {};
-  say('w{"id":1,"method":"initialize"}');
-  const answer = await fetch('/rx');
-  say('w' + JSON.stringify({ shell: answer.headers.get('x-hae-shell') }));
-  say('s{"turns":1,"terminals":0,"waiting":false}');
+  const at = [];
+  const go = (place) => {
+    if (at.includes(place)) return;
+    at.push(place);
+    say(`w${place}\t{"id":1,"method":"initialize"}`);
+    say('s' + JSON.stringify({ turns: 1, terminals: 0, waiting: false, places: at }));
+    say('ochat-' + place);
+  };
+  go('-');
+  for (;;) {
+    const answer = await fetch('/rx');
+    const shell = answer.headers.get('x-hae-shell');
+    for (const line of (await answer.text()).split('\n').filter(Boolean)) {
+      const [from, text] = line.split('\t');
+      if (from !== '!') say(`w${from}\t` + JSON.stringify({ shell }));
+      else {
+        const word = JSON.parse(text);
+        say('w-\t' + JSON.stringify({ shell: 'word', word }));
+        if (word.go) go(word.go);
+      }
+    }
+  }
 })()"#;
 
-/// Choosing in the folder picker is a person's test: here it is only cancelled.
+/// Choosing in the folder picker is a person's test: here it is only asked for and cancelled.
 #[test]
 #[ignore = "opens windows"]
-fn the_icon_opens_the_last_project_and_one_question_names_them_all() {
+fn the_icon_opens_a_chat_with_no_folder_and_the_windows_share_their_engines() {
     use std::io::{BufRead, Write};
     let folder = tempfile::tempdir().unwrap();
     let at = |name: &str| folder.path().join(name);
@@ -188,7 +232,7 @@ fn the_icon_opens_the_last_project_and_one_question_names_them_all() {
         hae_testkit::write_program(path, text).unwrap();
     };
     hae_testkit::copy_program(env!("CARGO_BIN_EXE_hae-app"), at("hae-app")).unwrap();
-    run(&at("hae"), &NAMED.replace("VERSION", hae_app::VERSION));
+    run(&at("hae"), NAMED);
     run(
         &at("shell"),
         "#!/bin/sh\nexport FROM_THE_SHELL=hazel\n[ -z \"$MUTE\" ] || exit 1\nexec /bin/sh -c \"$4\"\n",
@@ -198,8 +242,8 @@ fn the_icon_opens_the_last_project_and_one_question_names_them_all() {
     }
     let real = |name: &str| at(name).canonicalize().unwrap();
     let state = at("h/.local/state/hae");
+    // Who updates had the app open on a project: it is on the list, and nothing opens it.
     hae_app::settings::keep_folder(&state, &real("walnut")).unwrap();
-    hae_app::settings::keep_folder(&state, &real("tamarind")).unwrap();
     // The first start of a new program, for which macOS takes seconds.
     std::thread::scope(|all| {
         for name in ["hae-app", "hae", "shell"] {
@@ -222,6 +266,14 @@ fn the_icon_opens_the_last_project_and_one_question_names_them_all() {
             .env("HAE_TEST_MENU", "1")
             .env("HAE_APP_MEASURE", "1")
             .stderr(Stdio::piped());
+        for name in [
+            "XDG_CONFIG_HOME",
+            "XDG_DATA_HOME",
+            "XDG_STATE_HOME",
+            "XDG_CACHE_HOME",
+        ] {
+            command.env_remove(name);
+        }
         command
     };
     let log = || std::fs::read_to_string(at("log")).unwrap_or_default();
@@ -229,7 +281,7 @@ fn the_icon_opens_the_last_project_and_one_question_names_them_all() {
         let start = Instant::now();
         while !done() {
             assert!(
-                start.elapsed() < Duration::from_secs(40),
+                start.elapsed() < Duration::from_secs(20),
                 "{what}: {}",
                 log()
             );
@@ -237,15 +289,21 @@ fn the_icon_opens_the_last_project_and_one_question_names_them_all() {
         }
     };
     /// Never leaves a window on the screen.
-    struct Window(std::process::Child);
+    struct Window(std::process::Child, std::process::Child);
     impl Drop for Window {
         fn drop(&mut self) {
-            let _ = self.0.kill();
-            let _ = self.0.wait();
+            for child in [&mut self.0, &mut self.1] {
+                let _ = child.kill();
+                let _ = child.wait();
+            }
         }
     }
+    let watched = |child: std::process::Child| {
+        let dog = watchdog(&child);
+        Window(child, dog)
+    };
     let open = |mute: &str| {
-        let mut window = Window(command(mute).stdin(Stdio::piped()).spawn().unwrap());
+        let mut window = watched(command(mute).stdin(Stdio::piped()).spawn().unwrap());
         let (said, lines) = std::sync::mpsc::channel();
         let stderr = window.0.stderr.take().unwrap();
         std::thread::spawn(move || {
@@ -254,8 +312,10 @@ fn the_icon_opens_the_last_project_and_one_question_names_them_all() {
                 .map_while(Result::ok)
             {
                 println!("{line}");
-                if let Some(asked) = line.strip_prefix("hae-app: asks ") {
-                    let _ = said.send(asked.to_owned());
+                if let Some(line) = line.strip_prefix("hae-app: ")
+                    && (line.starts_with("asks ") || line.starts_with("picks "))
+                {
+                    let _ = said.send(line.to_owned());
                 }
             }
         });
@@ -263,52 +323,80 @@ fn the_icon_opens_the_last_project_and_one_question_names_them_all() {
         (window, menu, lines)
     };
 
-    // From the icon: the last project, with what the shell says.
+    // From the icon: no picker and no last folder, a chat with no folder, with what the shell says.
     let (mut window, mut menu, asks) = open("");
     let mut choose = |id: &str| writeln!(menu, "{id}").unwrap();
-    let asked = || {
-        asks.recv_timeout(Duration::from_secs(20))
-            .expect("a question")
-    };
-    until("the last project", &|| log().contains("header tamarind"));
-    assert!(log().contains("start tamarind hazel"), "{}", log());
-    assert!(
-        log().contains(r#"header tamarind {"shell":null}"#),
-        "{}",
-        log()
-    );
+    let asked = || asks.recv_timeout(Duration::from_secs(20)).expect("a word");
+    until("the chat with no folder", &|| log().contains("header home"));
+    assert!(log().contains("start home hazel"), "{}", log());
+    assert!(log().contains(r#"header home {"shell":null}"#), "{}", log());
+    assert_eq!(log().matches("start").count(), 1, "{}", log());
+    assert!(asks.try_recv().is_err(), "a picker, or a question");
 
-    // Another start gives its folder and ends; the same project gets no second window.
-    for name in ["tamarind", "walnut", "walnut"] {
+    // Another start gives its folder and ends: a project of the list, in the window that is open.
+    let start_in = |name: &str| {
         let mut other = command("");
         other.arg(real(name)).stdin(Stdio::null());
-        let mut other = Window(other.spawn().unwrap());
+        let mut other = watched(other.spawn().unwrap());
+        until("its end", &|| log().contains("start"));
         let start = Instant::now();
         let ended = loop {
             match other.0.try_wait().unwrap() {
-                None if start.elapsed() < Duration::from_secs(30) => {
+                None if start.elapsed() < Duration::from_secs(20) => {
                     std::thread::sleep(Duration::from_millis(20));
                 }
                 ended => break ended.and_then(|status| status.code()),
             }
         };
         assert_eq!(ended, Some(0), "it opened a window of its own");
-        until(name, &|| log().contains(&format!("header {name}")));
-    }
-    assert_eq!(log().matches("start").count(), 2, "{}", log());
-    // New Window: one more on the project in front, and Open Recent goes to the one there is.
+    };
+    start_in("tamarind");
+    until("the project", &|| log().contains("header tamarind"));
+    let list = hae_config::projects::list(&state).unwrap();
+    let paths: Vec<_> = list.iter().map(|p| p.path.clone()).collect();
+    assert_eq!(paths, [real("tamarind"), real("walnut")]);
+    // The home is a chat with no folder.
+    start_in("h");
+    until("the home", &|| log().contains(r#""word":{"go":"-"}"#));
+    let recent = hae_app::settings::folders(&state);
+    assert_eq!(recent, [real("tamarind"), real("walnut")]);
+
+    // New Window: a second view of the same engines, and each is told the chat of the other.
     choose("new");
     until("a second window", &|| {
-        log().matches("header walnut").count() == 2
+        log().matches(r#"header home {"shell":null}"#).count() == 2
+    });
+    until("the chat of the other", &|| {
+        log().contains(r#""word":{"elsewhere":["chat--"]}"#)
     });
     choose(&format!("recent:{}", real("tamarind").display()));
-    let recent = hae_app::settings::folders(&state);
-    assert_eq!(recent, [real("walnut"), real("tamarind")]);
+    until("the project there too", &|| {
+        log().matches(r#"header tamarind {"shell":null}"#).count() == 2
+    });
+    assert_eq!(log().matches("start").count(), 2, "{}", log());
 
-    // Enter and Esc keep every window; what runs is named once a project.
-    let all = "Something is running in 2 projects. A turn is running in tamarind. \
-               2 turns are running in walnut. Closing stops all of it.";
-    for key in ["test esc", "test enter", "test esc"] {
+    // Loaded again, a page leaves its engines as they were.
+    choose("reload");
+    until("the page again", &|| log().contains("left home"));
+    until("its hello", &|| {
+        log().matches(r#"header home {"shell":null}"#).count() == 3
+    });
+    assert!(!log().contains("end "), "{}", log());
+
+    // The system's picker, asked for by the menu, on the window in front.
+    choose("open");
+    assert_eq!(asked(), "picks a folder");
+    if cfg!(target_os = "macos") {
+        std::thread::sleep(Duration::from_millis(800));
+        choose("test cancel");
+        std::thread::sleep(Duration::from_millis(800));
+    } else {
+        choose("test stop");
+    }
+
+    // Every window counts the same turns: they are joined, and Esc and Enter keep the windows.
+    let all = "asks Something is running in tamarind and in a chat with no folder. Closing stops all of it.";
+    for key in ["test esc", "test enter"] {
         choose("quit");
         assert_eq!(asked(), all);
         // The sheet comes with an animation.
@@ -316,65 +404,41 @@ fn the_icon_opens_the_last_project_and_one_question_names_them_all() {
         choose(key);
         std::thread::sleep(Duration::from_millis(800));
     }
-    choose("reload");
-    assert_eq!(asked(), "A turn is running in walnut. Reloading stops it.");
-    std::thread::sleep(Duration::from_millis(800));
-    choose("test esc");
-    std::thread::sleep(Duration::from_millis(800));
     assert!(window.0.try_wait().unwrap().is_none());
-    assert!(!log().contains("end"), "{}", log());
-
-    // Stop and close: this window's engine ends, the other one on the project goes on.
+    // One that is not the last closes without a question and stops nothing.
+    let left = log().matches("left home").count();
     choose("test close");
-    assert_eq!(asked(), "A turn is running in walnut. Closing stops it.");
+    until("one window less", &|| {
+        log().matches("left home").count() > left
+    });
+    assert!(!log().contains("end "), "{}", log());
+    // The last one asks, and the app waits for its engines.
+    choose("test close");
+    assert_eq!(asked(), all);
     std::thread::sleep(Duration::from_millis(800));
     choose("test stop");
-    until("one end", &|| log().contains("end walnut"));
-    choose("quit");
-    assert_eq!(asked(), all.replace("2 turns are", "A turn is"));
-    std::thread::sleep(Duration::from_millis(800));
-    assert_eq!(log().matches("end ").count(), 1, "{}", log());
-    choose("test stop");
-    // The app waits for its engines.
     let start = Instant::now();
     let status = loop {
         if let Some(status) = window.0.try_wait().unwrap() {
             break status;
         }
-        assert!(start.elapsed() < Duration::from_secs(30), "it goes on");
+        assert!(start.elapsed() < Duration::from_secs(20), "it goes on");
         std::thread::sleep(Duration::from_millis(20));
     };
     assert!(status.success(), "{status}");
-    assert_eq!(log().matches("end ").count(), 3, "{}", log());
+    assert_eq!(log().matches("end ").count(), 2, "{}", log());
     assert!(!state.join("app/open").exists());
     assert!(hae_app::settings::size(&state).is_some());
 
-    // A shell that does not answer: the project opens, and the page is told.
+    // A shell that does not answer: the chat opens, and the page is told.
     std::fs::remove_file(at("log")).unwrap();
     let (window, _menu, _asks) = open("1");
-    until("the last project again", &|| {
-        log().contains("header walnut")
-    });
+    until("the chat again", &|| log().contains("header home"));
     assert!(
-        log().contains(r#"header walnut {"shell":"unread"}"#),
+        log().contains(r#"header home {"shell":"unread"}"#),
         "{}",
         log()
     );
-    assert!(log().contains("start walnut \n"), "{}", log());
+    assert!(log().contains("start home \n"), "{}", log());
     drop(window);
-
-    // The first time there is no project: the folder picker, and without a folder the app ends.
-    std::fs::remove_dir_all(&state).unwrap();
-    let (mut window, mut menu, _asks) = open("");
-    let start = Instant::now();
-    while window.0.try_wait().unwrap().is_none() {
-        assert!(start.elapsed() < Duration::from_secs(30), "it goes on");
-        std::thread::sleep(Duration::from_millis(500));
-        let _ = writeln!(menu, "test stop");
-    }
-    assert!(
-        start.elapsed() > Duration::from_millis(500),
-        "it ended by itself"
-    );
-    assert_eq!(log().matches("start").count(), 1, "{}", log());
 }

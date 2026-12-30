@@ -8,6 +8,8 @@ Most changes are saved at once and apply to the next chat. The row says when the
 
 A change that makes Haecceity less careful, or that sends more somewhere, asks first.
 
+**Isolation** has two switches for what the page itself may do: **Terminals in the page**, and **Folders in the page**, which lets a browser [show the names of your folders](projects.md#choose-a-folder-in-a-browser) and open one as a project. With either off, a browser can only open folders that already have chats.
+
 **About**, the last section, has the version you run, the [updates](updating.md) and the switch **Tell me when a new version is out**.
 
 **Recent changes**, on the first section, lists what was changed, when and from where, with **Undo**.
@@ -42,6 +44,8 @@ warn  config      unknown config key `nosuch` in /home/ana/.config/hae/hae.jsonc
 ```
 
 ## Settings of a project
+
+The title of the page says whose settings you see: **Settings · billing** in a chat of that project, **Settings · your own** in a chat with no folder. What you change is always your own file.
 
 A project can have its own `hae.jsonc` at its root. It is read after yours, so it wins, but only for some things. It can choose a model of the provider you already use, name its test command, add servers and hooks that [wait for your approval](project-code.md), and make rules stricter. It cannot loosen your rules, choose a provider, or change the web, the team or the isolation.
 

@@ -3,7 +3,6 @@
 // provider and opens the set-up (0.3.1 FR4), whose key field is the page's only one. The pairing screen shows the
 // terminal lines a person is looking for, the link highlighted.
 import { findModel } from "../state/models";
-import "./cards.css";
 import type { ModelChoice, Settings } from "../gen";
 import { app } from "../state/app";
 import { openPage } from "../state/dialogs";

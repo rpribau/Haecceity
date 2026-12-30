@@ -9,7 +9,9 @@ cd billing
 hae
 ```
 
-Si prefieres el navegador, usa `hae serve --open`. Los pasos son los mismos.
+Si prefieres el navegador, usa `hae serve --open`. [La app de escritorio](desktop-app.md) se abre en un chat sin carpeta: haz clic en **Open a folder…** en su barra lateral y elige el proyecto. Los pasos son los mismos.
+
+Para algo que no es de ningún proyecto, empieza [un chat sin carpeta](no-folder.md).
 
 Haecceity trabaja en la carpeta donde lo abres. Si esa carpeta está dentro de un repositorio de git, trabaja en todo el repositorio.
 

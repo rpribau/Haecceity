@@ -3,7 +3,6 @@
 // never holds, sent in one call and cleared before the answer; nothing here can show one. A name the server does not
 // have yet is confirmed by the host first (`[A16]`).
 import { useEffect, useRef, useState, type KeyboardEvent, type MouseEvent } from "react";
-import "./tools.css";
 import type { SettingRow } from "../../../gen";
 import { useStore } from "../../../state/store";
 import { visible } from "../../../text/visible";

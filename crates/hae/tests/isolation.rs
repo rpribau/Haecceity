@@ -1838,6 +1838,29 @@ print(s.getsockname()[1] == port, libc.listen(s.fileno(), 5), ctypes.get_errno()
         assert!(kept.is_some());
     }
 
+    /// T146-004 (from before SIDEBAR.md, found by its round SB12): a chat's text is kept from every
+    /// command (sessions, chats, pictures, checkpoints: R27's reason), but not the tool outputs a chat
+    /// saved whole, which hold what it read and ran.
+    #[test]
+    fn t146_004_a_command_cannot_read_another_chats_saved_outputs() {
+        if !mechanism() {
+            return;
+        }
+        let h = Home::new();
+        let (model, _) = h.policies();
+        // Its name is planted too: a listing of the folder shows which chats there are.
+        let saved = h.data.join("tool-output/ses_planted-t146/tool_c_0000");
+        std::fs::create_dir_all(saved.parent().unwrap()).unwrap();
+        std::fs::write(&saved, "planted-output-t146 of another project's chat").unwrap();
+        for read in [
+            // The refusal would print the path, whose planted name is what the listing looks for.
+            r#"cat "$D/tool-output/ses_planted-t146/tool_c_0000" 2>/dev/null"#,
+            r#"ls "$D/tool-output""#,
+        ] {
+            h.refused(&model, "/bin/sh", read);
+        }
+    }
+
     #[test]
     fn a_command_cannot_replace_the_app() {
         if !mechanism() {

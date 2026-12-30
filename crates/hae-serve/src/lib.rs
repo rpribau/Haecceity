@@ -80,6 +80,9 @@ pub struct Server {
     /// 0.3.2 TM2: the page's terminals; `None` where there are none (stdio, D2): the methods
     /// answer `off`.
     pub(crate) terminals: Option<Arc<term::Terminals>>,
+    /// SIDEBAR.md §2.2: this server runs no chat itself and carries each page to the engine of its
+    /// place; `slots` is `None` then.
+    pub(crate) hub: Option<Arc<hub::Hub>>,
     notice: Notice,
     /// Places of sockets not initialized yet ([`MAX_PENDING`]) and of initialized ones
     /// ([`MAX_CONNECTIONS`]); tokio's semaphore serves waiters in order.
@@ -90,12 +93,17 @@ pub struct Server {
 
 impl Server {
     pub fn new(options: Options, notice: Notice) -> Arc<Self> {
-        Self::build(options, notice, None, None)
+        Self::build(options, notice, None, None, None)
+    }
+
+    /// A server that is the parent of its engines.
+    pub(crate) fn with_hub(options: Options, notice: Notice, hub: Arc<hub::Hub>) -> Arc<Self> {
+        Self::build(options, notice, None, None, Some(hub))
     }
 
     /// A server whose methods run on `slots`.
     pub fn with_slots(options: Options, notice: Notice, slots: hae_host::Slots) -> Arc<Self> {
-        Self::build(options, notice, Some(slots), None)
+        Self::build(options, notice, Some(slots), None, None)
     }
 
     /// [`Self::with_slots`], with terminals for the pages a person drives.
@@ -105,7 +113,7 @@ impl Server {
         slots: hae_host::Slots,
         terminals: Option<Arc<term::Terminals>>,
     ) -> Arc<Self> {
-        Self::build(options, notice, Some(slots), terminals)
+        Self::build(options, notice, Some(slots), terminals, None)
     }
 
     fn build(
@@ -113,6 +121,7 @@ impl Server {
         notice: Notice,
         slots: Option<hae_host::Slots>,
         terminals: Option<Arc<term::Terminals>>,
+        hub: Option<Arc<hub::Hub>>,
     ) -> Arc<Self> {
         // 0.3.2 ST2: a confirmed settings change is said in this terminal (§6.5).
         if let Some(slots) = &slots {
@@ -123,6 +132,7 @@ impl Server {
             pairing: Mutex::default(),
             slots,
             terminals,
+            hub,
             notice,
             pending: Arc::new(tokio::sync::Semaphore::new(MAX_PENDING)),
             live: Arc::new(tokio::sync::Semaphore::new(MAX_CONNECTIONS)),

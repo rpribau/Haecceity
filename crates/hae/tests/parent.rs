@@ -122,6 +122,13 @@ impl Parent {
         assert_eq!(hello["result"]["transport"], "app", "{hello}");
     }
 
+    /// A page behind `hae serve`: the parent's own first line, then the page's.
+    async fn paired(&mut self, n: u64, pairing: u32) -> Value {
+        self.write(&format!("{n}\t!{{\"pairing\":\"{pairing}\"}}\n"))
+            .await;
+        self.call(n, "initialize", hello()).await
+    }
+
     async fn chat(&mut self, n: u64) -> String {
         let opened = self.call(n, "session/open", json!({})).await;
         let slot = opened["result"]["slot"].as_str();
@@ -183,6 +190,7 @@ fn word(word: &'static str) -> impl Fn(&Heard) -> bool {
 }
 
 const PARENT: [&str; 2] = ["--parent", VERSION];
+const BEHIND: [&str; 4] = ["--parent", VERSION, "--behind", "29760"];
 const SLEEPS: [&str; 3] = ["--parent", VERSION, "--sleeps"];
 
 /// R20.
@@ -366,6 +374,69 @@ async fn a_child_of_another_version_runs_nothing() {
         ),
         (&["serve", "--parent", VERSION], "--app"),
         (&["serve", "--app", "--sleeps"], "--parent"),
+    ] {
+        let run = hae(&p, &json!({}), args).await;
+        assert_eq!(run.code, Some(2), "{args:?}: {}", run.stderr);
+        assert!(run.stderr.contains(why), "{args:?}: {}", run.stderr);
+    }
+}
+
+/// R19 [S113]: whose page it is, is the parent's word alone.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_page_cannot_name_its_own_pairing() {
+    let p = Project::new();
+    let server = MockNvidia::start(vec![]).await;
+    let cfg = config(&server, json!({"isolation": {"children": "off"}}));
+    let mut parent = Parent::start(&p, &cfg, &BEHIND);
+    let first = parent.paired(1, 0).await;
+    assert_eq!(first["result"]["transport"], "behind", "{first}");
+    assert_eq!(first["result"]["paired"], true, "{first}");
+    let size = json!({"cols": 80, "rows": 24});
+    let opened = parent.call(1, "terminal/open", size).await;
+    assert!(opened["result"]["terminal"].is_object(), "{opened}");
+    // Another browser says that it is the first one.
+    parent.paired(2, 1).await;
+    parent.write("2\t!{\"pairing\":\"0\"}\n").await;
+    parent
+        .until(|h| matches!(h, Heard::Line(2, v) if v["error"]["code"] == -32700))
+        .await;
+    let theirs = parent.call(2, "terminal/list", json!({})).await;
+    assert_eq!(theirs["result"]["terminals"], json!([]), "{theirs}");
+    // The same browser in another tab has its terminal.
+    parent.paired(3, 0).await;
+    let own = parent.call(3, "terminal/list", json!({})).await;
+    assert_eq!(own["result"]["terminals"].as_array().unwrap().len(), 1);
+    // With no word of the parent there is no connection, whatever the page sends.
+    parent.ask(4, "initialize", hello()).await;
+    parent.ask(4, "initialize", hello()).await;
+    parent.call(3, "session/list", json!({})).await;
+    assert_eq!(parent.told(4), "");
+    parent.close().await;
+}
+
+/// R19: a paired browser's, never the app's.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_engine_behind_serve_refuses_update_start() {
+    let p = Project::new();
+    let server = MockNvidia::start(vec![]).await;
+    let mut parent = Parent::start(&p, &config(&server, json!({})), &BEHIND);
+    parent.paired(1, 0).await;
+    let refused = parent.call(1, "update/start", json!({})).await;
+    assert_eq!(refused["error"]["code"], -32009, "{refused}");
+    assert_eq!(refused["error"]["data"]["reason"], "not_a_person");
+    parent.close().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn behind_is_refused_from_a_shell() {
+    let p = Project::new();
+    for (args, why) in [
+        (
+            &["serve", "--app", "--parent", VERSION, "--behind", "29760"][..],
+            "use `hae app`",
+        ),
+        (&["serve", "--behind", "29760"], "--parent"),
+        (&["serve", "--app", "--yolo"], "--yolo"),
     ] {
         let run = hae(&p, &json!({}), args).await;
         assert_eq!(run.code, Some(2), "{args:?}: {}", run.stderr);

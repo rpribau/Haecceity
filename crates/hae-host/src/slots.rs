@@ -168,6 +168,9 @@ pub struct SlotsConfig {
     /// SIDEBAR.md R26: one of several engines of a window or a `hae serve`: it opens only the chats of
     /// its own place.
     pub under_parent: bool,
+    /// SIDEBAR.md R27: a command of the agent can reach this server's port, so the engine with no folder
+    /// tells of no other place and changes none (it goes with `under_parent`).
+    pub one_place: bool,
 }
 
 impl Default for SlotsConfig {
@@ -183,6 +186,7 @@ impl Default for SlotsConfig {
             start_mode: None,
             close_wait: Duration::from_secs(5),
             under_parent: false,
+            one_place: false,
         }
     }
 }
