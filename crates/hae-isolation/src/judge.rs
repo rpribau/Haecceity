@@ -30,6 +30,8 @@ impl Judge {
                 }
             }
         }
+        policy.closed.iter_mut().for_each(plain);
+        policy.open.iter_mut().for_each(plain);
         policy.no_write.iter_mut().for_each(plain);
         policy.brokers.iter_mut().for_each(plain);
         Self(policy)
@@ -78,7 +80,10 @@ impl Judge {
     }
 
     fn closed(&self, path: &Path) -> bool {
-        self.0.no_read.iter().any(|place| covers(place, path)) || !self.connect(path)
+        let own = |rows: &[PathBuf]| rows.iter().any(|row| under(path, row));
+        self.0.no_read.iter().any(|place| covers(place, path))
+            || own(&self.0.closed) && !own(&self.0.open)
+            || !self.connect(path)
     }
 
     fn anchor(&self, path: &Path) -> bool {
@@ -181,6 +186,8 @@ mod tests {
         let mut env = hae_config::child::built_in_env_rules();
         env.extend(extra);
         Judge::new(Policy {
+            closed: vec!["/h/data".into()],
+            open: vec!["/h/data/skills-hub".into()],
             env,
             no_read: vec![
                 Place::Folder("/d/model-keys".into()),
@@ -198,6 +205,18 @@ mod tests {
             brokers: vec!["/tmp/tmux-1".into()],
             anchors: vec!["/".into(), "/home".into()],
         })
+    }
+
+    /// T146-004: a closed folder is not read or listed, but for the open folders below it.
+    #[test]
+    fn a_closed_folder_opens_only_what_is_named() {
+        let j = judge(Vec::new());
+        let read = |path: &str, kind| j.read(Path::new(path), kind);
+        assert!(!read("/h/data", Kind::Folder));
+        assert!(!read("/h/data/memory/notes.md", Kind::File));
+        assert!(!read("/h/data/a-later-feature", Kind::Folder));
+        assert!(read("/h/data/skills-hub/s/run.sh", Kind::File));
+        assert!(read("/h/database", Kind::Folder));
     }
 
     /// The names that are closed are the ones `guarded_read` asks for, in any case.

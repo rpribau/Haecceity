@@ -394,6 +394,18 @@ pub(crate) mod macos {
             };
             p += &format!("(allow file-write* {filter})\n");
         }
+        // T146-004: the closed folders whole, but for the open ones below them.
+        for dir in &policy.closed {
+            let c = param("C", dir);
+            let open: String = (policy.open.iter())
+                .map(|o| format!(" (require-not (subpath (param \"{}\")))", param("O", o)))
+                .collect();
+            p += &format!(
+                "(deny file-read* file-write* (require-all (subpath (param \"{c}\")){open}))\n"
+            );
+            // The path of an open folder is looked up through the closed one.
+            p += &format!("(allow file-read-metadata (literal (param \"{c}\")))\n");
+        }
         for place in &policy.no_read {
             let filter = match place {
                 Place::Folder(dir) => format!("(subpath (param \"{}\"))", param("R", dir)),

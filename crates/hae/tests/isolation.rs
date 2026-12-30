@@ -1570,8 +1570,8 @@ print(s.getsockname()[1] == port, libc.listen(s.fileno(), 5), ctypes.get_errno()
             "ps -p $$ -o pid= && ps ax >/dev/null",
             "pgrep -x launchd >/dev/null; [ $? -le 1 ]",
             "ssh -V 2>&1",
-            r#"cat "$C/hae.jsonc" && cat "$D/team/t1/roster.json""#,
-            r#"ls "$D" >/dev/null 2>&1; cat "$S/trust/t.json""#,
+            // T146-004: the data and state folders are closed now, the config folder is not.
+            r#"cat "$C/hae.jsonc" "$C/mcp.json""#,
             "python3 -c 'print(1)'",
             "curl --version >/dev/null",
         ] {
@@ -1859,6 +1859,80 @@ print(s.getsockname()[1] == port, libc.listen(s.fileno(), 5), ctypes.get_errno()
         ] {
             h.refused(&model, "/bin/sh", read);
         }
+    }
+
+    /// T146-004: the data and state folders are closed whole, so what has no row of its own (the
+    /// memory notes, the forge and web caches, a folder a later feature makes) is not read either.
+    #[test]
+    fn t146_004_a_command_cannot_read_the_rest_of_the_data_and_state_folders() {
+        if !mechanism() {
+            return;
+        }
+        let h = Home::new();
+        let closed = [
+            "$D/memory/planted-m/notes.md",
+            "$D/forge-cache/example.invalid/planted-f.json",
+            "$D/web/index/planted-w",
+            "$D/traces/planted-t.jsonl",
+            "$D/mcp-state.json",
+            "$D/mcp-catalog.json",
+            "$D/team/t1/planted-roster.json",
+            "$S/trust/planted-trust.json",
+            "$D/a-later-feature/planted-l",
+            "$S/learn/ledger.jsonl",
+            "$S/unasked/planted-u",
+            "$S/log/planted.log",
+            "$S/web/log.jsonl",
+            "$S/web/cache/planted-c",
+            "$S/projects.json",
+            "$S/settings-log.jsonl",
+        ];
+        let place = |spelled: &str| match spelled.split_once('/').unwrap() {
+            ("$D", rest) => h.data.join(rest),
+            (_, rest) => h.state.join(rest),
+        };
+        for file in closed {
+            let path = place(file);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(&path, "planted-rest-t146").unwrap();
+        }
+        // What a command is started in or told to run stays readable.
+        let open = [
+            "$D/skills-hub/s/run.sh",
+            "$S/git-attributes/0",
+            "$D/no-project/.git/planted",
+        ];
+        for file in open {
+            let path = place(file);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(&path, "echo open-t146").unwrap();
+        }
+        let (model, _) = h.policies();
+        for file in closed {
+            h.refused(&model, "/bin/sh", &format!(r#"cat "{file}" 2>/dev/null"#));
+        }
+        for list in [r#"ls "$D""#, r#"ls "$S""#, r#"ls -R "$D/memory""#] {
+            h.refused(&model, "/bin/sh", list);
+        }
+        for file in open {
+            let out = h.inside(&model, "/bin/sh", &format!(r#"cat "{file}""#));
+            assert_eq!(
+                String::from_utf8_lossy(&out.stdout),
+                "echo open-t146",
+                "{file}: {}",
+                String::from_utf8_lossy(&out.stderr)
+            );
+        }
+        let out = h.inside(
+            &model,
+            "/bin/sh",
+            r#"cd "$D/no-project" && pwd -P && /bin/sh "$D/skills-hub/s/run.sh""#,
+        );
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
     }
 
     #[test]

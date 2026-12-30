@@ -273,7 +273,8 @@ async fn pairing_link(child: &mut Child) -> (u16, String, Vec<String>) {
 async fn serve_binds_one_of_the_sixteen_and_says_so_when_told_another() {
     use hae_config::child::{Policy, SERVE_PORTS, encode};
     const SAID: &str = "is not one the agent's commands are kept from: terminals are off, and a \
-                        command that reads your browser's files can act as the page.";
+                        command that reads your browser's files can act as the page. The page shows \
+                        this place alone.";
     let isolated = mechanism();
     let server = MockNvidia::start(vec![]).await;
     for (args, iso) in [

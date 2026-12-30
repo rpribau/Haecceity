@@ -272,7 +272,9 @@ What you will notice:
 - On macOS, the data volume (`/System/Volumes/Data` and the folders above it) counts as above your home (T146-001).
 - More folders of keys and sign-ins are never open for a whole chat: `tea`, `glab`, Copilot, Gemini, Ollama, fly,
   Supabase, hcloud, Stripe, fish, Bitwarden and others (T146-002).
-- A command can no longer read the tool outputs your chats saved (T146-004).
+- A command of the agent reads nothing of Haecceity's own data and state folders (chats' saved tool outputs, memory
+  notes, forge and web caches, traces and the rest), but for a chat with no folder's own folder, installed skills and one
+  git file it needs (T146-004). A `hae` that a command starts cannot read them either.
 - `/knowledge` in a chat with no folder gives the true reason, and `hae serve` no longer names a folder it refused and
   says when it shows one place alone (T146-005, T146-006).
 - The desktop app's question before closing names every project where something runs.

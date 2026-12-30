@@ -74,6 +74,17 @@ pub fn policies(data: &Path, state: &Path, config: &Path, home: Option<&Path>) -
     let model = with_anchors(
         Policy {
             no_read: model_no_read,
+            // T146-004: all of the engine's data and state (no-write rows already), but for what
+            // a command is started in or told to run or read.
+            closed: vec![resolve(data), resolve(state)],
+            open: vec![
+                // The folder of a chat with no folder: its commands start there.
+                resolve(&data.join(hae_config::places::NO_PROJECT)),
+                // An installed skill's files, which a command is told to run.
+                resolve(&data.join(hae_skills::store::STORE_DIR)),
+                // The attributes file a command's own git is pointed at.
+                resolve(&state.join("git-attributes")),
+            ],
             env: hae_config::child::built_in_env_rules(),
             no_write: no_write.clone(),
             writable: Vec::new(),
@@ -93,6 +104,9 @@ pub fn policies(data: &Path, state: &Path, config: &Path, home: Option<&Path>) -
     let engine_git = with_anchors(
         Policy {
             no_read: git_no_read,
+            // Not a command of the agent: the team's git works in the team clones.
+            closed: Vec::new(),
+            open: Vec::new(),
             env: Vec::new(),
             no_write,
             writable,
@@ -459,6 +473,8 @@ fn with_anchors(mut policy: Policy, spelled: &[PathBuf]) -> Policy {
     };
     let rows: Vec<PathBuf> = (policy.no_read.iter().map(place))
         .chain(policy.writable.iter().map(place))
+        .chain(policy.closed.iter().cloned())
+        .chain(policy.open.iter().cloned())
         .chain(policy.no_write.iter().cloned())
         .chain(policy.brokers.iter().cloned())
         .collect();
@@ -1003,6 +1019,7 @@ for a; do
   p=${a#*:}
   case $a in
   r:*) [ -e "$p" ] && fail "readable: $p" ;;
+  d:*) /bin/ls "$p" >/dev/null 2>&1 && fail "listable: $p" ;;
   c:*) if (: > "$p") 2>/dev/null; then rm -f "$p"; fail "creatable: $p"; fi ;;
   n:*) for k in "${p%/*}"/*/"${p##*/}"; do
          [ -e "$k" ] && fail "readable: $k"
@@ -1055,6 +1072,11 @@ fn probe(policy: &Policy, config: &Path) -> Result<(), Reason> {
             Place::Named { under, name } => format!("{named}:{}", under.join(name).display()),
         });
     }
+    // T146-004: a closed folder's names are not listed (its own name and size may be seen, as an
+    // open folder below it needs).
+    for dir in policy.closed.iter().filter(|dir| dir.is_dir()) {
+        rows.push(format!("d:{}", dir.display()));
+    }
     rows.extend(policy.no_write.iter().map(|w| format!("w:{}", w.display())));
     // T104: the engine's environment is another process's, closed through `/proc` too.
     if cfg!(target_os = "linux") {
@@ -1093,6 +1115,7 @@ fn probe(policy: &Policy, config: &Path) -> Result<(), Reason> {
     #[cfg(debug_assertions)]
     if std::env::var_os(PROBE_HOLE_ENV).is_some() {
         run.no_read.clear();
+        run.closed.clear();
         run.env.clear();
     }
     let Some(iso) = hae_config::child::encode(&run) else {

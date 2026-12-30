@@ -2,9 +2,13 @@
 //! project folder (R2) against folders this system really has. Every home here is a temporary one;
 //! the only real places named are the system's own volume folders, which are only looked up.
 
-use std::path::{Path, PathBuf};
+#[cfg(target_os = "macos")]
+use std::path::Path;
+use std::path::PathBuf;
 
-use hae_config::places::{Once, key_places_in, once_in, same_file};
+#[cfg(target_os = "macos")]
+use hae_config::places::same_file;
+use hae_config::places::{Once, key_places_in, once_in};
 use hae_config::projects::Judge;
 
 fn home() -> (tempfile::TempDir, PathBuf) {

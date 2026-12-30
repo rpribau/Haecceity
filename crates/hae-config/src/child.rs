@@ -118,6 +118,14 @@ pub const SERVE_PORTS: std::ops::RangeInclusive<u16> = 29760..=29775;
 pub struct Policy {
     /// Neither read nor written.
     pub no_read: Vec<Place>,
+    /// T146-004: folders whose content is not read (nor written), but for what [`Policy::open`]
+    /// names below them: the engine's own data and state, so a folder a later feature makes is
+    /// closed with no edit. The `no_read` rows hold below an open folder too.
+    #[serde(default)]
+    pub closed: Vec<PathBuf>,
+    /// The folders below a `closed` one that a command reads.
+    #[serde(default)]
+    pub open: Vec<PathBuf>,
     /// T95-001, T95-003: whose content is not read or changed, under any name a command gives the
     /// file. Listing them and making one stay possible. The built-in rules; each spawn adds its own ([`env_rules`]).
     #[serde(default)]
@@ -1090,6 +1098,8 @@ mod tests {
                 files: EnvFiles::Named("*.env".into()),
                 open: false,
             }],
+            closed: Vec::new(),
+            open: Vec::new(),
             no_read: vec![
                 Place::Folder("/d/model-keys".into()),
                 Place::File("/d/mcp-catalog.key".into()),
