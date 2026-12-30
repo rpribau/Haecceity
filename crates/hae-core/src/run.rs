@@ -2026,8 +2026,12 @@ impl PermissionGate for CallGate {
             // T146-003: every edit of a chat with no folder is shown, and every edit of a key
             // place in any chat. Such a chat's MCP tools may write too, so each call is shown.
             if request.permission == keys::EDIT {
-                let files: Vec<PathBuf> = written.iter().map(|p| self.root.join(p)).collect();
-                if hae_config::places::reaches_guarded(&files, &self.root) {
+                // T148-001: as spelled too, so a hidden name that is a link is still one.
+                let files: Vec<PathBuf> = (written.iter().chain(&request.patterns))
+                    .map(|p| self.root.join(p))
+                    .collect();
+                let hidden = hae_config::places::reaches_hidden(&files, &self.root);
+                if hidden || hae_config::places::reaches_guarded(&files, &self.root) {
                     request.metadata["once"] = "keys".into();
                     request.metadata[crate::permission::EVERY_TIME] = true.into();
                 } else if self.no_project {
@@ -2064,6 +2068,23 @@ impl PermissionGate for CallGate {
                 request.metadata["because"] = "this file shapes what runs later (Haecceity's config, \
                     a git config, hook, attributes or modules file): a later command or session runs what it holds"
                     .into();
+            }
+            if request.permission == keys::EDIT
+                && request.metadata["once"] == "keys"
+                && request.metadata["because"].is_null()
+            {
+                let files: Vec<PathBuf> = (written.iter().chain(&request.patterns))
+                    .map(|p| self.root.join(p))
+                    .collect();
+                if hae_config::places::reaches_start_file(&files) {
+                    request.metadata["because"] = "a shell runs this file when it starts or \
+                        ends: what is written here runs outside the isolation"
+                        .into();
+                } else if hae_config::places::reaches_hidden(&files, &self.root) {
+                    request.metadata["because"] = "this is in a hidden file or folder of your \
+                        home, where programs keep their settings and what they run"
+                        .into();
+                }
             }
             // T87-005: a store folder's forced ask, which showed the diff, was this write's one ask
             // when it named every path the edit writes; its "no" was final, its "yes" stands.

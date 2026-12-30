@@ -39,6 +39,7 @@ export function tilde(path: string, at = home.getState().path): string {
 const ONCE: Record<string, string> = {
   home: "Asked every time: a yes for the whole chat would open everything in it",
   keys: "Asked every time: this folder is never open for a whole chat",
+  hidden: "Asked every time: this folder is never open for a whole chat",
   holds: "Asked every time: your keys are under this folder",
   pattern: "Asked every time: its name has *, ? or \\ in it, and a yes for the whole chat would open other folders too",
 };

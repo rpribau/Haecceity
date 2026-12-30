@@ -302,9 +302,12 @@ fn external_ask(ctx: &ToolContext, path: &Path, is_dir: bool) -> Option<Permissi
     let pattern = format!("{}/*", dir.to_string_lossy().trim_end_matches('/'));
     let mut metadata = serde_json::json!({ "filepath": path, "parentDir": dir });
     // SIDEBAR.md D9: a yes for the whole chat never covers the home or the person's keys.
-    let once = hae_config::places::once(dir);
+    // T148-001: nor a hidden folder of the home.
+    let once = (hae_config::places::once(dir).map(|o| o.as_str())).or_else(|| {
+        hae_config::places::reaches_hidden(&[dir.to_owned()], &ctx.project_root).then_some("hidden")
+    });
     if let Some(once) = once {
-        metadata["once"] = once.as_str().into();
+        metadata["once"] = once.into();
     }
     Some(PermissionAsk {
         permission: keys::EXTERNAL_DIRECTORY.to_owned(),

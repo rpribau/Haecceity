@@ -225,22 +225,22 @@ pub fn build_system_prompt(
     let mut parts = vec![base];
     parts.extend(addendum.filter(|a| !a.trim().is_empty()).map(str::to_owned));
     let root = (env.project_root.as_ref()).map_or_else(String::new, |root| {
-        format!("  Workspace root folder: {}\n", root.display())
+        format!("  Workspace root folder: {}\n", path_value(root))
     });
     parts.push(format!(
         "You are powered by the model named {model}. The exact model ID is {model}\n\
              Here is some useful information about the environment you are running in:\n\
              <env>\n  Working directory: {}\n{root}  \
              Is directory a git repo: {yes_no}\n  Platform: {}\n  Today's date: {}\n</env>",
-        env.cwd.display(),
+        path_value(&env.cwd),
         env.platform,
         env.date,
-        model = env.model,
+        model = one_line(&env.model, MAX_SERVER_NAME),
     ));
     parts.extend(
         instructions
             .iter()
-            .map(|(path, content)| format!("Instructions from: {}\n{content}", path.display())),
+            .map(|(path, content)| format!("Instructions from: {}\n{content}", path_value(path))),
     );
     if !mcp_instructions.is_empty() {
         let servers: String = mcp_instructions
@@ -255,23 +255,30 @@ pub fn build_system_prompt(
                     })
                     .collect();
                 // T134-002: the name is a key of a config file, a project's too.
-                let name: String = for_model(name, MAX_SERVER_NAME)
-                    .chars()
-                    .map(|c| match narrow(c) {
-                        '<' => "&lt;".to_owned(),
-                        '"' => "&quot;".to_owned(),
-                        _ if c.is_control() || matches!(c, '\u{2028}' | '\u{2029}') => {
-                            " ".to_owned()
-                        }
-                        _ => c.to_string(),
-                    })
-                    .collect();
+                let name = one_line(name, MAX_SERVER_NAME).replace('"', "&quot;");
                 format!("  <server name=\"{name}\">\n{text}\n  </server>\n")
             })
             .collect();
         parts.push(format!("<mcp_instructions>\n{servers}</mcp_instructions>"));
     }
     parts.join("\n\n")
+}
+
+/// A value from the disk or a config file (T134-002, T148-003): one line that opens no tag.
+fn one_line(text: &str, max: usize) -> String {
+    for_model(text, max)
+        .chars()
+        .map(|c| match narrow(c) {
+            '<' => "&lt;".to_owned(),
+            _ if c.is_control() || matches!(c, '\u{2028}' | '\u{2029}') => " ".to_owned(),
+            _ => c.to_string(),
+        })
+        .collect()
+}
+
+fn path_value(path: &Path) -> String {
+    // Longer than any path the disk takes.
+    one_line(&path.display().to_string(), 8_192)
 }
 
 /// Characters of one MCP server's instructions, as many as of one tool description.

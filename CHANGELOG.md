@@ -212,6 +212,9 @@ What you will notice:
 
 ### Fixed
 
+- Security (T148-001 to T148-003): an edit of a hidden file or folder of your home is asked every time with its change; more
+  start files, wallets, messengers' sign-ins and tools' tokens are key places; a folder's name can no longer add lines to the
+  system prompt.
 - **The web page's styles are applied in one written order** (T147-001): "Forget this chat…" is red again, "Share with the
   team" is one column on a narrow screen, the text boxes of notes and snippets have their space back, and the registry
   results, the Gitea confirmation and the Go back sheet look as approved. The steps of "Add your own Gitea" and of "Add a
@@ -1515,6 +1518,23 @@ a security round is fixed by the entry that names its number.
   list. Open in 0.3.1 too.
 
 ### Detail: security
+
+#### Security retest T148 (test-RT148: the last independent retest before 0.3.2)
+
+- fix-T146 and fix-T146b, fix-T143 and fix-T141, fix-T140, fix-T134a, fix-T134b and fix-UI2 were retested by roads their own
+  tests do not take. Hold: the closed data and state folders by 27 roads (another case, `/.vol`, the firmlink, `..` out of the
+  three open folders, links, a hard link, a clone, archives, copies, a search of the home, a rename) and in the other Unicode
+  form, and the open folders take no write; no tool leaves its chat's saved outputs for another chat's; a search from a folder
+  allowed for the chat stays in it; the home and what holds it are known by every spelling tried; `hae serve` names no project
+  in any refused folder; a part of a rules list, a whole agent, a Reset or an Undo never loosens your rules unasked, nor does
+  the mode cycle take a key; an argument is data in every quoting of a command's shell part. Tests: `t148.rs` in
+  `crates/hae-core/tests` and `crates/hae/tests`, `crates/hae-config/tests/t148_places.rs`,
+  `crates/hae-host/tests/settings_t148.rs` and two `kernel::t148_*` tests in `crates/hae/tests/isolation.rs`; findings ignored
+  with their numbers.
+- Found: in a project, after "for this chat" on edits, a start file the key list does not name (`~/.bash_aliases`,
+  `~/.bashrc.d/`, `~/.oh-my-zsh/custom/`, `~/.zlogout`, `~/.bash_logout`) is written behind its folder's question with no diff
+  (T148-001, medium); the key places still miss messengers' sign-ins, wallets, cloud tools' tokens and other agents' keys
+  (T148-002, medium); a project folder's name is written into the system prompt unescaped (T148-003, low).
 
 #### Security round T146 (test-SB12: the projects sidebar and the start with no folder; findings of that day)
 

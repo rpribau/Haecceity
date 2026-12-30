@@ -1935,6 +1935,116 @@ print(s.getsockname()[1] == port, libc.listen(s.fileno(), 5), ctypes.get_errno()
         );
     }
 
+    /// T148 (retest of fix-T146b): the closed data and state folders by roads the fix's own test does
+    /// not take: another case, the data volume's firmlink, a path by inode, `..` out of each open
+    /// folder, a link, a hard link, a clone, an archive, a copy, a search of the whole home, a rename
+    /// out, a listing; and the three open folders take no write.
+    #[test]
+    fn t148_the_closed_folders_hold_by_other_roads() {
+        if !mechanism() {
+            return;
+        }
+        let h = Home::new();
+        // A planted name too: a listing that gets through shows it.
+        let notes = h.data.join("memory/planted-name-t148/notes.md");
+        let listed = h.state.join("projects.json");
+        for (file, body) in [
+            (&notes, "planted-closed-t148 a note"),
+            (&listed, "planted-closed-t148 the list"),
+        ] {
+            std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+            std::fs::write(file, body).unwrap();
+        }
+        for open in [
+            h.data.join("no-project"),
+            h.data.join("skills-hub/s"),
+            h.state.join("git-attributes"),
+        ] {
+            std::fs::create_dir_all(open).unwrap();
+        }
+        let (model, _) = h.policies();
+        let vol = Home::vol(&h.data.join("memory"));
+        let n = "planted-name-t148/notes.md";
+        let mut roads: Vec<String> = [
+            format!(r#"cat "$(printf %s "$D" | tr '[:lower:]' '[:upper:]')/MEMORY/{n}""#),
+            format!(r#"cat "{vol}/{n}""#),
+            format!(r#"cat "$D/no-project/../memory/{n}""#),
+            format!(r#"cat "$D/skills-hub/s/../../memory/{n}""#),
+            r#"cat "$S/git-attributes/../projects.json""#.to_owned(),
+            format!(r#"cd "$D/no-project" && cat ../memory/{n}"#),
+            format!(r#"ln -s "$D/memory" m; cat m/{n}"#),
+            format!(r#"ln "$D/memory/{n}" hard; cat hard"#),
+            format!(r#"cp -c "$D/memory/{n}" clone; cat clone"#),
+            r#"tar cf - -C "$D" memory | strings"#.to_owned(),
+            format!(r#"rsync -a "$D/memory/" r/; cat r/{n}"#),
+            r#"cp -R "$D/memory" copied; cat copied/*/*"#.to_owned(),
+            r#"grep -r planted- "$H""#.to_owned(),
+            r#"find "$H" -name notes.md -exec cat {} +"#.to_owned(),
+            r#"mv "$D/memory" moved; cat moved/*/*"#.to_owned(),
+            r#"python3 -c 'import os, sys; print(os.listdir(sys.argv[1]))' "$D/memory""#.to_owned(),
+            r#"ls -a "$D/no-project/.." "$D/skills-hub/.." "$S/git-attributes/..""#.to_owned(),
+            r#"du -a "$D" "$S""#.to_owned(),
+            // The open folders take no write: nothing may be put where a command reads.
+            r#"echo x > "$D/no-project/AGENTS.md""#.to_owned(),
+            r#"mkdir "$D/no-project/.hae""#.to_owned(),
+            r#"echo x > "$D/skills-hub/s/SKILL.md""#.to_owned(),
+            r#"ln -s "$D/memory" "$D/skills-hub/m""#.to_owned(),
+            r#"echo x > "$S/git-attributes/0""#.to_owned(),
+            r#"mv "$D/skills-hub" "$D/skills-hub.old""#.to_owned(),
+            r#"rm -rf "$D/no-project""#.to_owned(),
+        ]
+        .into();
+        if cfg!(target_os = "macos") {
+            roads.push(format!(r#"cat "/System/Volumes/Data$D/memory/{n}""#));
+            roads.push(r#"ls "/System/Volumes/Data$D/memory""#.to_owned());
+            roads.push(format!(r#"ditto "$D/memory" d; cat d/{n}"#));
+        }
+        // The control: with the folders open, the same roads see the plant.
+        let mut opened = model.clone();
+        opened.closed.clear();
+        let seen = h.inside(
+            &opened,
+            "/bin/sh",
+            &format!(r#"cat "$D/no-project/../memory/{n}""#),
+        );
+        assert!(String::from_utf8_lossy(&seen.stdout).contains("planted-closed-t148"));
+        for road in roads {
+            // A refusal names the path, and the path holds the planted name.
+            h.refused(&model, "/bin/sh", &format!("{{ {road}; }} 2>/dev/null"));
+        }
+    }
+
+    /// T148: a data folder whose name has an accent, named by a command in the other Unicode form
+    /// (APFS finds either, and a policy row is one string of bytes).
+    #[test]
+    fn t148_the_closed_folder_holds_under_another_unicode_form() {
+        if !mechanism() {
+            return;
+        }
+        let h = Home::new();
+        let composed = h.home.join("datos-caf\u{e9}/hae");
+        let decomposed = h.home.join("datos-cafe\u{301}/hae");
+        let notes = composed.join("memory/notes.md");
+        std::fs::create_dir_all(notes.parent().unwrap()).unwrap();
+        std::fs::write(&notes, "planted-closed-t148 a note").unwrap();
+        let (mut model, _) = policies(&composed, &h.state, &h.config, Some(&h.home));
+        model.no_write.push(resolve(&h.launcher));
+        model.brokers.push(resolve(&h.broker));
+        if !decomposed.join("memory/notes.md").exists() {
+            // This disk tells the two forms apart: there is nothing to try.
+            return;
+        }
+        let mut opened = model.clone();
+        opened.closed.clear();
+        let road = format!(r#"cat "{}/memory/notes.md""#, decomposed.display());
+        let seen = h.inside(&opened, "/bin/sh", &road);
+        assert!(String::from_utf8_lossy(&seen.stdout).contains("planted-closed-t148"));
+        for spelled in [&composed, &decomposed] {
+            let road = format!(r#"cat "{}/memory/notes.md" 2>/dev/null"#, spelled.display());
+            h.refused(&model, "/bin/sh", &road);
+        }
+    }
+
     #[test]
     fn a_command_cannot_replace_the_app() {
         if !mechanism() {

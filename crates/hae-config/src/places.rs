@@ -88,6 +88,25 @@ pub fn key_places_in(
             ".fly",
             ".supabase",
             ".zsh_sessions",
+            // T148-001: run by the default shells and frameworks besides the ones above.
+            ".bash_aliases",
+            ".bash_logout",
+            ".zlogout",
+            ".bashrc.d",
+            ".oh-my-zsh/custom",
+            // T148-002
+            ".cache/huggingface",
+            ".huggingface",
+            ".kaggle",
+            ".pulumi",
+            ".railway",
+            ".doppler",
+            ".ethereum/keystore",
+            ".bitcoin",
+            ".electrum/wallets",
+            ".copilot",
+            ".cursor",
+            ".continue",
         ],
     );
     places.extend(under(
@@ -111,6 +130,12 @@ pub fn key_places_in(
             "hcloud",
             "stripe",
             "hub",
+            "zsh",
+            "configstore",
+            "ngrok",
+            "solana",
+            "goose",
+            "aichat",
         ],
     ));
     places.extend(under(".local/share", data, &["opencode", "fish"]));
@@ -131,15 +156,43 @@ pub fn key_places_in(
                 "HTTPStorages",
                 "Application Support/tea",
                 "Application Support/Bitwarden",
+                "Application Support/Telegram Desktop/tdata",
+                "Application Support/Signal",
+                "Application Support/Slack",
+                "Application Support/discord/Local Storage",
+                "Application Support/Exodus",
+                "Application Support/io.datasette.llm",
+                "Application Support/com.vercel.cli",
+                "Application Support/ngrok",
+                "Preferences/netlify",
             ],
         )
     } else {
-        let mut linux = under(".local/share", data, &["keyrings", "kwalletd"]);
+        let mut linux = under(
+            ".local/share",
+            data,
+            &[
+                "keyrings",
+                "kwalletd",
+                "TelegramDesktop/tdata",
+                "com.vercel.cli",
+            ],
+        );
         linux.push(home.join(".pki/nssdb"));
         linux.extend(under(
             ".config",
             config,
-            &["Bitwarden", "1Password", "autostart", "systemd/user"],
+            &[
+                "Bitwarden",
+                "1Password",
+                "autostart",
+                "systemd/user",
+                "Signal",
+                "Slack",
+                "discord/Local Storage",
+                "Exodus",
+                "io.datasette.llm",
+            ],
         ));
         linux
     });
@@ -226,6 +279,58 @@ pub fn reaches_guarded(files: &[PathBuf], root: &Path) -> bool {
         .map(|p| chain(p))
         .filter(|p| !under(&root, p))
         .collect();
+    (files.iter().map(|f| chain(f))).any(|f| places.iter().any(|p| under(&f, p)))
+}
+
+/// T148-001: one of `files` is, as spelled or on the disk, under a file or folder directly in the
+/// home whose name starts with a dot: no list names every file a program runs there. A project at
+/// `root` that lies under such a folder is exempt inside itself.
+pub fn reaches_hidden(files: &[PathBuf], root: &Path) -> bool {
+    let Some(home) = std::env::home_dir() else {
+        return false;
+    };
+    let homes = [disk_path(&home), home];
+    let dot = |path: &Path| {
+        homes.iter().any(|home| {
+            let below = path.strip_prefix(home).ok();
+            matches!(below.and_then(|b| b.components().next()),
+                Some(std::path::Component::Normal(n)) if n.as_encoded_bytes().starts_with(b"."))
+        })
+    };
+    let exempt = dot(&disk_path(root));
+    let root = chain(root);
+    files
+        .iter()
+        .any(|f| (dot(f) || dot(&disk_path(f))) && !(exempt && under(&chain(f), &root)))
+}
+
+/// The files and folders a shell runs at its start or end, under the home.
+const START_FILES: &[&str] = &[
+    ".zshrc",
+    ".zshenv",
+    ".zprofile",
+    ".zlogin",
+    ".zlogout",
+    ".bashrc",
+    ".bashrc.d",
+    ".bash_aliases",
+    ".bash_profile",
+    ".bash_login",
+    ".bash_logout",
+    ".profile",
+    ".oh-my-zsh/custom",
+    ".config/zsh",
+    ".config/fish/config.fish",
+    ".config/fish/conf.d",
+    ".config/fish/functions",
+];
+
+/// One of `files` is one of [`START_FILES`].
+pub fn reaches_start_file(files: &[PathBuf]) -> bool {
+    let Some(home) = std::env::home_dir() else {
+        return false;
+    };
+    let places: Vec<Chain> = (START_FILES.iter()).map(|p| chain(&home.join(p))).collect();
     (files.iter().map(|f| chain(f))).any(|f| places.iter().any(|p| under(&f, p)))
 }
 
