@@ -103,6 +103,9 @@ pub struct LoadedConfig {
     pub layers: Vec<ConfigLayer>,
     /// Git root (or `cwd` when not in a repo); the project boundary for tools and permissions.
     pub project_root: PathBuf,
+    /// The folder is Haecceity's own empty one ([`crate::places::make_no_project`]): the chats have
+    /// no folder.
+    pub no_project: bool,
     /// MCP server names defined (or redefined) by a `Project` layer. Core must get user
     /// approval (`mcp_project_server` permission) before starting these: a cloned repo's
     /// config is untrusted and would otherwise execute arbitrary commands.
@@ -329,6 +332,23 @@ pub fn load(options: &LoadOptions) -> Result<LoadedConfig, ConfigError> {
             .map(|(id, _)| id)
             .collect();
         loaded.config.foreign_base_urls.extend(foreign);
+        // T143-002: whichever layer names it now, an origin the page wrote stays marked.
+        if let Some(dir) = loaded.user_dir.clone() {
+            let marked = |id: &str, url: &str| {
+                crate::keys::origin(url).is_some_and(|o| crate::marks::is_marked(&dir, id, &o))
+            };
+            let c = &loaded.config;
+            let providers: Vec<String> = (c.provider_ids().into_iter())
+                .filter(|id| {
+                    c.provider_config(id)
+                        .is_some_and(|p| marked(id, &p.base_url))
+                })
+                .collect();
+            let web = (c.web.server.url.as_deref())
+                .is_some_and(|url| marked(crate::marks::WEB_SERVER, url));
+            loaded.config.page_addresses.extend(providers);
+            loaded.config.web_page_address = web;
+        }
     }
     let written = WRITTEN.with(|w| std::mem::take(&mut *w.borrow_mut()));
     let key_names = match &result {
@@ -658,6 +678,17 @@ fn load_layers(options: &LoadOptions) -> Result<LoadedConfig, ConfigError> {
         let value = check_root(cli.clone(), "CLI overrides")?;
         steps.push(Step::Layer(ConfigOrigin::Cli, None, value));
     }
+    // SIDEBAR.md D2: what only a project has is off there, whatever the other layers say.
+    let no_project = crate::places::is_no_project(&options.cwd);
+    if no_project {
+        let off = serde_json::json!({
+            "knowledge": { "enabled": false },
+            "extensions": { "project": false },
+            "team": { "repository": null },
+            "lsp": { "enabled": false },
+        });
+        steps.push(Step::Layer(ConfigOrigin::Cli, None, off));
+    }
 
     let project_extensions = steps
         .iter()
@@ -772,10 +803,14 @@ fn load_layers(options: &LoadOptions) -> Result<LoadedConfig, ConfigError> {
                 });
             }
         }
-        // TERMINAL-PANE.md D14, UPDATE.md S7: the same sources may only switch terminals and the
-        // question about a newer version off. The whole section goes unless it says exactly that:
+        // TERMINAL-PANE.md D14, SIDEBAR.md R13, UPDATE.md S7: the same sources may only switch
+        // terminals, the folder chooser and the question about a newer version off. The whole section goes unless it says exactly that:
         // serde also reads a struct from a list, and a missing field as the default, which is on.
-        for (section, key) in [("terminal", "enabled"), ("update", "check")] {
+        for (section, key) in [
+            ("terminal", "enabled"),
+            ("folders", "browse"),
+            ("update", "check"),
+        ] {
             if origin != ConfigOrigin::Project
                 && !own_file
                 && let Some(found) = value.get(section)
@@ -1015,6 +1050,7 @@ fn load_layers(options: &LoadOptions) -> Result<LoadedConfig, ConfigError> {
             // TK0 (KNOWLEDGE-CORE-2.md §13.2): a repository cannot make a person publish, join a
             // team or sign in to a forge; 0.3.1 R4: nor point the catalog elsewhere; SB0: nor
             // weaken the isolation of the commands the agent runs; TM1: nor open or close a shell;
+            // SB6: nor the folders of this computer;
             // UPDATE.md S7: nor hide that a newer version is out.
             for section in [
                 "team",
@@ -1022,6 +1058,7 @@ fn load_layers(options: &LoadOptions) -> Result<LoadedConfig, ConfigError> {
                 "mcp_catalog",
                 "isolation",
                 "terminal",
+                "folders",
                 "update",
             ] {
                 match object.remove(section) {
@@ -1529,6 +1566,7 @@ fn load_layers(options: &LoadOptions) -> Result<LoadedConfig, ConfigError> {
         config,
         layers,
         project_root,
+        no_project,
         project_mcp_servers,
         tool_mcp_servers,
         project_commands,
@@ -2142,7 +2180,7 @@ fn old_names(files: &[PathBuf]) -> bool {
 }
 
 /// Nearest ancestor of `cwd` (inclusive) containing `.git` (a directory, or a file in worktrees).
-fn git_root(cwd: &Path) -> Option<PathBuf> {
+pub(crate) fn git_root(cwd: &Path) -> Option<PathBuf> {
     cwd.ancestors()
         .find(|dir| dir.join(".git").exists())
         .map(Path::to_path_buf)

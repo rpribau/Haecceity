@@ -262,7 +262,7 @@ describe("Settings › Models and Providers against the mock wire", () => {
     expect(root.querySelector('[data-row="provider.connect_timeout_ms"]')).not.toBeNull();
     // A provider's sheet: its facts; the variable only under Details.
     await click(buttonNamed(nvidia, "NVIDIA"));
-    expect(root.querySelector("h3#st-prov-h")?.textContent).toBe("NVIDIA");
+    expect(root.querySelector(".st-provsheet h2")?.textContent).toBe("NVIDIA");
     expect(root.textContent).toContain("This computer provides this provider's key, so its address is not changed from this page.");
     expect(root.textContent).not.toContain("NVIDIA_API_KEY");
     await click(root.querySelectorAll<HTMLElement>(".st-provsheet .st-quiet")[0]!);

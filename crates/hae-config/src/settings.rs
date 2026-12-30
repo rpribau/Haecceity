@@ -207,11 +207,28 @@ impl Row {
     /// The class of one change from `old` to `new` (effective values, `null` for none). A
     /// change that only tightens is direct; `[A2]`'s refusal and the kind are [`Row::check`].
     pub fn class_of(&self, old: &Value, new: &Value) -> SettingClass {
-        if self.class == SettingClass::Direct || old == new || self.tightens(old, new) {
+        self.class_after(&[], old, new)
+    }
+
+    /// [`Row::class_of`] for rules read after `prior` (an agent's own, after the general ones).
+    pub fn class_after(&self, prior: &[PermissionRule], old: &Value, new: &Value) -> SettingClass {
+        let tightens = match self.dir {
+            Dir::Rules => rules_tighten_after(prior, old, new),
+            _ => self.tightens(old, new),
+        };
+        if self.class == SettingClass::Direct || self.same(old, new) || tightens {
             SettingClass::Direct
         } else {
             self.class
         }
+    }
+
+    /// T143-001: nothing changed. The order of a rules list is part of what it says, and two
+    /// JSON objects with the same entries are equal in any order, so rules compare as text.
+    pub fn same(&self, old: &Value, new: &Value) -> bool {
+        // Not `==` of the values: that is what ignores the order.
+        let text = |v: &Value| serde_json::to_string(v).ok();
+        old == new && (self.kind != Kind::Rules || text(old) == text(new))
     }
 
     /// Whether the change from `old` to `new` only tightens (D1, `[A9]`).
@@ -277,7 +294,7 @@ impl Row {
                 (Value::Null, Value::Object(n)) => n.is_empty(),
                 _ => false,
             },
-            Dir::Rules => rules_tighten(old, new),
+            Dir::Rules => rules_tighten_after(&[], old, new),
         }
     }
 
@@ -290,19 +307,113 @@ impl Row {
     }
 }
 
+/// The rules of a `permission` value, in the file's order; `None` when it is not one.
+fn rules_of(v: &Value) -> Option<Vec<PermissionRule>> {
+    if v.is_null() {
+        return Some(Vec::new());
+    }
+    crate::PermissionConfig::deserialize(v).ok().map(|p| p.0.0)
+}
+
+/// Whether some text matches both globs (`*`, `?`), as `wildcard_match` reads them.
+fn overlap(a: &str, b: &str) -> bool {
+    // A pattern ending in " *" also matches the command alone.
+    let spellings = |p: &str| -> Vec<Vec<char>> {
+        let p = p.replace('\\', "/");
+        (p.strip_suffix(" *").into_iter())
+            .chain([p.as_str()])
+            .map(|s| s.chars().collect())
+            .collect()
+    };
+    let meet = |a: &[char], b: &[char]| {
+        // `next[j]`: whether a[i+1..] and b[j..] have a text in common.
+        let mut next = vec![false; b.len() + 1];
+        for i in (0..=a.len()).rev() {
+            let mut row = vec![false; b.len() + 1];
+            for j in (0..=b.len()).rev() {
+                let (x, y) = (a.get(i), b.get(j));
+                row[j] = match (x, y) {
+                    (None, None) => true,
+                    (Some('*'), _) | (_, Some('*')) => {
+                        (x == Some(&'*') && (next[j] || y.is_some() && row[j + 1]))
+                            || (y == Some(&'*') && (row[j + 1] || x.is_some() && next[j]))
+                    }
+                    (Some(x), Some(y)) => (*x == '?' || *y == '?' || x == y) && next[j + 1],
+                    _ => false,
+                };
+            }
+            next = row;
+        }
+        next[0]
+    };
+    spellings(a)
+        .iter()
+        .any(|a| spellings(b).iter().any(|b| meet(a, b)))
+}
+
+/// T143-001: what a move loosens, in words: for some tool and input, a rule that now comes after
+/// a stricter one it used to come before. Judged pair by pair, so a third rule that hides the pair
+/// still asks. Empty when no move loosens anything.
+pub fn loosened_by_order(old: &Value, new: &Value) -> Vec<String> {
+    let (Some(old), Some(new)) = (rules_of(old), rules_of(new)) else {
+        return Vec::new();
+    };
+    let rank = |a: PermissionAction| match a {
+        PermissionAction::Deny => 0,
+        PermissionAction::Ask => 1,
+        PermissionAction::Allow => 2,
+    };
+    let words = |a: PermissionAction| match a {
+        PermissionAction::Deny => "Never allow",
+        PermissionAction::Ask => "Ask first",
+        PermissionAction::Allow => "Allow without asking",
+    };
+    // A path may be written from the root or from the project: such a pair may name one file.
+    let rooted = |p: &str| p.starts_with(['/', '~']);
+    let may_meet = |x: &PermissionRule, y: &PermissionRule| {
+        overlap(&x.permission, &y.permission)
+            && (overlap(&x.pattern, &y.pattern) || rooted(&x.pattern) != rooted(&y.pattern))
+    };
+    let mut found = Vec::new();
+    for (i, later) in new.iter().enumerate() {
+        let Some(was) = old.iter().position(|r| r == later) else {
+            continue;
+        };
+        for earlier in &new[..i] {
+            let flipped = old
+                .iter()
+                .position(|r| r == earlier)
+                .is_some_and(|e| e > was);
+            if flipped && rank(later.action) > rank(earlier.action) && may_meet(later, earlier) {
+                found.push(format!(
+                    "This order loosens your rules: “{} {}” ({}) now wins over “{} {}” ({}).",
+                    hae_protocol::visible(&later.permission),
+                    hae_protocol::visible(&later.pattern),
+                    words(later.action),
+                    hae_protocol::visible(&earlier.permission),
+                    hae_protocol::visible(&earlier.pattern),
+                    words(earlier.action),
+                ));
+                break;
+            }
+        }
+    }
+    found
+}
+
 /// `[A9]`: the old and the new rules (as the file holds them) differ only by denies added, asks
 /// added after no deny of the same tool (or of every tool, or a wildcard), and allows removed.
-/// Haecceity's own rules come first: a deny of theirs counts.
-fn rules_tighten(old: &Value, new: &Value) -> bool {
-    let parse = |v: &Value| -> Option<Vec<PermissionRule>> {
-        if v.is_null() {
-            return Some(Vec::new());
-        }
-        crate::PermissionConfig::deserialize(v).ok().map(|p| p.0.0)
-    };
-    let (Some(old), Some(new)) = (parse(old), parse(new)) else {
+/// `prior` are the rules read before them (an agent's own come after the general ones and its
+/// built-in ones), and Haecceity's own rules come first: a deny of either counts.
+pub fn rules_tighten_after(prior: &[PermissionRule], old: &Value, new: &Value) -> bool {
+    let moved_looser = !loosened_by_order(old, new).is_empty();
+    let (Some(old), Some(new)) = (rules_of(old), rules_of(new)) else {
         return false;
     };
+    // The same rules in another order: judged by what the move does.
+    if old.len() == new.len() && old.iter().all(|r| new.contains(r)) {
+        return !moved_looser;
+    }
     let builtin = crate::default_rules();
     let may_cover = |deny: &PermissionRule, rule: &PermissionRule| {
         deny.action == PermissionAction::Deny
@@ -325,7 +436,7 @@ fn rules_tighten(old: &Value, new: &Value) -> bool {
             let ok = match rule.action {
                 PermissionAction::Deny => true,
                 PermissionAction::Ask => {
-                    !builtin.iter().chain(&new[..j]).any(|d| may_cover(d, rule))
+                    !(builtin.iter().chain(prior).chain(&new[..j])).any(|d| may_cover(d, rule))
                 }
                 PermissionAction::Allow => false,
             };
@@ -343,8 +454,12 @@ impl Kind {
     pub fn wire(&self) -> SettingKind {
         match *self {
             Kind::Bool => SettingKind::Bool,
+            // T141-005: `claude_code` is taken where it is written and never offered.
             Kind::Choice(values) => SettingKind::Choice {
-                values: values.iter().map(|v| (*v).to_owned()).collect(),
+                values: (values.iter())
+                    .filter(|v| **v != "claude_code")
+                    .map(|v| (*v).to_owned())
+                    .collect(),
             },
             Kind::Int {
                 min,
@@ -490,7 +605,7 @@ pub const MAPS: &[MapDef] = &[
         id: SettingIdKind::Name,
         add: SettingClass::Confirmed,
         required: &["base_url"],
-        page: false,
+        page: true,
     },
     MapDef {
         key: "models",
@@ -504,14 +619,14 @@ pub const MAPS: &[MapDef] = &[
         id: SettingIdKind::Name,
         add: SettingClass::Confirmed,
         required: &[],
-        page: false,
+        page: true,
     },
     MapDef {
         key: "command",
         id: SettingIdKind::Name,
         add: SettingClass::Confirmed,
         required: &["template"],
-        page: false,
+        page: true,
     },
     MapDef {
         key: "mcp",
@@ -525,14 +640,14 @@ pub const MAPS: &[MapDef] = &[
         id: SettingIdKind::Name,
         add: SettingClass::Confirmed,
         required: &["event", "command"],
-        page: false,
+        page: true,
     },
     MapDef {
         key: "lsp.servers",
         id: SettingIdKind::Name,
         add: SettingClass::Confirmed,
         required: &["command"],
-        page: false,
+        page: true,
     },
     MapDef {
         key: "forge",
@@ -680,72 +795,121 @@ pub const ROWS: &[Row] = &[
     row("fallback_models", Kind::Models(8)).p(Yes).page(),
     row("ui.favorite_models", Kind::Models(32)).now().page(),
     row("default_agent", Kind::Agent).page(),
-    row("models.*.context_window", int(1024, 10_000_000, U::Tokens)).p(Yes),
-    row("models.*.max_output_tokens", int(1, 1_000_000, U::Tokens)).p(Yes),
-    row("models.*.temperature", Kind::Float { min: 0.0, max: 2.0 }).p(Yes),
-    row("models.*.top_p", Kind::Float { min: 0.0, max: 1.0 }).p(Yes),
-    row("models.*.top_k", int(0, 1000, U::None)).p(Yes),
+    row("models.*.context_window", int(1024, 10_000_000, U::Tokens))
+        .p(Yes)
+        .page(),
+    row("models.*.max_output_tokens", int(1, 1_000_000, U::Tokens))
+        .p(Yes)
+        .page(),
+    row("models.*.temperature", Kind::Float { min: 0.0, max: 2.0 })
+        .p(Yes)
+        .page(),
+    row("models.*.top_p", Kind::Float { min: 0.0, max: 1.0 })
+        .p(Yes)
+        .page(),
+    row("models.*.top_k", int(0, 1000, U::None)).p(Yes).page(),
     row("models.*.enable_thinking", Kind::Bool).p(Yes).page(),
-    row("models.*.reasoning_budget", int(0, 1_000_000, U::Tokens)).p(Yes).page(),
-    row("models.*.parallel_tool_calls", Kind::Bool).p(Yes),
-    row("models.*.preserve_reasoning_in_history", Kind::Bool).p(Yes),
-    row("models.*.options", Kind::Map(32))
-        .c("These fields are added to every request to this model, in every later chat."),
+    row("models.*.reasoning_budget", int(0, 1_000_000, U::Tokens))
+        .p(Yes)
+        .page(),
+    row("models.*.parallel_tool_calls", Kind::Bool)
+        .p(Yes)
+        .page(),
+    row("models.*.preserve_reasoning_in_history", Kind::Bool).p(Yes).page(),
+    row("models.*.options", Kind::Map(32)).c("These fields are added to every request to this model, in every later chat.").page(),
     row("models.*.prompt_addendum", Kind::LongText(4000))
         .p(Yes)
         .c("This text is added to the instructions of every later chat on this model.")
-        .d(Dir::Unset),
-    row("models.*.reasoning", Kind::Choice(&["none", "nemotron", "toggle", "effort", "openrouter", "anthropic"])).p(Yes),
-    row("models.*.think_tags", Kind::Bool).p(Yes),
-    row("models.*.images", Kind::Bool).p(Yes),
+        .d(Dir::Unset)
+        .page(),
+    row("models.*.reasoning", Kind::Choice(&["none", "nemotron", "toggle", "effort", "openrouter", "anthropic"])).p(Yes).page(),
+    row("models.*.think_tags", Kind::Bool).p(Yes).page(),
+    row("models.*.images", Kind::Bool).p(Yes).page(),
     // §1.1, §9.2 Providers and keys
     row("provider.dialect", Kind::Choice(DIALECTS))
         .c("Every message to this provider is sent in another form, to the same address.")
         .g(Guard::EnvKey)
-        .weak(),
+        .weak()
+        .start()
+        .page(),
     row("provider.base_url", URL)
-        .c("Your messages, the files the agent reads and this provider's key will be sent to this address.")
+        .c("Your messages, the files the agent reads and the key saved for it will be sent to this address. A key from a variable is not.")
         .g(Guard::EnvKey)
-        .weak(),
-    row("provider.api_key", Kind::Text(512))
-        .n("A key is saved in Haecceity's own key file, never written in the settings file."),
-    row("provider.api_key_env", LIST)
-        .n("The variables read for a key are changed in your settings file, by hand."),
-    row("provider.env_file", Kind::Path)
-        .n("A file read for a key is changed in your settings file, by hand."),
+        .weak()
+        .start()
+        .page(),
+    row("provider.api_key", Kind::Text(512)).n("A key is saved in Haecceity's own key file, never written in the settings file.").page(),
+    row("provider.api_key_env", LIST).n("The variables read for a key are changed in your settings file, by hand.").page(),
+    row("provider.env_file", Kind::Path).n("A file read for a key is changed in your settings file, by hand.").page(),
     row("provider.headers", Kind::SecretMap(16))
-        .c("These headers are sent with every request to this provider.")
-        .d(Dir::SameNames),
-    row("provider.connect_timeout_ms", int(1000, 120_000, MS)).page(),
-    row("provider.first_byte_timeout_ms", int(5000, 1_800_000, MS)).page(),
-    row("provider.stream_idle_timeout_ms", int(5000, 1_800_000, MS)).page(),
+        .n("This version shows a provider's headers and does not change them.")
+        .start()
+        .page(),
+    row("provider.connect_timeout_ms", int(1000, 120_000, MS))
+        .start()
+        .page(),
+    row("provider.first_byte_timeout_ms", int(5000, 1_800_000, MS))
+        .start()
+        .page(),
+    row("provider.stream_idle_timeout_ms", int(5000, 1_800_000, MS))
+        .start()
+        .page(),
     row("provider.max_retries", int(0, 20, U::None)).page(),
-    row("provider.requests_per_minute", int0(0, 600, U::Requests, NO_LIMIT)).page(),
+    row(
+        "provider.requests_per_minute",
+        int0(0, 600, U::Requests, NO_LIMIT),
+    )
+    .start()
+    .page(),
     row("provider.settings", Kind::Map(32))
         .c("These settings change how every request to this provider is made.")
-        .d(Dir::Unset),
+        .d(Dir::Unset)
+        .start()
+        .page(),
     row("providers.*.dialect", Kind::Choice(DIALECTS))
         .c("Every message to this provider is sent in another form, to the same address.")
         .g(Guard::EnvKey)
-        .weak(),
+        .weak()
+        .start()
+        .page(),
     row("providers.*.base_url", URL)
-        .c("Your messages, the files the agent reads and this provider's key will be sent to this address.")
+        .c("Your messages, the files the agent reads and the key saved for it will be sent to this address. A key from a variable is not.")
         .g(Guard::EnvKey)
-        .weak(),
-    row("providers.*.api_key", Kind::Text(512))
-        .n("A key is saved in Haecceity's own key file, never written in the settings file."),
-    row("providers.*.api_key_env", LIST)
-        .n("The variables read for a key are changed in your settings file, by hand."),
+        .weak()
+        .start()
+        .page(),
+    row("providers.*.api_key", Kind::Text(512)).n("A key is saved in Haecceity's own key file, never written in the settings file.").page(),
+    row("providers.*.api_key_env", LIST).n("The variables read for a key are changed in your settings file, by hand.").page(),
     row("providers.*.headers", Kind::SecretMap(16))
-        .c("These headers are sent with every request to this provider.")
-        .d(Dir::SameNames),
-    row("providers.*.connect_timeout_ms", int(1000, 120_000, MS)).page(),
-    row("providers.*.first_byte_timeout_ms", int(5000, 1_800_000, MS)).page(),
-    row("providers.*.stream_idle_timeout_ms", int(5000, 1_800_000, MS)).page(),
-    row("providers.*.requests_per_minute", int0(0, 600, U::Requests, NO_LIMIT)).page(),
+        .n("This version shows a provider's headers and does not change them.")
+        .start()
+        .page(),
+    row("providers.*.connect_timeout_ms", int(1000, 120_000, MS))
+        .start()
+        .page(),
+    row(
+        "providers.*.first_byte_timeout_ms",
+        int(5000, 1_800_000, MS),
+    )
+    .start()
+    .page(),
+    row(
+        "providers.*.stream_idle_timeout_ms",
+        int(5000, 1_800_000, MS),
+    )
+    .start()
+    .page(),
+    row(
+        "providers.*.requests_per_minute",
+        int0(0, 600, U::Requests, NO_LIMIT),
+    )
+    .start()
+    .page(),
     row("providers.*.settings", Kind::Map(32))
         .c("These settings change how every request to this provider is made.")
-        .d(Dir::Unset),
+        .d(Dir::Unset)
+        .start()
+        .page(),
     // §1.2, §9.3 Asking and safety
     row("tui.permission_mode", Kind::Choice(MODES))
         .c("Every new chat then starts in this mode: it changes files, or runs tools, without asking you first.")
@@ -754,14 +918,17 @@ pub const ROWS: &[Row] = &[
     row("permission", Kind::Rules)
         .p(Restrict)
         .c("This changes what Haecceity asks you before a tool runs, in every later chat.")
-        .d(Dir::Rules),
+        .d(Dir::Rules)
+        .page(),
     row("agent.*.permission", Kind::Rules)
         .p(Restrict)
         .c("This changes what Haecceity asks you before a tool runs, for this agent.")
-        .d(Dir::Rules),
+        .d(Dir::Rules)
+        .page(),
     row("extensions.project", Kind::Bool)
         .c("Every project's own agents, commands, hooks and plugins are read again; each still waits in Review.")
-        .d(Dir::Off),
+        .d(Dir::Off)
+        .page(),
     row("isolation.children", Kind::Choice(&["on", "off"]))
         .n("The isolation can be turned off only in your settings file, by hand.")
         .d(Dir::On)
@@ -777,6 +944,11 @@ pub const ROWS: &[Row] = &[
         .d(Dir::Off)
         .now()
         .page(),
+    row("folders.browse", Kind::Bool)
+        .c("Anyone who can use this page will be able to see the names of your folders and open any of them as a project.")
+        .d(Dir::Off)
+        .now()
+        .page(),
     row("update.check", Kind::Bool)
         .c("Haecceity stops telling you when a new version is out.")
         .d(Dir::On)
@@ -785,26 +957,22 @@ pub const ROWS: &[Row] = &[
     row("verify.command", Kind::Text(1000))
         .p(Trust)
         .c("This command runs after the agent's turns, with no question.")
-        .d(Dir::Unset),
-    row("verify.report", Kind::Bool)
-        .c("Haecceity stops saying what was proved after each turn.")
-        .d(Dir::On),
-    row("verify.trace", Kind::Bool)
-        .c("Haecceity stops keeping a record of each chat's work.")
-        .d(Dir::On),
+        .d(Dir::Unset)
+        .page(),
+    row("verify.report", Kind::Bool).c("Haecceity stops saying what was proved after each turn.").d(Dir::On).page(),
+    row("verify.trace", Kind::Bool).c("Haecceity stops keeping a record of each chat's work.").d(Dir::On).page(),
     row("verify.remind", Kind::Bool).page(),
-    row("verify.strict", Kind::Bool)
-        .c("A run without a person no longer fails when nothing was checked.")
-        .d(Dir::On),
+    row("verify.strict", Kind::Bool).c("A run without a person no longer fails when nothing was checked.").d(Dir::On).page(),
     row("verify.protected", LIST)
         .p(Restrict)
         .c("A turn may then change these files.")
-        .d(Dir::Add),
-    row("verify.deliverables", LIST).p(Restrict),
-    row("verify.ignore", LIST)
-        .c("Changes to these files no longer count when a turn is checked.")
-        .d(Dir::Remove),
-    row("verify.timeout_ms", int(10_000, 3_600_000, MS)).p(Yes),
+        .d(Dir::Add)
+        .page(),
+    row("verify.deliverables", LIST).p(Restrict).page(),
+    row("verify.ignore", LIST).c("Changes to these files no longer count when a turn is checked.").d(Dir::Remove).page(),
+    row("verify.timeout_ms", int(10_000, 3_600_000, MS))
+        .p(Yes)
+        .page(),
     // §1.3, §9.4 Tools: servers
     row("mcp.*.type", Kind::Choice(&["local", "remote"]))
         .p(Trust)
@@ -814,24 +982,27 @@ pub const ROWS: &[Row] = &[
         .p(Trust)
         .c("This program runs on this computer whenever a chat starts.")
         .page(),
-    row("mcp.*.cwd", Kind::Path)
-        .p(Trust)
-        .c("The server's program starts in this folder.")
-        .page(),
+    row("mcp.*.cwd", Kind::Path).p(Trust).c("The server's program starts in this folder.").page(),
     row("mcp.*.environment", Kind::SecretMap(32))
         .p(Trust)
         .c("A new variable can change what the server's program runs.")
         .d(Dir::SameNames),
-    row("mcp.*.url", URL)
-        .p(Trust)
-        .c("This address receives what the agent sends the server.")
-        .page(),
+    row("mcp.*.url", URL).p(Trust).c("This address receives what the agent sends the server.").page(),
     row("mcp.*.headers", Kind::SecretMap(16)).p(Trust),
     row("mcp.*.enabled", Kind::Bool).p(Trust).page(),
-    row("mcp.*.timeout_ms", int(1000, 3_600_000, MS)).p(Trust),
-    row("mcp.*.startup_timeout_ms", int(1000, 3_600_000, MS)).p(Trust).page(),
-    row("mcp.*.tool_timeout_ms", int(1000, 3_600_000, MS)).p(Trust).page(),
-    row("mcp.*.max_output_chars", int(1000, 10_000_000, U::Chars)).p(Trust).page(),
+    row("mcp.*.timeout_ms", int(1000, 3_600_000, MS))
+        .p(Trust)
+        .n("An older setting for both waits. Wait to start and Wait for a tool are used first.")
+        .page(),
+    row("mcp.*.startup_timeout_ms", int(1000, 3_600_000, MS))
+        .p(Trust)
+        .page(),
+    row("mcp.*.tool_timeout_ms", int(1000, 3_600_000, MS))
+        .p(Trust)
+        .page(),
+    row("mcp.*.max_output_chars", int(1000, 10_000_000, U::Chars))
+        .p(Trust)
+        .page(),
     row("mcp.*.required", Kind::Bool).p(Trust).page(),
     row("mcp.*.include", LIST).p(Trust).page(),
     row("mcp.*.exclude", LIST).p(Trust).page(),
@@ -839,128 +1010,173 @@ pub const ROWS: &[Row] = &[
     row("mcp.*.resources", Kind::Bool).p(Restrict).page(),
     row("mcp.*.oauth.client_id", Kind::Text(256))
         .p(Trust)
-        .c("The server's sign-in registers as this app."),
+        .c("The server's sign-in registers as this app.")
+        .page(),
     row("mcp.*.oauth.client_metadata_url", URL)
         .p(Trust)
-        .c("The server's sign-in registers with the description at this address."),
+        .c("The server's sign-in registers with the description at this address.")
+        .page(),
     row("mcp.*.oauth.callback_port", int(1024, 65535, U::None))
         .p(Trust)
-        .c("The server's sign-in comes back to this port of this computer."),
+        .c("The server's sign-in comes back to this port of this computer.")
+        .page(),
     row("mcp.*.oauth.scope", Kind::Text(512))
         .p(Trust)
-        .c("The server's sign-in asks for these permissions."),
+        .c("The server's sign-in asks for these permissions.")
+        .page(),
     row("mcp_catalog.enabled", Kind::Bool).now().page(),
     row("mcp_catalog.url", URL)
         .c("Add a server then lists the servers this address offers.")
         .d(Dir::Unset)
-        .now(),
+        .now()
+        .page(),
     // hooks
-    row("hooks.*.event", Kind::Choice(&["session_start", "pre_tool", "post_tool", "turn_end"]))
-        .p(Trust)
-        .c("This hook then runs at another moment.")
-        .weak(),
+    row(
+        "hooks.*.event",
+        Kind::Choice(&["session_start", "pre_tool", "post_tool", "turn_end"]),
+    )
+    .p(Trust)
+    .c("This hook then runs at another moment.")
+    .weak()
+    .page(),
     row("hooks.*.command", Kind::Text(2000))
         .p(Trust)
         .c("This command runs on this computer, with no question, at the hook's moment.")
-        .weak(),
-    row("hooks.*.tools", LIST)
+        .weak()
+        .page(),
+    row("hooks.*.tools", LIST).p(Trust).c("This hook then runs around other tools.").weak().page(),
+    row("hooks.*.timeout_ms", int(1000, 3_600_000, MS))
         .p(Trust)
-        .c("This hook then runs around other tools.")
-        .weak(),
-    row("hooks.*.timeout_ms", int(1000, 3_600_000, MS)).p(Trust),
+        .page(),
     row("hooks.*.enabled", Kind::Bool)
         .p(Trust)
         .c("A hook that runs before a tool can refuse it; turned off, it no longer does.")
         .d(Dir::Off)
-        .g(Guard::PreTool),
+        .g(Guard::PreTool)
+        .page(),
     // code helpers
     row("lsp.enabled", Kind::Bool).p(Restrict).page(),
-    row("lsp.wait_ms", int(1000, 60_000, MS)).p(Yes),
-    row("lsp.servers.*.enabled", Kind::Bool).p(Trust),
+    row("lsp.wait_ms", int(1000, 60_000, MS)).p(Yes).page(),
+    row("lsp.servers.*.enabled", Kind::Bool).p(Trust).page(),
     row("lsp.servers.*.command", Kind::Words(32))
         .p(Trust)
         .c("This program runs on this computer whenever a chat edits a file it reads.")
-        .d(Dir::Unset),
-    row("lsp.servers.*.extensions", LIST).p(Trust),
+        .d(Dir::Unset)
+        .page(),
+    row("lsp.servers.*.extensions", LIST).p(Trust).page(),
     row("lsp.servers.*.env", Kind::SecretMap(32))
         .p(Trust)
-        .c("A new variable can change what the language server's program runs.")
-        .d(Dir::SameNames),
-    row("lsp.servers.*.initialization", Kind::Opaque).p(Trust),
+        .n("This version shows a language server's variables and does not change them.")
+        .page(),
+    row("lsp.servers.*.initialization", Kind::Opaque)
+        .p(Trust)
+        .n("This value has parts this page does not edit.")
+        .page(),
     // skills, plugins, agents, commands
     row("skills.paths", LIST)
         .p(Yes)
         .c("The skills in this folder are offered in every later chat.")
-        .d(Dir::Remove),
+        .d(Dir::Remove)
+        .page(),
     row("plugins.paths", LIST)
         .p(Yes)
-        .c("The plugins in this folder are loaded into every later chat.")
-        .d(Dir::Remove),
+        .c("The hooks, servers and commands of the plugins in this folder run on this computer in every later chat, with no question.")
+        .d(Dir::Remove)
+        .page(),
     row("plugins.disabled", LIST)
         .p(Yes)
         .c("This plugin's hooks, commands and instructions are loaded into every later chat.")
-        .d(Dir::Add),
+        .d(Dir::Add)
+        .page(),
     row("agent.*.description", Kind::Text(500))
         .p(Yes)
-        .c("This changes what the model is told this agent is for."),
-    row("agent.*.mode", Kind::Choice(&["primary", "subagent", "all"]))
-        .p(Yes)
-        .c("This agent can then be used in other places."),
+        .c("This changes what the model is told this agent is for.")
+        .page(),
+    row(
+        "agent.*.mode",
+        Kind::Choice(&["primary", "subagent", "all"]),
+    )
+    .p(Yes)
+    .c("This agent can then be used in other places.")
+    .page(),
     row("agent.*.model", Kind::Model { nullable: true })
         .p(Yes)
-        .c("This agent then sends its work to this model."),
+        .c("This agent then sends its work to this model.")
+        .page(),
     row("agent.*.prompt", Kind::LongText(20_000))
         .p(Yes)
-        .c("These instructions steer every later chat in this agent."),
-    row("agent.*.temperature", Kind::Float { min: 0.0, max: 2.0 }).p(Yes),
-    row("agent.*.top_p", Kind::Float { min: 0.0, max: 1.0 }).p(Yes),
+        .c("These instructions steer every later chat in this agent.")
+        .page(),
+    row("agent.*.temperature", Kind::Float { min: 0.0, max: 2.0 })
+        .p(Yes)
+        .page(),
+    row("agent.*.top_p", Kind::Float { min: 0.0, max: 1.0 })
+        .p(Yes)
+        .page(),
     row("agent.*.steps", int(1, 1000, U::None))
         .p(Yes)
         .c("This agent may then take more steps in one turn.")
-        .d(Dir::Lower),
-    row("agent.*.enable_thinking", Kind::Bool).p(Yes),
-    row("agent.*.parallel_tool_calls", Kind::Bool).p(Yes),
-    row("agent.*.hidden", Kind::Bool).p(Yes),
-    row("agent.*.disable", Kind::Bool).p(Yes),
-    row("agent.*.instructions", Kind::Bool).p(Yes),
+        .d(Dir::Lower)
+        .page(),
+    row("agent.*.enable_thinking", Kind::Bool).p(Yes).page(),
+    row("agent.*.parallel_tool_calls", Kind::Bool).p(Yes).page(),
+    row("agent.*.hidden", Kind::Bool).p(Yes).page(),
+    row("agent.*.disable", Kind::Bool).p(Yes).page(),
+    row("agent.*.instructions", Kind::Bool).p(Yes).page(),
     row("command.*.template", Kind::LongText(20_000))
         .p(Trust)
         .c("This text is sent to the model whenever the command is run.")
-        .d(Dir::Unset),
-    row("command.*.description", Kind::Text(500)).p(Trust),
+        .d(Dir::Unset)
+        .page(),
+    row("command.*.description", Kind::Text(500))
+        .p(Trust)
+        .page(),
     row("command.*.agent", Kind::Agent)
         .p(Trust)
         .c("The command then runs in this agent.")
-        .d(Dir::Unset),
+        .d(Dir::Unset)
+        .page(),
     row("command.*.model", Kind::Model { nullable: true })
         .p(Trust)
         .c("The command then sends its work to this model.")
-        .d(Dir::Unset),
+        .d(Dir::Unset)
+        .page(),
     // §9.4 Subagents, `[A10]`: raising a cap, "No limit", batch on and explore always ask first.
     row("subagents.explore", Kind::Choice(&["auto", "on", "off"]))
         .c("The model then hands searches to a helper more often, in runs without a person too.")
-        .d(Dir::Order(&["off", "auto", "on"])),
+        .d(Dir::Order(&["off", "auto", "on"]))
+        .page(),
     row("subagents.parallel", int(1, 8, U::None))
         .c("More helpers may then run at once.")
-        .d(Dir::Lower),
+        .d(Dir::Lower)
+        .page(),
     row("subagents.parallel_by_provider", Kind::Map(16))
         .c("More helpers may then run at once on these providers.")
-        .d(Dir::None),
+        .d(Dir::None)
+        .page(),
     row("subagents.batch", Kind::Bool)
         .c("The model may then start several helpers in one request.")
-        .d(Dir::Off),
+        .d(Dir::Off)
+        .page(),
     row("subagents.per_turn", int(1, 32, U::None))
         .c("More helpers may then run in one turn.")
-        .d(Dir::Lower),
-    row("subagents.tokens_per_turn", int0(0, 10_000_000, U::Tokens, NO_LIMIT))
-        .c("Helpers may then spend more in one turn.")
-        .d(Dir::Lower),
+        .d(Dir::Lower)
+        .page(),
+    row(
+        "subagents.tokens_per_turn",
+        int0(0, 10_000_000, U::Tokens, NO_LIMIT),
+    )
+    .c("Helpers may then spend more in one turn.")
+    .d(Dir::Lower)
+    .page(),
     row("subagents.seconds", int0(0, 86_400, U::Seconds, NO_LIMIT))
         .c("One helper may then run longer.")
-        .d(Dir::Lower),
+        .d(Dir::Lower)
+        .page(),
     row("subagents.result_bytes", int(1024, 51_200, U::Bytes))
         .c("A helper's answer may then be longer.")
-        .d(Dir::Lower),
+        .d(Dir::Lower)
+        .page(),
     // web (`crates/hae-config/src/web.rs`), `[A9]` and `[A15]`
     row("web.enabled", Kind::Bool)
         .p(Restrict)
@@ -979,43 +1195,83 @@ pub const ROWS: &[Row] = &[
         .d(Dir::Add)
         .start()
         .page(),
-    row("web.sources.*.enabled", Kind::Bool).p(Restrict).start().page(),
-    row("web.sources.*.key_env", Kind::Text(128))
-        .n("A source's key is a variable of this computer, named in your settings file by hand."),
-    row("web.limits.searches_per_turn", int(1, 50, U::None)).p(Restrict).start().page(),
-    row("web.limits.searches_per_session", int(1, 2000, U::None)).p(Restrict).start().page(),
-    row("web.limits.fetches_per_turn", int(1, 200, U::Pages)).p(Restrict).start().page(),
-    row("web.fetch.timeout_s", int(5, 120, U::Seconds)).p(Restrict).start(),
-    row("web.cache.max_mb", int(50, 5000, U::Mib)).start(),
-    row("web.index.record", Kind::Bool).p(Restrict).start().page(),
-    row("web.index.max_gb", Kind::Float { min: 0.1, max: 50.0 }).start(),
+    row("web.sources.*.enabled", Kind::Bool)
+        .p(Restrict)
+        .start()
+        .page(),
+    row("web.sources.*.key_env", Kind::Text(128)).n("A source's key is a variable of this computer, named in your settings file by hand."),
+    row("web.limits.searches_per_turn", int(1, 50, U::None))
+        .p(Restrict)
+        .start()
+        .page(),
+    row("web.limits.searches_per_session", int(1, 2000, U::None))
+        .p(Restrict)
+        .start()
+        .page(),
+    row("web.limits.fetches_per_turn", int(1, 200, U::Pages))
+        .p(Restrict)
+        .start()
+        .page(),
+    row("web.fetch.timeout_s", int(5, 120, U::Seconds))
+        .p(Restrict)
+        .start()
+        .page(),
+    row("web.cache.max_mb", int(50, 5000, U::Mib))
+        .start()
+        .page(),
+    row("web.index.record", Kind::Bool)
+        .p(Restrict)
+        .start()
+        .page(),
+    row(
+        "web.index.max_gb",
+        Kind::Float {
+            min: 0.1,
+            max: 50.0,
+        },
+    )
+    .start()
+    .page(),
     row("web.crawl.background", Kind::Bool)
         .c("Haecceity then reads pages in the background, with no chat open.")
         .d(Dir::Off)
-        .start(),
-    row("web.crawl.pages_per_day", int(1, 50_000, U::Pages)).start(),
-    row("web.crawl.pages_per_host_per_day", int(1, 5000, U::Pages)).start(),
+        .start()
+        .page(),
+    row("web.crawl.pages_per_day", int(1, 50_000, U::Pages))
+        .start()
+        .page(),
+    row("web.crawl.pages_per_host_per_day", int(1, 5000, U::Pages))
+        .start()
+        .page(),
     row("web.server.url", URL)
-        .c("Every web search you make is then sent to this address.")
+        .c("Every web search you make is then sent to this address, without your search server's key variable.")
         .d(Dir::Unset)
-        .start(),
-    row("web.server.key_env", Kind::Text(128))
-        .n("A search server's key is a variable of this computer, named in your settings file by hand."),
+        .start()
+        .page(),
+    row("web.server.key_env", Kind::Text(128)).n("A search server's key is a variable of this computer, named in your settings file by hand.").page(),
     row("web.log", Kind::Bool)
         .c("Haecceity stops keeping a list of the web requests it makes.")
         .d(Dir::On)
-        .start(),
-    row("web.lang", Kind::Text(16)).start(),
+        .start()
+        .page(),
+    row("web.lang", Kind::Text(16)).start().page(),
     // §1.4, §9.5 Memory and knowledge
     row("instructions", LIST)
         .p(Yes)
         .c("These files are added to what every later chat starts with.")
-        .d(Dir::Remove),
+        .d(Dir::Remove)
+        .page(),
     row("compaction.auto", Kind::Bool).p(Yes).page(),
     row("compaction.prune", Kind::Bool).p(Yes).page(),
-    row("compaction.reserved_tokens", int(0, 1_000_000, U::Tokens)).p(Yes).page(),
-    row("tool_output.max_lines", int(100, 20_000, U::Lines)).p(Yes).page(),
-    row("tool_output.max_bytes", int(4096, 1_048_576, U::Bytes)).p(Yes).page(),
+    row("compaction.reserved_tokens", int(0, 1_000_000, U::Tokens))
+        .p(Yes)
+        .page(),
+    row("tool_output.max_lines", int(100, 20_000, U::Lines))
+        .p(Yes)
+        .page(),
+    row("tool_output.max_bytes", int(4096, 1_048_576, U::Bytes))
+        .p(Yes)
+        .page(),
     row("learn.ledger", Kind::Bool).p(Yes).page(),
     row("knowledge.enabled", Kind::Bool).page(),
     row("knowledge.map_tokens", int0(0, 8000, U::Tokens, OFF)).page(),
@@ -1030,15 +1286,23 @@ pub const ROWS: &[Row] = &[
     row("knowledge.retrieve_tokens", int0(0, 8000, U::Tokens, OFF)).page(),
     row("knowledge.model.mode", Kind::Choice(&["turn_end", "off"])).page(),
     row("knowledge.model.model", Kind::Model { nullable: true }).page(),
-    row("knowledge.model.max_tokens_per_turn", int(500, 50_000, U::Tokens)).page(),
+    row(
+        "knowledge.model.max_tokens_per_turn",
+        int(500, 50_000, U::Tokens),
+    )
+    .page(),
     row("knowledge.model.max_tokens_per_session", int(1000, 1_000_000, U::Tokens)).page(),
     row("knowledge.chats.enabled", Kind::Bool).page(),
     row("knowledge.chats.turn_chars", int(300, 4000, U::Chars)).page(),
     row("knowledge.chats.long_chats", int(0, 10_000, U::None)).page(),
     row("knowledge.chats.retrieve", Kind::Bool).page(),
-    row("knowledge.chats.retain_days", int0(0, 3650, U::Days, NO_LIMIT)).page(),
+    row(
+        "knowledge.chats.retain_days",
+        int0(0, 3650, U::Days, NO_LIMIT),
+    )
+    .page(),
     // §1.5, §9.6 Team and forges
-    row("team.repository", URL).n("Your team is started and joined in the Team place."),
+    row("team.repository", URL).n("Your team is started and joined in the Team place.").page(),
     row("team.publish", Kind::Choice(&["ask", "auto", "off"]))
         .c("What you worked on is then published to the team's repository without asking you.")
         .d(Dir::Order(&["off", "ask", "auto"]))
@@ -1047,44 +1311,41 @@ pub const ROWS: &[Row] = &[
         .c("The texts of your notes are then published to the team too.")
         .d(Dir::Order(&["work", "notes"]))
         .page(),
-    row("team.redact", LIST)
-        .c("These files can then be named in what is published.")
-        .d(Dir::Add)
-        .page(),
-    row("team.redact_labels", LIST)
-        .c("These words can then appear in what is published.")
-        .d(Dir::Add)
-        .page(),
-    row("team.sync_minutes", int(1, 1440, U::Minutes)),
-    row("team.idle_minutes", int(1, 1440, U::Minutes)),
-    row("team.directives_tokens", int(0, 4000, U::Tokens)),
+    row("team.redact", LIST).c("These files can then be named in what is published.").d(Dir::Add).page(),
+    row("team.redact_labels", LIST).c("These words can then appear in what is published.").d(Dir::Add).page(),
+    row("team.sync_minutes", int(1, 1440, U::Minutes)).page(),
+    row("team.idle_minutes", int(1, 1440, U::Minutes)).page(),
+    row("team.directives_tokens", int(0, 4000, U::Tokens)).page(),
     row("team.directives_unattended", Kind::Bool)
         .c("The team's directions then steer runs without a person too.")
-        .d(Dir::Off),
-    row("team.stalled_days", int(1, 365, U::Days)),
-    row("team.detail_days", int(1, 3650, U::Days)),
-    row("team.max_clone_mib", int(16, 10_240, U::Mib)),
-    row("team.max_packets_per_day", int(1, 10_000, U::None)),
-    row("team.board_write", Kind::Bool)
-        .c("The team's board is then mirrored to the forge.")
-        .d(Dir::Off),
-    row("team.chats.share", Kind::Choice(&["off", "notes", "excerpts"]))
-        .c("More of a chat may then be shared with the team.")
-        .d(Dir::Order(&["off", "notes", "excerpts"]))
+        .d(Dir::Off)
         .page(),
-    row("forge.*.kind", Kind::Choice(&["github", "gitlab", "gitea", "azure_devops"]))
-        .c("Haecceity will sign in to this host as this kind of forge.")
-        .g(Guard::NoSignIn)
-        .weak()
-        .page(),
-    row("forge.*.token_env", Kind::Text(128))
-        .n("A forge's token variable is named in your settings file, by hand."),
+    row("team.stalled_days", int(1, 365, U::Days)).page(),
+    row("team.detail_days", int(1, 3650, U::Days)).page(),
+    row("team.max_clone_mib", int(16, 10_240, U::Mib)).page(),
+    row("team.max_packets_per_day", int(1, 10_000, U::None)).page(),
+    row("team.board_write", Kind::Bool).n("This version of Haecceity does not mirror the board to a forge.").page(),
+    row(
+        "team.chats.share",
+        Kind::Choice(&["off", "notes", "excerpts"]),
+    )
+    .c("More of a chat may then be shared with the team.")
+    .d(Dir::Order(&["off", "notes", "excerpts"]))
+    .page(),
+    row(
+        "forge.*.kind",
+        Kind::Choice(&["github", "gitlab", "gitea", "azure_devops"]),
+    )
+    .c("Haecceity will sign in to this host as this kind of forge.")
+    .g(Guard::NoSignIn)
+    .weak()
+    .page(),
+    row("forge.*.token_env", Kind::Text(128)).n("A forge's token variable is named in your settings file, by hand.").page(),
     row("forge.*.client_id", Kind::Text(256))
         .c("The sign-in to this host registers as this app.")
         .g(Guard::NoSignIn)
         .page(),
-    row("forge.*.tenant", Kind::Text(128))
-        .c("The sign-in to this host goes through this tenant."),
+    row("forge.*.tenant", Kind::Text(128)).n("This version of Haecceity does not use a tenant.").page(),
     row("forge.*.allow_private", Kind::Bool)
         .c("Haecceity then connects to this address even though it is not on the public internet.")
         .d(Dir::Off)
@@ -1098,12 +1359,18 @@ pub const ROWS: &[Row] = &[
         .weak()
         .page(),
     // §1.6, §9.7 This computer: the terminal UI's look
-    row("tui.theme", Kind::Choice(&["auto", "dark", "light"])).p(Yes).start().page(),
+    row("tui.theme", Kind::Choice(&["auto", "dark", "light"]))
+        .p(Yes)
+        .start()
+        .page(),
     row("tui.ascii", Kind::Bool).p(Yes).start().page(),
-    row("tui.motion", Kind::Choice(&["full", "reduced"])).p(Yes).start().page(),
+    row("tui.motion", Kind::Choice(&["full", "reduced"]))
+        .p(Yes)
+        .start()
+        .page(),
     row("tui.screen_reader", Kind::Bool).p(Yes).start().page(),
     row("tui.show_thinking", Kind::Bool).p(Yes).start().page(),
-    row("tui.keybinds", Kind::Map(128)).start(),
+    row("tui.keybinds", Kind::Map(128)).start().page(),
     row("tui.mouse", Kind::Bool).p(Yes).start().page(),
 ];
 

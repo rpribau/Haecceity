@@ -1,0 +1,319 @@
+/* The projects in the sidebar (SIDEBAR.md §8.1), from the approved mock (ui-mock-3/sidebar.css). The rows, a chat's
+   menu button and its rename are layout.css's. */
+
+/* Its menus stand over all of it. Narrower it is a fixed sheet, which holds them too. */
+@media (min-width: 861px) {
+  .sidebar {
+    position: relative;
+  }
+}
+
+/* ── The head: Go to anything, and the two controls at the top right ── */
+.sb-head {
+  display: flex;
+  flex: none;
+  justify-content: flex-end;
+  gap: 4px;
+  padding: 0 0 10px;
+}
+
+.sb-head > .side-row {
+  flex: 1;
+  width: auto;
+  min-width: 0;
+}
+
+/* Beside the two controls the key would crowd them: it shows when the row is pointed at. */
+.sb-head .side-key {
+  opacity: 0;
+}
+
+.sb-head .side-row:hover .side-key,
+.sb-head .side-row:focus-visible .side-key {
+  opacity: 1;
+}
+
+.sb-head .icon {
+  width: 17px;
+  height: 17px;
+}
+
+.sb-head + .session-scroll {
+  display: flex;
+  flex-direction: column;
+  margin-top: 0;
+  scroll-padding: 40px 0;
+}
+
+/* ── A project is a heading, its chats a step in ── */
+.sb-group {
+  flex: none;
+}
+
+.sb-group + .sb-group {
+  margin-top: 14px;
+}
+
+/* Folded headings stand as a list. */
+.sb-folded + .sb-folded:not(.sb-loose) {
+  margin-top: 0;
+}
+
+.sb-title {
+  position: relative;
+  display: flex;
+  align-items: center;
+}
+
+.sb-title h2 {
+  flex: 1;
+  min-width: 0;
+  margin: 0;
+  font: inherit;
+}
+
+.sb-name {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  width: 100%;
+  min-height: 32px;
+  padding: 4px 8px;
+  border-radius: var(--r-s);
+  color: var(--ink);
+  font-size: var(--t-ui);
+  font-weight: var(--weight-semibold);
+  text-align: left;
+}
+
+.sb-name:hover {
+  background: var(--hover);
+}
+
+.sb-name > span:first-child {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* Folded over the open chat: the heading stands for it. */
+.sb-name.sb-here {
+  background: var(--press);
+}
+
+.sb-beside {
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  color: var(--ink-3);
+  font-size: var(--t-meta);
+  font-weight: var(--weight-regular);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* --ink-3 falls under 4.5:1 on the pressed fill. */
+.sb-here .sb-beside {
+  color: var(--ink-2);
+}
+
+.sb-name .chev {
+  flex: none;
+  width: 12px;
+  height: 12px;
+  color: var(--ink-3);
+  opacity: 0;
+}
+
+.sb-name[aria-expanded="false"] .chev {
+  opacity: 1;
+  transform: rotate(-90deg);
+}
+
+.sb-name .state-dot {
+  margin-right: 2px;
+  margin-left: auto;
+}
+
+.sb-title:hover .chev,
+.sb-title:focus-within .chev {
+  opacity: 1;
+}
+
+.sb-acts {
+  position: absolute;
+  right: 4px;
+  display: flex;
+  opacity: 0;
+}
+
+.sb-title:hover .sb-acts,
+.sb-acts:focus-within,
+.sb-acts:has([aria-expanded="true"]) {
+  opacity: 1;
+}
+
+.sb-title:hover .sb-name,
+.sb-title:focus-within .sb-name {
+  padding-right: 64px;
+}
+
+.sb-missing .sb-name > span:first-child {
+  color: var(--ink-3);
+}
+
+.sb-group .session-row {
+  padding-left: 20px;
+}
+
+.session-row > .sb-mark {
+  width: 13px;
+  height: 13px;
+}
+
+.sb-more {
+  display: flex;
+  align-items: center;
+  padding-right: 4px;
+}
+
+.sb-more .side-row {
+  flex: 1;
+  width: auto;
+  min-height: 28px;
+  padding: 4px 8px 4px 20px;
+  color: var(--ink-3);
+  font-size: var(--t-meta);
+}
+
+.sb-none {
+  margin: 0;
+  padding: 2px 8px 6px 20px;
+  color: var(--ink-3);
+  font-size: var(--t-meta);
+}
+
+/* ── The chats with no folder, apart: under the projects while they are few; at the foot, in sight, when they are
+   many ── */
+.sb-group.sb-loose {
+  position: sticky;
+  bottom: 0;
+  z-index: 1;
+  max-height: 46%;
+  margin: 14px 0 0;
+  padding: 8px 0 6px;
+  overflow-y: auto;
+  border-top: 1px solid var(--line);
+  background: var(--sunk);
+}
+
+.sb-loose .sb-name {
+  color: var(--ink-2);
+  font-weight: var(--weight-medium);
+}
+
+.sb-tilde {
+  color: var(--ink-3);
+  font-family: var(--font-mono);
+  font-size: var(--t-mono);
+}
+
+.sb-first {
+  padding: 10px 8px;
+  color: var(--ink-3);
+  font-size: var(--t-ui);
+  line-height: var(--lh-ui);
+}
+
+.sb-first p {
+  margin: 0 0 12px;
+}
+
+/* The places belong to the open chat's project: its name says which. */
+.side-row > .sb-of {
+  min-width: 0;
+  margin-left: auto;
+  overflow: hidden;
+  color: var(--ink-3);
+  font-size: var(--t-meta);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.side-row[aria-current="page"] > .sb-of {
+  color: var(--ink-2);
+}
+
+/* ── The menu of a chat or a project ── */
+.sb-menu {
+  position: absolute;
+  width: 220px;
+  padding: 4px;
+}
+
+.sb-menu-narrow {
+  width: 160px;
+}
+
+.sb-path {
+  margin: 0;
+  padding: 6px 8px;
+  color: var(--ink-3);
+  font-size: var(--t-meta);
+  overflow-wrap: anywhere;
+}
+
+.sb-why {
+  display: block;
+  color: var(--ink-3);
+  font-size: var(--t-meta);
+}
+
+.sb-menu .side-row:disabled {
+  opacity: 1;
+  color: var(--ink-3);
+}
+
+.sb-menu hr {
+  height: 1px;
+  margin: 4px 8px;
+  border: 0;
+  background: var(--line);
+}
+
+/* ── The toast's Undo ── */
+.toast-undo {
+  min-height: 24px;
+  color: inherit;
+  font-weight: var(--weight-semibold);
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+
+.toast-undo:focus-visible {
+  outline-color: var(--on-primary);
+}
+
+/* A finger has no hover: the controls are always there. */
+@media (hover: none), (max-width: 860px) {
+  .sb-acts,
+  .sb-name .chev {
+    opacity: 1;
+  }
+
+  .sb-acts .icon-btn,
+  .sb-head .icon-btn,
+  .sb-more .icon-btn {
+    min-width: 32px;
+    min-height: 32px;
+  }
+
+  .sb-name {
+    padding-right: 72px;
+  }
+
+  .sb-more .side-row {
+    min-height: 32px;
+  }
+}

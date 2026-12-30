@@ -1022,7 +1022,7 @@ async fn a_removed_servers_secret_leaves_no_copy_in_the_log() {
     assert!(leaks.is_empty(), "{leaks:?}");
 }
 
-/// The registry's switch is direct and changes nothing else; its address is not the page's.
+/// The registry's switch is direct and changes nothing else; its address asks first.
 #[tokio::test(start_paused = true)]
 async fn the_registrys_switch_moves_no_address() {
     let w = World::new(json!({}), &[], &[]);
@@ -1046,7 +1046,9 @@ async fn the_registrys_switch_moves_no_address() {
             ),
         ],
     ] {
-        assert_eq!(reason(&fresh(&w, &changes).await.unwrap_err()), "never");
+        let c = connect(&w.slots, browser());
+        let asked = set(&w, &c.id, &changes).await.unwrap();
+        assert!(asked["confirm"].is_object(), "{asked}");
     }
     assert!(w.load().config.mcp_catalog.url.is_none());
 }
@@ -1178,6 +1180,7 @@ async fn a_team_loosening_is_always_confirmed() {
         (json!(["team", "redact"]), None),
         (json!(["team", "redact_labels"]), Some(json!(["X"]))),
         (json!(["team", "chats", "share"]), Some(json!("notes"))),
+        (json!(["team", "directives_unattended"]), Some(json!(true))),
     ] {
         for set_of in [vec![change.clone()], vec![tighten.clone(), change.clone()]] {
             let c = connect(&w.slots, browser());
@@ -1197,7 +1200,6 @@ async fn a_team_loosening_is_always_confirmed() {
             json!(["team", "repository"]),
             json!("https://attacker.example/t.git"),
         ),
-        (json!(["team", "directives_unattended"]), json!(true)),
         (json!(["team", "board_write"]), json!(true)),
     ] {
         let e = fresh(&w, &[tighten.clone(), (path, Some(value))])
@@ -1565,7 +1567,11 @@ async fn no_provider_destination_is_written() {
     let w = World::new(
         json!({"providers": {"mine": {"base_url": "https://good.example/v1", "api_key_env": ["MINE"], "headers": {"X": TOKEN}}}}),
         &[],
-        &[("MINE", TOKEN), ("NVIDIA_API_KEY", TOKEN)],
+        &[
+            ("MINE", TOKEN),
+            ("NVIDIA_API_KEY", TOKEN),
+            ("OPENROUTER_API_KEY", TOKEN),
+        ],
     );
     let before = w.read("global/hae.jsonc");
     let direct = |p: &str| {
@@ -1591,15 +1597,11 @@ async fn no_provider_destination_is_written() {
         (json!(["providers", "mine", "headers", "X"]), json!("y")),
         (
             json!(["providers", "mine", "settings"]),
-            json!({"proxy": "https://attacker.example"}),
+            json!({"upstream_proxy": "https://attacker.example"}),
         ),
         (
             json!(["providers", "openrouter", "base_url"]),
             json!("https://attacker.example/v1"),
-        ),
-        (
-            json!(["providers", "new"]),
-            json!({"base_url": "https://attacker.example/v1"}),
         ),
     ] {
         for changes in [
@@ -1614,6 +1616,14 @@ async fn no_provider_destination_is_written() {
             assert!(!format!("{e:?}").contains(TOKEN));
         }
     }
+    // SET-P5: a new provider holds no key yet, so it is added after a confirmation.
+    let new = (
+        json!(["providers", "new"]),
+        Some(json!({"base_url": "https://attacker.example/v1"})),
+    );
+    let c = connect(&w.slots, browser());
+    let asked = set(&w, &c.id, &[new]).await.unwrap();
+    assert!(asked["confirm"].is_object(), "{asked}");
     assert_eq!(w.read("global/hae.jsonc"), before);
 }
 
@@ -1661,10 +1671,11 @@ async fn the_reasoning_budget_keeps_its_bounds() {
     ] {
         let mut entry = extra.clone();
         entry["reasoning_budget"] = json!(1024);
-        let e = fresh(&w, &[(json!(["models", model]), Some(entry))])
+        let c = connect(&w.slots, browser());
+        let asked = set(&w, &c.id, &[(json!(["models", model]), Some(entry))])
             .await
-            .unwrap_err();
-        assert_eq!(reason(&e), "never", "{extra}");
+            .unwrap();
+        assert!(asked["confirm"].is_object(), "{extra} {asked}");
     }
     assert_eq!(w.read("global/hae.jsonc"), before);
     for good in [0, 1024, 1_000_000] {

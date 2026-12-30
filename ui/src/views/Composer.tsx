@@ -18,6 +18,9 @@ import type { SlotState } from "../state/slot";
 import { slot as current, useStore } from "../state/store";
 import { controller } from "../start";
 import { visible } from "../text/visible";
+import { HOME_WORDS } from "../state/home";
+import { places } from "../state/places";
+import { goneHere, PlaceLabel } from "./ChatPlace";
 import { addPage, addResource, attachFiles, carries, dropped, held, pastedAddress, pastedFiles, SAY, STEER_KEY, typedResource, type ServerResource } from "./attach";
 import { ChipCard, Chips, Notes } from "./Chips";
 import { Finder } from "./Finder";
@@ -45,6 +48,9 @@ export const MODE_NAMES: Record<PermissionMode, string> = {
   plan: "Plan",
   yolo: "YOLO",
 };
+
+/** The modes of the chat on screen: with no folder only Manual and Plan (SIDEBAR.md R7). */
+export const modesHere = (yolo: boolean, noFolder: boolean): PermissionMode[] => (noFolder ? ["manual", "plan"] : modeCycle(yolo));
 
 /** Send's reason while the connection is down. */
 export const SEND_WAITS = "Sends when the connection is back";
@@ -173,7 +179,7 @@ export function Composer({ slot, ready }: { slot: SlotState; ready: boolean }) {
 
   const send = (text: string, steer = false) => {
     // Offline the draft stays: it goes when the connection is back and the person sends it.
-    if (!controller || !ready) return;
+    if (!controller || !ready || goneHere(places.getState())) return;
     // A command of the page or the engine takes no chips: they stay for the message.
     const taken = carries(text) ? chips : NONE;
     if (held(taken) || (slot.hold && carries(text))) return;
@@ -349,7 +355,7 @@ export function Composer({ slot, ready }: { slot: SlotState; ready: boolean }) {
       }
     } else if (e.key === "Tab" && e.shiftKey && draft === "" && slot.mode) {
       e.preventDefault();
-      const order = modeCycle(yoloAllowed);
+      const order = modesHere(yoloAllowed, places.getState().noFolder);
       const next = order[(order.indexOf(slot.mode) + 1) % order.length] ?? "manual";
       void controller?.op({ type: "set_mode", mode: next, approve: null });
     } else if (e.key === "Escape" && edit) {
@@ -372,6 +378,7 @@ export function Composer({ slot, ready }: { slot: SlotState; ready: boolean }) {
   const holds = slot.hold ? (slot.hold.kind === "half" ? BACK.halfHold : BACK.otherHold) : null;
   const why = carries(draft) ? (holds ?? held(chips)) : null;
   const blind = row?.images === false;
+  const gone = useStore(places, goneHere) !== undefined;
   const card = pop?.kind === "card" ? chips.find((c) => c.key === pop.chip) : undefined;
   const plusOpen = !!pop && pop.kind !== "card";
   const stop = (quiet: boolean) => (
@@ -438,7 +445,8 @@ export function Composer({ slot, ready }: { slot: SlotState; ready: boolean }) {
         <textarea
           ref={editor}
           aria-label="Message"
-          placeholder="Tell Haecceity what to do"
+          placeholder={gone ? HOME_WORDS.gone : "Tell Haecceity what to do"}
+          disabled={gone}
           value={draft}
           readOnly={edit?.sending}
           rows={1}
@@ -474,7 +482,7 @@ export function Composer({ slot, ready }: { slot: SlotState; ready: boolean }) {
               title={SAY.plus}
               aria-haspopup="menu"
               aria-expanded={plusOpen}
-              disabled={!ready}
+              disabled={!ready || gone}
               onClick={() => {
                 const now = attach.getState().pop; // not what is drawn: Esc and Enter can come within one frame
                 openPop(now && now.kind !== "card" ? null : { kind: "menu" });
@@ -489,7 +497,7 @@ export function Composer({ slot, ready }: { slot: SlotState; ready: boolean }) {
             aria-haspopup="dialog"
             aria-label={`Mode: ${mode ? MODE_WORDS[mode].word : "unknown"}`}
             title={mode ? `${MODE_NAMES[mode]}: ${MODE_WORDS[mode].line} (Shift+Tab in the empty editor cycles)` : undefined}
-            disabled={!ready}
+            disabled={!ready || gone}
             onClick={() => app.setState({ panel: "mode" })}
           >
             <span className="v">{mode ? MODE_NAMES[mode] : "Mode"}</span>
@@ -497,6 +505,7 @@ export function Composer({ slot, ready }: { slot: SlotState; ready: boolean }) {
             {mode && <span className="long" data-line={MODE_WORDS[mode].line} />}
             <Icon name="chevron-down" className="chev" />
           </button>
+          <PlaceLabel />
           {agents.length > 1 && (
             <button
               type="button"
@@ -530,7 +539,7 @@ export function Composer({ slot, ready }: { slot: SlotState; ready: boolean }) {
             <Icon name="chevron-down" className="chev" />
           </button>
           {!slot.busy ? (
-            <button type="submit" className="send" aria-label="Send" title={!ready ? SEND_WAITS : (why ?? (edit ? BACK.goSendTip : "Send (Enter)"))} disabled={!ready || !!why || !typed || !!edit?.sending}>
+            <button type="submit" className="send" aria-label="Send" title={!ready ? SEND_WAITS : gone ? HOME_WORDS.gone : (why ?? (edit ? BACK.goSendTip : "Send (Enter)"))} disabled={!ready || gone || !!why || !typed || !!edit?.sending}>
               <Icon name="arrow-up" />
             </button>
           ) : !limits || !typed ? (

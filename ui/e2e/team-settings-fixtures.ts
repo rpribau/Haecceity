@@ -83,7 +83,7 @@ export const teamRows: HostRowFixture[] = [
   { key: "team.chats.share", kind: { kind: "choice", values: ["off", "notes", "excerpts"] }, value: "off", default: "off", class: "confirmed", classOf: ORDER(["off", "notes", "excerpts"]), view: () => ({ title: "Change “Sharing from a chat”?", means: ["More of a chat may then be shared with the team."] }) },
   { key: "team.redact", kind: list, value: REDACT, default: REDACT, class: "confirmed", classOf: fewer, view: () => ({ title: "Change “Never published: files”?", means: ["These files can then be named in what is published."] }) },
   { key: "team.redact_labels", kind: list, value: [], default: [], class: "confirmed", classOf: fewer, view: () => ({ title: "Change “Never published: words”?", means: ["These words can then appear in what is published."] }) },
-  { key: "team.sync_minutes", kind: { kind: "int", min: 1, max: 1440, unit: "minutes" }, value: 10, default: 10, page: false, why: "Not in this page yet." },
+  { key: "team.sync_minutes", kind: { kind: "int", min: 1, max: 1440, unit: "minutes" }, value: 10, default: 10 },
 ];
 
 const FINGERPRINT = "4F:2A:91:C0:7B:3E:5D:18:A2:66:0F:E4:93:1B:7C:D5:28:4A:B9:03:6E:F1:52:8D:C7:10:3A:9E:64:B2:0D:9C";

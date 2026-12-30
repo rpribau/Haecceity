@@ -74,9 +74,11 @@ fn port_is_closed_to_children(port: u16) -> bool {
 
 /// What every terminal of a server starts with.
 pub struct Settings {
-    /// The project's folder.
+    /// The project's folder; the home in a chat with no folder (SIDEBAR.md [S103]).
     pub folder: PathBuf,
     pub home: PathBuf,
+    /// Every terminal opens in `folder` then, whatever the page or a git setting names.
+    pub no_project: bool,
     pub keep: Duration,
     env: Env,
     shell: Option<PathBuf>,
@@ -93,12 +95,16 @@ impl Settings {
         hae_tools::hide_from_children(
             (loaded.key_names.iter().cloned()).chain(loaded.config.provider_key_names()),
         );
-        let folder = host.project_root().to_path_buf();
         let env = env::terminal_env(env, &hae_tools::hidden_from_children());
         let var = |name: &str| env.get(std::ffi::OsStr::new(name));
+        let home = var("HOME").map_or_else(|| "/".into(), PathBuf::from);
         Self {
-            folder,
-            home: var("HOME").map_or_else(|| "/".into(), PathBuf::from),
+            folder: match loaded.no_project {
+                true => home.clone(),
+                false => host.project_root().to_path_buf(),
+            },
+            home,
+            no_project: loaded.no_project,
             keep: KEEP,
             shell: env::login_shell(var("SHELL").map(|s| s.as_os_str()), &env::listed_shells()),
             env,
@@ -439,6 +445,12 @@ impl Terminals {
         }
     }
 
+    /// A shell runs or starts: its engine is not ended for being idle (SIDEBAR.md D7).
+    pub(crate) fn any_live(&self) -> bool {
+        let all = lock(&self.all);
+        all.starting > 0 || (all.by_id.values()).any(|t| lock(&t.state).exit.is_none())
+    }
+
     /// Ends every terminal, together, and waits for it: two seconds at most.
     pub async fn shutdown(&self) {
         let all: Vec<_> = {
@@ -465,6 +477,7 @@ impl Terminals {
         p: &TerminalOpenParams,
     ) -> Result<(Arc<Terminal>, u64, mpsc::Receiver<FromPty>, bool), RpcError> {
         let folder = match p.folder {
+            _ if self.settings.no_project => &self.settings.folder,
             Some(TerminalFolder::Home) => &self.settings.home,
             Some(TerminalFolder::Project) => &self.settings.folder,
             None => {

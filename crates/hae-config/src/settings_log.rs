@@ -351,6 +351,15 @@ fn redact_at(path: &[String], value: &Value, secrets: &[String], hidden: &mut bo
     match value {
         Value::String(s) => {
             let mut out = s.clone();
+            // A login inside an address, under any name (a proxy's): hidden whole, so no page
+            // writes a cut address back over it.
+            if url::Url::parse(&out)
+                .is_ok_and(|u| !u.username().is_empty() || u.password().is_some())
+                && !path.last().is_some_and(|k| address_key(k))
+            {
+                *hidden = true;
+                out = HIDDEN.to_owned();
+            }
             if path.last().is_some_and(|k| address_key(k)) {
                 let shown = url_shown(&out);
                 if shown != out {

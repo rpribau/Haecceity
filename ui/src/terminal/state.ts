@@ -297,6 +297,7 @@ async function attach(key: number, id: string): Promise<void> {
   const size = live.ready ? live.size : likelySize();
   try {
     const r = await request<TerminalAttachResult>("terminal/attach", { id, ...size });
+    if (!tabOf(key)) return; // another place came on screen
     live.told = size;
     live.owed = 0;
     live.quietUntil = Date.now() + QUIET_MS;
@@ -497,15 +498,21 @@ export async function start({ folder, at }: { folder?: TerminalFolder; at?: numb
   if (!old && isFull(get())) return full();
   if (!seenHere && stored(SEEN) === null) return set({ sheet: { kind: "first", at } });
   opening = true;
+  const asked = client;
+  // Another place is on screen by now: its terminals are not these, and this one shows when the person is back.
+  const left = () => client !== null && client !== asked;
   let made: Tab;
   try {
     // It ended, but the host counts it until it is closed.
     if (old?.id) await request("terminal/close", { id: old.id });
+    if (left()) return;
     const size = likelySize();
     const { terminal } = await request<TerminalResult>("terminal/open", { ...size, ...(folder ? { folder } : {}) });
+    if (left()) return;
     made = tabFrom(terminal);
     Object.assign(liveOf(made.key), { told: size, size });
   } catch (e) {
+    if (left()) return;
     const why = refusal(e);
     if (why === "ask_folder") return set({ sheet: { kind: "folder", names: ((e as RpcError).data as { names?: string[] }).names ?? [], at } });
     if (why === "limit") return full();

@@ -16,6 +16,7 @@ import { controller } from "../../start";
 import { setTheme, useTheme, type ThemeChoice } from "../../theme";
 import { visible, visibleLines } from "../../text/visible";
 import { inApp } from "../../wire/app";
+import { places } from "../../state/places";
 import { trustWaiting } from "../../state/slot";
 import { catalogView } from "../../state/catalog";
 import { DOCS, Running, Updates } from "./About";
@@ -30,13 +31,13 @@ import { blockedBy, FileBanner } from "./FileState";
 import { namingNote, Store } from "./Knowledge";
 import { Layers } from "./Layers";
 import { needsYou, Overview } from "./Overview";
-import { Rules } from "./Permissions";
 import { missingKeys, Providers } from "./Providers";
 import { MODE_NAMES, Row, wordsFor, type ControlEnv } from "./Row";
 import { pending } from "./save";
 import { findSettings, openSetting, settingsLanding } from "./search";
 import { GROUPS, rowDomId, SECTIONS, sectionOf, type RowDef } from "./sections";
-import { Extensions, Skills } from "./Skills";
+import { Skills } from "./Skills";
+import { sheetView } from "./sheet";
 import { ForgeSheet, forgeView } from "./team/Forges";
 
 const THEMES: [ThemeChoice, string][] = [
@@ -91,9 +92,6 @@ const toComposer = (panel: "model" | "mode") => {
 function parts(row: RowDef, data: SettingsData, reload: () => void): { value?: ReactNode; extra?: ReactNode; important?: ReactNode; warn?: string | null } {
   const s = slot.getState();
   const ui = app.getState();
-  const config = data.config;
-  const names = (prefix: string) => (config?.settings ?? []).filter((x) => x.key.startsWith(prefix)).map((x) => x.key.slice(prefix.length));
-  const list = (prefix: string) => <span className="sval">{visible(names(prefix).join(", ") || "None")}</span>;
   switch (row.id) {
     case "chat-model": {
       const level = s.settings && levelWord({ thinking: s.settings.thinking, budget: s.settings.reasoning_budget });
@@ -123,51 +121,18 @@ function parts(row: RowDef, data: SettingsData, reload: () => void): { value?: R
       const missing = missingKeys(data).filter((m) => m.uses.some((u) => u.startsWith("fallback")));
       return { warn: missing.length ? missing.map((m) => `${m.id} has no key yet, so this fallback cannot run.`).join(" ") : null };
     }
-    case "models":
-      return { value: list("models.") };
-    case "agents":
-      return { value: <span className="sval">{visible(ui.agents.map((a) => a.name).join(", ") || names("agent.").join(", ") || "None")}</span> };
-    case "commands":
-      return { value: list("command.") };
     case "providers":
-      return { extra: <Providers data={data} /> };
+      return { extra: <Providers /> };
     case "yolo":
       return { value: <span className="sval">{ui.yoloAllowed ? "Can be turned on in a chat" : "Off"}</span> };
     case "floor":
       return { value: <span className="sval">{data.permissions ? `${data.permissions.floor.length} rules` : ""}</span> };
-    case "permission": {
-      const p = data.permissions;
-      if (!p) return {};
-      return {
-        extra: (
-          <>
-            <Rules rules={p.rules} label="Your rules" />
-            {p.agentRules.length > 0 && (
-              <>
-                <h3 className="sub3">Rules of the agent {visible(p.agent ?? "")}</h3>
-                <Rules rules={p.agentRules} label={`Rules of the agent ${p.agent ?? ""}`} />
-              </>
-            )}
-          </>
-        ),
-      };
-    }
     case "servers":
       return { extra: <Connections servers={data.mcp} onChanged={reload} /> };
     case "mcp-add":
       return { value: <AddServer /> };
     case "skills":
       return { extra: <Skills skills={data.skills} waiting={s.trust.filter((e) => e.item.kind === "skill" && e.status === "pending")} onChanged={reload} /> };
-    case "skills-install":
-      return { value: <span className="soon-tag">Not in this page yet</span> };
-    case "plugins.disabled":
-      return { extra: config && <Extensions items={config.extensions} kind="plugin" label="Plugins" /> };
-    case "lsp.servers":
-      return { value: list("lsp.servers."), extra: config && <Extensions items={config.extensions} kind="lsp" label="Language servers" /> };
-    case "hooks":
-      return { value: list("hooks."), extra: config && <Extensions items={config.extensions} kind="hook" label="Hooks" /> };
-    case "web-sources":
-      return { value: list("web.sources.") };
     case "instruction-files":
       return {
         extra: (
@@ -272,12 +237,14 @@ export function Settings({ tab }: { tab: SettingsTab }) {
   const rev = useStore(app, (s) => s.settingsRev);
   const connects = useStore(app, (s) => s.connects); // also a reconnect too quick to be seen in `ready`
   const sheet = useStore(pending, (p) => p.current);
+  const entry = useStore(sheetView, (s) => s.open);
   useStore(slot, (s) => s.settings); // the chat's model and mode rows follow the chat
   useStore(slot, (s) => s.mode);
   const landing = useStore(settingsLanding, (s) => s);
   const catalog = useStore(catalogView, (s) => s.screen !== null);
   const forgeScreen = useStore(forgeView, (s) => s.screen !== null);
   const servers = useStore(serverView, (s) => s.screen); // ST6m: a server's sheet, Add a server
+  const noFolder = useStore(places, (s) => s.noFolder);
   const [query, setQuery] = useState("");
   const [flash, setFlash] = useState<string | null>(null);
   const heading = useRef<HTMLHeadingElement>(null);
@@ -353,8 +320,8 @@ export function Settings({ tab }: { tab: SettingsTab }) {
         </div>
       );
     }
-    // ST6d: the forges are a list of entries with their own control, drawn full width (the mock's screen 16).
-    if (row.id === "forges" && row.control) {
+    // A list of entries with its own control, drawn full width (the mock's screen 16: the forges).
+    if (row.wide && row.control) {
       const Own = row.control;
       return (
         <div key={row.id} id={id} className={`sblock${flash === id ? " flash" : ""}`} tabIndex={-1}>
@@ -408,6 +375,7 @@ export function Settings({ tab }: { tab: SettingsTab }) {
         )}
       </aside>
       <section className="sbody" aria-labelledby={sheet ? "st-conf-h" : "set-h"}>
+        {noFolder && <p className="fine">A project’s settings show when you are in a chat of it.</p>}
         {tab === "connections" && catalog ? (
           <Catalog />
         ) : sheet ? (
@@ -416,6 +384,8 @@ export function Settings({ tab }: { tab: SettingsTab }) {
           <ForgeSheet />
         ) : tab === "connections" && servers ? (
           servers === "server" ? <ServerSheet env={env} blocked={blocked} /> : <AddServerSheet env={env} />
+        ) : entry?.section === tab ? (
+          <entry.View env={env} blocked={blocked} />
         ) : (
           <>
             <button type="button" className="btn btn-ghost btn-sm back-narrow" onClick={() => go("overview")}>

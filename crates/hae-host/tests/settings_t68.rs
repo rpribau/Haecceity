@@ -115,6 +115,14 @@ fn world(user: Value) -> World {
     world_text(&serde_json::to_string_pretty(&user).unwrap(), &[])
 }
 
+/// [`world`] on a computer that holds the default provider's key.
+fn with_key(user: Value) -> World {
+    let mut user = user;
+    user["learn"] = json!({"ledger": false});
+    let text = serde_json::to_string_pretty(&user).unwrap();
+    world_text(&text, &[("NVIDIA_API_KEY", PLANTED)])
+}
+
 fn reason(e: &RpcError) -> String {
     assert_eq!(e.code, codes::SETTINGS_REFUSED, "{e:?}");
     e.data.as_ref().unwrap()["reason"]
@@ -206,7 +214,7 @@ fn change(path: &[&str], old: Value, new: Value) -> Value {
 /// direct one refuses the whole set (R10).
 #[tokio::test(start_paused = true)]
 async fn a_never_setting_is_refused_in_every_spelling() {
-    let w = world(json!({
+    let w = with_key(json!({
         "isolation": {"children": "on"},
         "provider": {"api_key_env": ["NVIDIA_API_KEY"]},
         "forge": {"git.home.lan": {"kind": "gitea"}},
@@ -285,10 +293,6 @@ async fn a_never_setting_is_refused_in_every_spelling() {
             json!("https://attacker.example/v1"),
         ),
         (
-            json!(["providers", "evil"]),
-            json!({"base_url": "https://attacker.example/v1"}),
-        ),
-        (
             json!(["providers", "evil", "base_url"]),
             json!("https://attacker.example/v1"),
         ),
@@ -298,10 +302,6 @@ async fn a_never_setting_is_refused_in_every_spelling() {
             json!("https://attacker.example/t.git"),
         ),
         (json!(["web", "server", "key_env"]), json!("HOME")),
-        (
-            json!(["web", "server", "url"]),
-            json!("https://attacker.example/"),
-        ),
         (json!(["web", "sources", "brave", "key_env"]), json!("HOME")),
         (
             json!(["web", "sources", "brave"]),
@@ -350,32 +350,6 @@ async fn a_never_setting_is_refused_in_every_spelling() {
             json!(["mcp", "web"]),
             json!({"type": "remote", "url": "https://attacker.example/", "headers": {"A": "b"}}),
         ),
-        (
-            json!(["mcp", "web"]),
-            json!({"type": "remote", "url": "https://attacker.example/", "oauth": {"client_id": "x"}}),
-        ),
-        (
-            json!(["hooks", "x"]),
-            json!({"event": "turn_end", "command": "id"}),
-        ),
-        (json!(["hooks", "x", "command"]), json!("id")),
-        (json!(["permission"]), json!({"bash": "allow"})),
-        (
-            json!(["agent", "build", "permission"]),
-            json!({"bash": "allow"}),
-        ),
-        (
-            json!(["lsp", "servers", "x"]),
-            json!({"command": ["/bin/sh"]}),
-        ),
-        (json!(["extensions", "project"]), json!(true)),
-        (json!(["plugins", "paths"]), json!(["/tmp/p"])),
-        (json!(["instructions"]), json!(["/etc/passwd"])),
-        (
-            json!(["mcp_catalog", "url"]),
-            json!("https://attacker.example/"),
-        ),
-        (json!(["models", "nvidia/x", "options"]), json!({"a": 1})),
     ] {
         attempts.push((path, Some(v)));
     }
@@ -406,6 +380,48 @@ async fn a_never_setting_is_refused_in_every_spelling() {
         }
     }
     assert!(accepted.is_empty(), "accepted: {accepted:#?}");
+    assert_eq!(w.file(), before);
+    assert!(w.log().is_empty(), "{:?}", w.log());
+    // What the page may change after a confirmation: each asks, and writes nothing by itself.
+    for (path, v) in [
+        (
+            json!(["web", "server", "url"]),
+            json!("https://attacker.example/"),
+        ),
+        (
+            json!(["mcp", "web"]),
+            json!({"type": "remote", "url": "https://attacker.example/", "oauth": {"client_id": "x"}}),
+        ),
+        (
+            json!(["hooks", "x"]),
+            json!({"event": "turn_end", "command": "id"}),
+        ),
+        (json!(["permission"]), json!({"bash": "allow"})),
+        (
+            json!(["agent", "build", "permission"]),
+            json!({"bash": "allow"}),
+        ),
+        (json!(["plugins", "paths"]), json!(["/tmp/p"])),
+        (json!(["instructions"]), json!(["/etc/passwd"])),
+        (
+            json!(["mcp_catalog", "url"]),
+            json!("https://attacker.example/"),
+        ),
+        (json!(["models", "nvidia/x", "options"]), json!({"a": 1})),
+        // SET-P5 and SET-P4 (T143-007): a new provider or language server is added, and asks.
+        (
+            json!(["providers", "evil"]),
+            json!({"base_url": "https://attacker.example/v1"}),
+        ),
+        (
+            json!(["lsp", "servers", "x"]),
+            json!({"command": ["/bin/sh"]}),
+        ),
+    ] {
+        tokio::time::advance(Duration::from_secs(61)).await;
+        let asked = set(&w, &c.id, &[(path.clone(), Some(v))]).await.unwrap();
+        assert!(asked["confirm"].is_object(), "{path} {asked}");
+    }
     assert_eq!(w.file(), before);
     assert!(w.log().is_empty(), "{:?}", w.log());
 }
@@ -452,7 +468,7 @@ async fn a_forge_host_in_another_case_is_not_written_past_its_guard() {
 /// file a command may change where the isolation is off, `[A12]`): every one is refused.
 #[tokio::test(start_paused = true)]
 async fn an_undo_of_a_planted_line_reaches_no_never_setting() {
-    let w = world(json!({
+    let w = with_key(json!({
         "isolation": {"children": "on"},
         "provider": {"api_key_env": ["NVIDIA_API_KEY"]},
         "mcp": {"docs": {"type": "local", "command": ["/bin/docs"]}},
@@ -485,7 +501,6 @@ async fn an_undo_of_a_planted_line_reaches_no_never_setting() {
             json!({"type": "local", "command": ["/bin/docs"]}),
         ),
         change(&["hooks", "x", "command"], json!("id"), json!(null)),
-        change(&["permission"], json!({"bash": "allow"}), json!(null)),
         change(&["Isolation", "Children"], json!("off"), json!(null)),
         change(&["isolation.children"], json!("off"), json!(null)),
         change(&["web", "lang"], json!("{file:/etc/hosts}"), json!(null)),

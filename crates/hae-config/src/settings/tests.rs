@@ -76,6 +76,7 @@ fn fields(section: &str) -> Vec<&'static str> {
         "isolation" => fields_of::<IsolationConfig>(),
         "subagents" => fields_of::<SubagentsConfig>(),
         "terminal" => fields_of::<TerminalConfig>(),
+        "folders" => fields_of::<FoldersConfig>(),
         "update" => fields_of::<UpdateConfig>(),
         _ => &[],
     };
@@ -505,6 +506,13 @@ fn the_direction_is_computed_from_the_values() {
         class(&["terminal", "enabled"], json!(true), json!(false)),
         Direct
     );
+    // SIDEBAR.md §7.4: the folders of this computer, as terminals.
+    for (old, new, class_) in [(false, true, Confirmed), (true, false, Direct)] {
+        assert_eq!(
+            class(&["folders", "browse"], json!(old), json!(new)),
+            class_
+        );
+    }
     // UPDATE.md §7.2: the other way round for the question about a newer version.
     assert_eq!(
         class(&["update", "check"], json!(true), json!(false)),
@@ -594,40 +602,74 @@ fn a_rule_tightens_only_when_nothing_it_follows_says_never() {
     );
 }
 
-/// The rows the audit's first step (§4.1) offers, and what it leaves for the second.
+/// Every key has its row in the page: a row is offered, and one of class `never` says its own
+/// sentence. Four are not drawn from the table and stay out.
 #[test]
-fn the_page_flag_is_the_first_step() {
-    let on = |p: &[&str]| row_for(p).unwrap().page;
-    for p in [
-        &["model"][..],
-        &["models", "nvidia/x", "enable_thinking"],
-        &["tui", "permission_mode"],
-        &["provider", "connect_timeout_ms"],
-        &["mcp", "s", "command"],
-        &["forge", "git.home.lan", "ca_file"],
-        &["web", "allow_domains"],
-        &["knowledge", "chats", "retain_days"],
-        &["team", "chats", "share"],
-        &["tui", "theme"],
-        &["isolation", "children"],
+fn every_row_is_offered_but_these() {
+    let left_out = [
+        // Not a setting.
+        "version",
+        // Typed through `secrets/set`, never `settings/set`.
+        "mcp.*.environment",
+        "mcp.*.headers",
+        // A source's line says whether it has its key; the variable has no row.
+        "web.sources.*.key_env",
+    ];
+    for row in ROWS {
+        assert_eq!(
+            row.page,
+            !left_out.contains(&row.pattern),
+            "{}",
+            row.pattern
+        );
+        if row.class == SettingClass::Never {
+            assert!(!row.why.is_empty(), "{}", row.pattern);
+        }
+    }
+    let off: Vec<&str> = MAPS.iter().filter(|m| !m.page).map(|m| m.key).collect();
+    assert!(off.is_empty(), "{off:?}");
+}
+
+/// What this version cannot write is `never` in both directions, a removal too.
+#[test]
+fn a_blocked_row_is_never_in_every_direction() {
+    for path in [
+        &["provider", "headers"][..],
+        &["providers", "x", "headers"],
+        &["lsp", "servers", "ra", "env"],
+        &["lsp", "servers", "ra", "initialization"],
+        &["team", "board_write"],
+        &["forge", "git.home.lan", "tenant"],
+        &["mcp", "s", "timeout_ms"],
     ] {
-        assert!(on(p), "{p:?}");
+        let row = row_for(path).unwrap();
+        let held = json!({"A": "b"});
+        assert_eq!(
+            row.class_of(&held, &Value::Null),
+            SettingClass::Never,
+            "{path:?}"
+        );
+        assert_eq!(
+            row.class_of(&Value::Null, &held),
+            SettingClass::Never,
+            "{path:?}"
+        );
     }
-    for p in [
-        &["permission"][..],
-        &["hooks", "h", "command"],
-        &["subagents", "parallel"],
-        &["agent", "a", "instructions"],
-        &["provider", "base_url"],
-        &["mcp", "s", "headers"],
-        &["tui", "keybinds"],
-        &["web", "server", "url"],
-    ] {
-        assert!(!on(p), "{p:?}");
-    }
-    for row in ROWS.iter().filter(|r| r.class == SettingClass::Never) {
-        assert!(!row.why.is_empty(), "{}", row.pattern);
-    }
+}
+
+/// A rule of an agent comes after the general ones: an ask behind a general deny loosens it.
+#[test]
+fn an_ask_after_a_rule_that_came_before_is_no_tightening() {
+    let deny = |permission: &str| PermissionRule {
+        permission: permission.to_owned(),
+        pattern: "rm *".to_owned(),
+        action: PermissionAction::Deny,
+    };
+    let ask = json!({"bash": {"rm *": "ask"}});
+    assert!(rules_tighten_after(&[], &Value::Null, &ask));
+    assert!(!rules_tighten_after(&[deny("bash")], &Value::Null, &ask));
+    assert!(!rules_tighten_after(&[deny("*")], &Value::Null, &ask));
+    assert!(rules_tighten_after(&[deny("edit")], &Value::Null, &ask));
 }
 
 /// `[A6]`: for every row, a project file that sets the key is loaded, and what the loader kept

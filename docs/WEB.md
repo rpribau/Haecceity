@@ -223,8 +223,8 @@ into your local index and needs `index.record: true`. Start it by hand (`hae web
 30`) or set `"crawl": {"background": true}`. Budgets: 2,000 requests a day, 200 per host.
 Two crawlers on one list (two processes) never ask for the same page twice, but each keeps its own waits per site.
 
-One process at a time writes the local index. A second Haecceity searches it, and records its own pages again within 5 s
-of the first one's end.
+One process at a time writes the local index. A second Haecceity searches it, and records its own pages again from the next
+page it reads after the first one's end.
 
 ## Running a server
 

@@ -23,7 +23,9 @@ The model can also start a subagent by itself. On NVIDIA's Nemotron models it is
 
 ## Your own agent
 
-An agent is a Markdown file. This one goes in `~/.config/hae/agents/reviewer.md`, or in `.hae/agents/reviewer.md` inside a project:
+In the page: **Settings › Agents and commands › Add an agent**. It is yours, in every project. New chats use it; the list of agents to choose from shows it after a restart.
+
+An agent can also be a Markdown file. This one goes in `~/.config/hae/agents/reviewer.md`, or in `.hae/agents/reviewer.md` inside a project:
 
 ```markdown
 ---
@@ -79,3 +81,5 @@ One turn can start 8 subagents. Together they can use 200,000 tokens, and each o
 Subagents that only read run three at a time. On NVIDIA and on local servers they run one at a time. A subagent that can write or run commands always runs alone.
 
 Change these limits in your settings file under [`subagents`](config.md#subagents).
+
+You change these limits in **Settings › Agents and commands**. Raising one asks you first.

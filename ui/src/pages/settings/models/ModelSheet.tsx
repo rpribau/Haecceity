@@ -38,7 +38,7 @@ function providerOf(models: ModelChoice[], ref: string, ids: string[]): string {
 type List = { state: "loading" } | { state: "done"; result: SetupModelsResult } | { state: "failed" };
 
 /** The sheet (a modal `<dialog>`: the rest of the page is inert, Escape closes it, focus goes back to the button). */
-export function ModelSheet({ host, onClose }: { host: SettingRow; onClose: () => void }) {
+export function ModelSheet({ host, onClose, onPick }: { host?: SettingRow; onClose: () => void; /** Choosing a model to tune, not the model for new chats: nothing is written. */ onPick?: (ref: string) => void }) {
   const models = useStore(app, (s) => s.models);
   const favorites = useStore(app, (s) => s.favorites);
   const dialog = useRef<HTMLDialogElement>(null);
@@ -49,7 +49,8 @@ export function ModelSheet({ host, onClose }: { host: SettingRow; onClose: () =>
   const [query, setQuery] = useState("");
   const [typed, setTyped] = useState("");
   const [problem, setProblem] = useState<string | null>(null);
-  const current = modelForNewChats(host);
+  const current = onPick ? "" : modelForNewChats(host);
+  const title = onPick ? "Choose a model to change" : "Model for new chats";
   const ids = (providers ?? []).map((p) => p.id);
 
   useEffect(() => {
@@ -70,7 +71,7 @@ export function ModelSheet({ host, onClose }: { host: SettingRow; onClose: () =>
       (s) => {
         setProviders(s.providers);
         const { ready } = providerGroups(s.providers);
-        const own = providerOf(models, current, s.providers.map((p) => p.id));
+        const own = providerOf(models, current || modelForNewChats(host), s.providers.map((p) => p.id));
         setChosen(s.providers.some((p) => p.id === own) ? own : (ready[0]?.id ?? s.providers[0]?.id ?? null));
       },
       () => setFailed(true),
@@ -92,9 +93,10 @@ export function ModelSheet({ host, onClose }: { host: SettingRow; onClose: () =>
 
   const pick = async (m: SheetModel, e: MouseEvent) => {
     setProblem(null);
-    const r = await change([{ row: host, value: m.ref }], e.nativeEvent, { from: "models", ...wordsFor({ models, agents: app.getState().agents }) });
-    if (r === "refused") return setProblem(notes.getState()[host.key]?.text ?? "Nothing was saved.");
-    if (r === "saved" && !m.measured) notes.setState((n) => (n[host.key] ? { ...n, [host.key]: { ...n[host.key]!, text: `${n[host.key]!.text} ${NOT_MEASURED}` } } : n));
+    if (onPick) return onClose(), onPick(m.ref);
+    const r = await change([{ row: host!, value: m.ref }], e.nativeEvent, { from: "models", ...wordsFor({ models, agents: app.getState().agents }) });
+    if (r === "refused") return setProblem(notes.getState()[host!.key]?.text ?? "Nothing was saved.");
+    if (r === "saved" && !m.measured) notes.setState((n) => (n[host!.key] ? { ...n, [host!.key]: { ...n[host!.key]!, text: `${n[host!.key]!.text} ${NOT_MEASURED}` } } : n));
     onClose();
   };
   const useTyped = (e: MouseEvent) => {
@@ -157,7 +159,7 @@ export function ModelSheet({ host, onClose }: { host: SettingRow; onClose: () =>
       }}
     >
       <header className="st-sheet-head">
-        <h2 id="st-sheet-h">Model for new chats</h2>
+        <h2 id="st-sheet-h">{title}</h2>
         <button type="button" className="icon-btn icon-btn-sm" aria-label="Close" title="Close" onClick={onClose}>
           <Icon name="x" className="icon-sm" />
         </button>
@@ -270,13 +272,16 @@ function arrows(e: KeyboardEvent<HTMLButtonElement>) {
 }
 
 /** "Thinking for new chats": Automatic, then the levels of the model for new chats. */
-export function ThinkingForNewChats({ row, env, blocked }: RowControlProps) {
+export function ThinkingForNewChats(props: RowControlProps) {
+  const model = hostRowOf(useStore(settingsData, (s) => s), "model");
+  return model ? <Thinking {...props} model={modelForNewChats(model)} /> : <span className="sval">Automatic</span>;
+}
+
+/** The levels of one model (`models.<it>.enable_thinking` and `.reasoning_budget`); the model's sheet draws it too. */
+export function Thinking({ row, env, blocked, section, model: ref }: RowControlProps & { model: string }) {
   const data = useStore(settingsData, (s) => s);
-  const model = hostRowOf(data, "model");
-  const ref = modelForNewChats(model);
   const m = findModel(env.models, ref);
   const offered = levelsOf(m);
-  if (!model) return <span className="sval">Automatic</span>;
   if (!offered.length) return <span className="sval">This model does not think.</span>;
   const rows = data.host?.rows;
   const enable = rowAt(rows, thinkingPath(ref, "enable_thinking"), { kind: "bool" });
@@ -290,7 +295,7 @@ export function ThinkingForNewChats({ row, env, blocked }: RowControlProps) {
       const { [enable.key]: _a, [budget.key]: _b, ...rest } = n;
       return rest;
     });
-    void change(list as { row: SettingRow; value?: JsonValue }[], e.nativeEvent, { from: "models", ...wordsFor(env) });
+    void change(list as { row: SettingRow; value?: JsonValue }[], e.nativeEvent, { from: section, ...wordsFor(env) });
   };
   return (
     <div className="st-stack">

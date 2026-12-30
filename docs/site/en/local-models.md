@@ -19,7 +19,7 @@ Haecceity knows four local servers. It sends them no key.
 
 To see which ones answer, run `hae setup`, choose **A local server** and then **look**. It asks those four ports on this computer and nothing else.
 
-If your server listens somewhere else, set its address in your [settings file](settings.md). Keep the `/v1` at the end:
+If your server listens somewhere else, set its address in the page, at **Settings › Providers and keys** (choose the provider, then **Change**), or in your [settings file](settings.md). Keep the `/v1` at the end. It applies the next time Haecceity starts.
 
 ```jsonc
 {
@@ -35,6 +35,10 @@ The model must support tool calls. Without them it can talk, but it cannot read 
 
 Give it a name of your own and an address. Requests go to `<base_url>/chat/completions`.
 
+In the page, use **Settings › Providers and keys › Add a provider**: the name, the address, what it talks like (OpenAI or Anthropic) and whether it needs a key. The page shows you the address and asks before it saves. Then add the key on the provider's screen. Chats can use the provider after Haecceity starts again. You can remove it on the same screen, once no saved key and no model uses it.
+
+The same in your settings file:
+
 ```jsonc
 {
   "providers": {
@@ -47,7 +51,7 @@ Give it a name of your own and an address. Requests go to `<base_url>/chat/compl
 }
 ```
 
-`api_key_env` names the variable that holds the key. You can also run `hae key set acme`. For a server that needs no key, write `"api_key_env": []`.
+`api_key_env` names the variable that holds the key. You can also run `hae key set acme`. For a server that needs no key, write `"api_key_env": []`. With no `api_key_env` at all, Haecceity sends the key saved for the provider when there is one, and no key when there is none.
 
 Check it before you start a chat:
 
@@ -62,7 +66,7 @@ ok    models      acme: reachable, 2 models
 
 ## Tell Haecceity about the model
 
-For a model it does not know, Haecceity assumes a window of 128,000 tokens. If the server says the text is too long, Haecceity learns the real size from the error, shortens the chat and tries again. To set it yourself:
+For a model it does not know, Haecceity assumes a window of 128,000 tokens. If the server says the text is too long, Haecceity learns the real size from the error, shortens the chat and tries again. To set it yourself, use **Settings › Models › More › One model's settings** in the page, or your settings file:
 
 ```jsonc
 {
@@ -80,7 +84,7 @@ For a model it does not know, Haecceity assumes a window of 128,000 tokens. If t
 
 ## Slow servers
 
-Haecceity waits up to 5 minutes for an answer to start, and up to 2 minutes between two pieces of it. A large model that loads from disk may need more:
+Haecceity waits up to 5 minutes for an answer to start, and up to 2 minutes between two pieces of it. A large model that loads from disk may need more. Set it in the page, on the provider's screen under **More**, or in your settings file:
 
 ```jsonc
 {

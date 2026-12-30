@@ -58,7 +58,9 @@ pub(crate) struct Hooks {
     check: Option<(HookConfig, bool)>,
     /// Project hooks: each runs only while the trust state approves its current definition.
     project: BTreeSet<String>,
+    /// Where they run: the project folder, or the home in a chat with no folder.
     dir: PathBuf,
+    no_project: bool,
     /// Changed by [`Hooks::set_session`] when the engine switches sessions (CM6).
     session_id: Mutex<String>,
     /// The key's variables (`LoadedConfig::key_names`): removed from every hook's environment
@@ -107,9 +109,21 @@ impl Hooks {
             check,
             project,
             dir: dir.to_path_buf(),
+            no_project: false,
             session_id: Mutex::new(session_id.to_owned()),
             hidden_env: hidden_env.iter().cloned().collect(),
             outside: (config.isolation).outside_of("hook", config.hooks.keys(), project_hooks),
+        }
+    }
+
+    /// In a chat with no folder: they run in `home` and get no `HAE_PROJECT_DIR` (SIDEBAR.md
+    /// [S104]); there is no project to check either.
+    pub fn with_no_project(self, home: &Path) -> Self {
+        Self {
+            dir: home.to_path_buf(),
+            no_project: true,
+            check: None,
+            ..self
         }
     }
 
@@ -142,7 +156,10 @@ impl Hooks {
     pub fn files(&self, hook: &HookConfig) -> BTreeMap<String, String> {
         let project = self.dir.to_string_lossy();
         let plugin = hook.plugin_dir.as_ref().map(|d| d.to_string_lossy());
-        let mut vars = vec![("HAE_PROJECT_DIR", project.as_ref())];
+        let mut vars = Vec::new();
+        if !self.no_project {
+            vars.push(("HAE_PROJECT_DIR", project.as_ref()));
+        }
         let mut dirs = vec![self.dir.as_path()];
         if let (Some(dir), Some(name)) = (&hook.plugin_dir, &plugin) {
             vars.push(("HAE_PLUGIN_DIR", name.as_ref()));
@@ -239,12 +256,16 @@ impl Hooks {
             c.arg("-c")
                 .arg(line.as_ref().unwrap_or(&hook.command))
                 .current_dir(&self.dir)
-                .env("HAE_PROJECT_DIR", &self.dir)
                 .env("HAE_SESSION_ID", self.session_id())
                 .env("HAE_HOOK_EVENT", hook.event.as_str())
                 .stdin(Stdio::piped())
                 .stdout(Stdio::piped())
                 .stderr(Stdio::piped());
+            if self.no_project {
+                c.env_remove("HAE_PROJECT_DIR");
+            } else {
+                c.env("HAE_PROJECT_DIR", &self.dir);
+            }
             for name in &self.hidden_env {
                 c.env_remove(name);
             }

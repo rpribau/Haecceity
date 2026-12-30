@@ -13,7 +13,7 @@ const TO = { auto: undefined, always: true, never: false } as const;
 export function Ascii({ section, row, host, env, blocked }: RowControlProps) {
   if (!host) return null;
   if (host.kind.kind !== "bool" || host.class === "never" || host.origin === "imported" || host.origin === "plugin") return <Fact row={host} def={row} env={env} />;
-  const shown: SettingRow = { ...host, kind: { kind: "choice", values: ["auto", "always", "never"] }, value: OF(host.value) };
+  const shown: SettingRow = { ...host, kind: { kind: "choice", values: ["auto", "always", "never"] }, value: OF(host.value), default: OF(host.default), ...(host.mine === undefined ? {} : { mine: OF(host.mine) }) };
   const onChange = (v: JsonValue | undefined, e: { isTrusted: boolean }) => {
     const value = TO[v as keyof typeof TO];
     if (value === undefined && (host.mine === undefined || host.mine === null)) return; // already Automatic

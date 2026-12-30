@@ -296,7 +296,7 @@ impl Home {
         std::fs::create_dir_all(&folder).unwrap();
         let program = folder.join("hae");
         // Not while another test forks: Linux starts no file that a child still holds open for writing.
-        spawned(|| std::fs::copy(BIN, &program)).unwrap();
+        spawned(|| hae_testkit::copy_program(BIN, &program)).unwrap();
         // The system's check of a new program, before a test's clock runs.
         assert!(
             output_of(&mut self.command(&program, &["-V"]))
@@ -565,8 +565,7 @@ fn a_program_replaced_under_it_says_start_again() {
     let home = github.home();
     let program = home.installed();
     let new = program.with_file_name("new");
-    spawned(|| std::fs::write(&new, format!("#!/bin/sh\necho 'hae {next}'\n"))).unwrap();
-    std::fs::set_permissions(&new, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+    hae_testkit::write_program(&new, format!("#!/bin/sh\necho 'hae {next}'\n")).unwrap();
     let mut cmd = home.command(&program, &["update"]);
     cmd.stdout(Stdio::piped()).stderr(Stdio::piped());
     let child = spawned(|| cmd.spawn()).unwrap();
@@ -593,6 +592,9 @@ fn an_installer_that_fails_changes_nothing_and_says_so() {
     let home = github.home();
     let program = home.installed();
     let before = std::fs::read(&program).unwrap();
+    // The rewrites below copy this back: a program is written by a child process, never in this one.
+    let original = home.p.home.path().join("hae.before");
+    hae_testkit::copy_program(&program, &original).unwrap();
     let (code, out, err) = home.run_as(&program, &["update"]);
     assert_eq!(code, Some(1), "{out}{err}");
     let shown: Vec<_> = out.lines().collect();
@@ -608,13 +610,13 @@ fn an_installer_that_fails_changes_nothing_and_says_so() {
         "{err}"
     );
     for script in ["exit 0\n", "", &puts(&version(2))] {
-        spawned(|| std::fs::write(&program, &before)).unwrap();
+        spawned(|| hae_testkit::copy_program(&original, &program)).unwrap();
         github.forge.with(|s| s.installer = Some(script.to_owned()));
         let (code, out, err) = home.run_as(&program, &["update"]);
         assert_eq!(code, Some(1), "{script:?}: {out}{err}");
         assert!(err.starts_with("Not updated: hae is still "), "{err}");
     }
-    spawned(|| std::fs::write(&program, &before)).unwrap();
+    spawned(|| hae_testkit::copy_program(&original, &program)).unwrap();
     // No installer, and one that is too long.
     for script in [None, Some("#".repeat(256 * 1024 + 1))] {
         github.forge.with(|s| s.installer = script);

@@ -19,7 +19,7 @@ Haecceity conoce cuatro servidores locales. No les manda ninguna clave.
 
 Para ver cuáles responden, ejecuta `hae setup`, elige **A local server** y luego **look**. Solo pregunta en esos cuatro puertos de esta computadora.
 
-Si tu servidor escucha en otro lugar, pon su dirección en tu [archivo de ajustes](settings.md). Conserva el `/v1` del final:
+Si tu servidor escucha en otro lugar, pon su dirección en la página, en **Settings › Providers and keys** (elige el proveedor y luego **Change**), o en tu [archivo de ajustes](settings.md). Conserva el `/v1` del final. Se aplica la próxima vez que inicie Haecceity.
 
 ```jsonc
 {
@@ -35,6 +35,10 @@ El modelo debe poder llamar herramientas. Si no puede, conversa, pero no lee ni 
 
 Dale un nombre y una dirección. Las solicitudes van a `<base_url>/chat/completions`.
 
+En la página, usa **Settings › Providers and keys › Add a provider**: el nombre, la dirección, cómo habla (OpenAI o Anthropic) y si necesita clave. La página te muestra la dirección y pregunta antes de guardar. Después agrega la clave en la pantalla del proveedor. Los chats pueden usarlo cuando Haecceity arranca otra vez. Lo quitas en la misma pantalla, cuando ninguna clave guardada ni ningún modelo lo usa.
+
+Lo mismo en tu archivo de ajustes:
+
 ```jsonc
 {
   "providers": {
@@ -47,7 +51,7 @@ Dale un nombre y una dirección. Las solicitudes van a `<base_url>/chat/completi
 }
 ```
 
-`api_key_env` dice en qué variable está la clave. También puedes ejecutar `hae key set acme`. Si el servidor no necesita clave, escribe `"api_key_env": []`.
+`api_key_env` dice en qué variable está la clave. También puedes ejecutar `hae key set acme`. Si el servidor no necesita clave, escribe `"api_key_env": []`. Si no escribes `api_key_env`, Haecceity manda la clave guardada para ese proveedor cuando la hay, y ninguna cuando no la hay.
 
 Compruébalo antes de empezar un chat:
 
@@ -62,7 +66,7 @@ ok    models      acme: reachable, 2 models
 
 ## Dile a Haecceity cómo es el modelo
 
-Con un modelo que no conoce, Haecceity supone una ventana de 128,000 tokens. Si el servidor dice que el texto es demasiado largo, aprende el tamaño real del error, acorta el chat y lo intenta otra vez. Para ponerlo tú:
+Con un modelo que no conoce, Haecceity supone una ventana de 128,000 tokens. Si el servidor dice que el texto es demasiado largo, aprende el tamaño real del error, acorta el chat y lo intenta otra vez. Para ponerlo tú, usa **Settings › Models › More › One model's settings** en la página, o tu archivo de ajustes:
 
 ```jsonc
 {
@@ -80,7 +84,7 @@ Con un modelo que no conoce, Haecceity supone una ventana de 128,000 tokens. Si 
 
 ## Servidores lentos
 
-Haecceity espera hasta 5 minutos a que empiece una respuesta y hasta 2 minutos entre un trozo y otro. Un modelo grande que se carga del disco puede necesitar más:
+Haecceity espera hasta 5 minutos a que empiece una respuesta y hasta 2 minutos entre un trozo y otro. Un modelo grande que se carga del disco puede necesitar más. Ponlo en la página, en la pantalla del proveedor, bajo **More**, o en tu archivo de ajustes:
 
 ```jsonc
 {

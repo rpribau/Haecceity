@@ -12,6 +12,43 @@ notes, and in the README). Read "Changed" first: some things you may use behave 
 
 ### Added
 
+**Settings**
+
+- **Agents and commands of your own are made in Settings › Agents and commands**: add, change and remove them, and change a
+  built-in agent (its model, instructions, steps, …) with a Reset on each value. Adding one, and a change to what it is told
+  or may do, asks first. One made as a file, or a project's, is listed and not changed there. A new agent or command is used
+  by the next chat, and the web page's `/`, Tab, `@` and model lists show it at once (the terminal interface: after a
+  restart). **Open Permissions** on an agent's sheet opens that agent's rules.
+- **39 more settings are changed on the Settings page**: the checks (with the check command), the helpers of subagents, the web
+  limits and your own search server, extra instruction, skill and plugin files, plugins turned off, the team's limits and
+  directions, and whether a project's agents, commands and hooks are read. A change that makes Haecceity less careful asks
+  first, and says what it does in words.
+- A row that the page does not change says why, not only "Not in this page yet".
+- A list (never these sites, files that do not count, …) changes only your own entries; a project's are shown with where they
+  come from and are not copied into your settings.
+- A provider's address, waits and limits say that they apply the next time Haecceity starts, which is what happens.
+- The page does not remove, hide or turn off the agent new chats start in, does not change an agent or a command made as a
+  file, and does not add a field of a provider nothing defines.
+- **One model's settings** (Settings › Models, under More): the window, the longest answer, temperature, extra request fields,
+  extra instructions and the rest, for any model you choose. Extra fields and instructions ask first.
+- **A provider's screen** (Settings › Providers and keys): its address (behind **Change**, asked first, not while its key is
+  held), whether it talks like OpenAI or Anthropic, the Claude plan's settings, and its own waits and requests a minute.
+  Its headers are listed by name and not changed.
+- **Add a provider** (Settings › Providers and keys): a name, an address, OpenAI or Anthropic, with a key or without. The
+  page shows the address and asks before it saves; the key is added on the provider's screen and is sent only to that
+  address. Chats use it after Haecceity starts again. A provider of your own in the settings file that has no
+  `api_key_env` now also takes a saved key; without one it is used with no key, as before.
+- **Permission rules are changed in the page**: your rules and the rules of an agent are added, moved and removed in Settings
+  › Permissions; a project's and Haecceity's own are listed as they are. A change that makes Haecceity ask less waits for your
+  confirmation. A change writes the whole list again: comments written inside the rules block of your file are not kept.
+- **Settings › Isolation only tightens**: Turn it on, and Move inside for a program started outside it.
+- **Code helpers, on the page:** add, change, turn off and remove your own hooks; add your own language server, turn one
+  off, and set how long an edit waits for it. A hook or a program is shown to you before it is saved.
+- **Install a skill from the page** (Settings › Skills and plugins): you see its files and what the scan found first; it
+  waits in Review until you approve it. A dangerous one is not installed from the page.
+- **Also on the page:** skill and plugin folders, a switch for each plugin, the terminal UI's keys, how an MCP sign-in
+  registers, and the MCP registry's address.
+
 **Your messages**
 
 - **Files, folders, pictures and web pages go with a message**: the **+** beside the message box, a drop or a paste on the page,
@@ -138,6 +175,8 @@ What you may have to do something about:
 
 What you will notice:
 
+- **"For this chat" is no longer offered for your home folder, a folder that holds your keys (`~/.ssh`, `~/.config`, …), one above them, or one
+  with `*`, `?` or `\` in its name.** A yes there is for once; every other folder still offers it.
 - **The third-party licences left Settings › About.** They are under **Third-party licences** in Go to anything (⌘K) and **Licences** in the app's menu.
   About now says "MIT licence, Copyright (c) 2026 rpribau", and its one link to the guides is **Documentation**.
 - A chat that a command started has the line you typed as its title and in search, not the text the command stands for.
@@ -152,6 +191,18 @@ What you will notice:
 - In the desktop app an answer that streams is updated 20 times a second, not up to 60, to use less CPU. The browser is as before.
 
 ### Fixed
+
+- **An idle chat no longer wakes for the local web index**, which is opened at the first search or page, and the desktop app
+  takes four projects at work at once, not three (fix-POLL).
+**Settings page, security (fix-T143)**
+
+- A rules list put in another order is judged by what the move does: one that loosens a rule asks and says which.
+- A key from a variable of your computer is never sent to a provider's or a search server's address that was set from the
+  settings page, by any later start; only a key saved for that address is. How a forge with a token variable is reached is
+  changed in the file.
+- An agent's "Ask first" that would undo a "Never allow" asks; so does a new key for the mode cycle or for sending.
+- Two new providers differing only in case are not added together; a long address that does not parse is not said back;
+  a new language server can be added; a provider's confirmation shows the port.
 
 - **Security (T140-003): a command of the agent cannot write the default folders of an update.** `~/.local/state/hae` and
   `~/.local/share/hae` are closed to it also where your terminal's `XDG_` folders are others than the desktop app's, and an
@@ -201,6 +252,12 @@ What you will notice:
 - A secret that a server repeats is hidden before the model sees it. An address is always shown with the host it connects to.
 - A value saved from the page, `/config set` or `hae setup` can no longer name a file or a variable (this was open in 0.3.1).
 - A work record names no commit whose every file `team.redact` keeps out.
+- **A project's command can no longer run a shell part with no Review** by writing it around an argument (``!$9`…` ``; this was
+  open in 0.3.1). What runs is what the template writes; what you type is data, one word per `$1`, and never runs.
+- A confirmation that removes an entry shows none of its secrets, a map of free names in Settings serves and logs none, and
+  Settings no longer offers Claude Code as the form of messages or chooses the folder your Claude login is read from.
+- Settings does not turn off the only agent new chats can start in, and editing a value a project sets no longer copies the
+  project's into your file.
 
 ### Known limits
 
@@ -1958,6 +2015,40 @@ What you see:
 
 ### Detail: tests and documents
 
+#### Tests (test-SETP5, the security round of the settings packages P1 to P5 and installing a skill)
+
+- A new provider's confirmation names the host its requests go to (an internationalised name as its ASCII form, a port, a host
+  behind `#`, `?` or `/@`, IPv6, a very long host; user info and a backslash refused), proved with a recorder on the loopback; a
+  key saved for a provider of your own reaches no other address after its address is changed from the page, it is removed and
+  added again at another spelling, port, scheme or form, or a layer of the start (`HAE_CONFIG_CONTENT`, `--config`, a project
+  file) moves it; a new provider carries no other `never` row with `api_key_env: []`; a typed key never goes over plain http to
+  another computer; the isolation is only tightened, by any spelling, Reset or Undo; a rule that loosens asks and only a person's
+  page writes one; a sign-in's fields, the catalog's address and an agent's prompt ask and are drawn whole; a skill is asked for
+  by a person only, fetched from no host of this machine, runs nothing and waits in Review; the fresh lists say whose an entry is
+  (`crates/hae-host/tests/settings_t143.rs`).
+- Seven findings are open, each with an ignored test that fails until it is fixed: T143-001 (a rules list put in another order
+  is saved at once, though it turns a "Never allow" into an allow), T143-002 (a built-in provider's key variable follows an
+  address set from the page into every later `hae` that has it), T143-003 (an "Ask first" in an agent's rules undoes a "Never
+  allow" of your general rules with no question), T143-004 (`tui.keybinds` puts the permission mode's cycle on PageDown, an arrow
+  or Enter with no question), T143-005 (one set adds two providers whose names differ only in case), T143-006 (`skills/install`
+  says back the start of a long address that does not parse), T143-007 (Add a language server is always refused).
+  `docs/design/notes/test-SETP5.md`.
+
+#### Tests (test-SETP0, the security round of the settings page's base)
+
+- A hook's command asks whether it is added whole, changed alone, changed with other settings or put back by Undo, and the
+  confirmation shows it whole with every hidden character escaped; the check command and a hook switched off ask again when
+  undone. The Claude login's route has no second spelling (a dotted path, a case variant, a look-alike letter), an agent's
+  file added after the page read the settings is not written by a later Confirm or Undo, a project's list entries stay out of
+  your file, `team.repository` is never written, and `skills/install` refuses a window that is not a person and a source of
+  more than one line without saying it back (`crates/hae-host/tests/settings_t141.rs`).
+- Six findings are open, each with an ignored test that fails until it is fixed: T141-003 (a project's command whose
+  `` !` `` is made by an argument, `` !$9`…` ``, runs its shell part with no Review; `crates/hae-core/tests/t141_command_shell.rs`),
+  T141-001 (a confirmation that removes a whole entry shows its secrets), T141-002 (with no agent named for new chats, turning
+  `build` off is saved at once and new chats fail), T141-004 (the folder the Claude login is read from is chosen from the page),
+  T141-005 (the dialect `claude_code` is confirmed as "to the same address"), T141-006 (adding a plugin folder does not say its
+  programs run). `docs/design/notes/test-SETP0.md`.
+
 #### Tests (test-UP3, the security round of the update notice and `hae update`)
 
 - A command of the agent that strips the session's mark cannot update Haecceity under either policy, by the launcher, the person's
@@ -1989,6 +2080,17 @@ What you see:
 
 - Two tests of the `claude-subscription` model picker no longer fail when macOS is slow to start the new fake program
   they write (T120-001). The product is unchanged.
+
+#### Fixed (fix-LNX8, tests only)
+
+- The test of a stopped supervisor (T104) lets the program go on only once every thread of the supervisor is stopped, and
+  runs 20 times (CI run 19 failed once: `kill` returns before the stop). The isolation itself was not at fault.
+
+#### Fixed (fix-LNX9, tests only)
+
+- The tests that write a program and have a shell start it no longer fail with "Text file busy" on Linux (T139-002, CI run
+  19 in `t117`). `hae-testkit` writes each program, and copies the `hae` binary and the fake programs, in a child process
+  that closes the file before it exits, so no test thread can hand a child an open copy. The product is unchanged.
 
 #### Fixed (fix-LNX7, tests only)
 

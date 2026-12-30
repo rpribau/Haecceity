@@ -71,7 +71,15 @@ impl ApiKey {
         } else {
             config
         };
-        match Self::resolve_first(config, env, project_root) {
+        // A provider of your own with no variable: a saved key is judged like any other, and
+        // with none saved nothing is sent.
+        let first = match Self::resolve_first(config, env, project_root) {
+            Ok(k) if config.optional_key && stored.is_some() && k.0.is_empty() => {
+                Err(ProviderError::MissingApiKey { tried: Vec::new() })
+            }
+            other => other,
+        };
+        match first {
             Err(ProviderError::MissingApiKey { mut tried }) => {
                 if under_session && given {
                     tried.push(format!(
@@ -136,11 +144,18 @@ impl ApiKey {
         }
         if let Some(key) = names
             .iter()
-            .find_map(|n| env.get(n).filter(|v| !v.is_empty()))
+            .find_map(|n| env.get(n).filter(|v| !v.is_empty() && !config.page_address))
         {
             return Ok(Self(key.clone()));
         }
         let mut tried = names.clone();
+        // T143-002: nothing this computer provides goes to an address the settings page wrote.
+        if config.page_address {
+            if let Some(first) = tried.first_mut() {
+                first.push_str(" (not sent: this address was set from the settings page)");
+            }
+            return Err(ProviderError::MissingApiKey { tried });
+        }
         if let Some(file) = &config.env_file {
             let path = project_root.join(file);
             // fix-T91r: the one door (inside the project as opened, never a no-read place). Not

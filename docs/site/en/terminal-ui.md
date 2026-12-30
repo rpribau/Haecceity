@@ -40,7 +40,7 @@ The last line shows the [mode](permission-modes.md), the model, the thinking lev
 
 Some terminals do not report Shift+Enter. Ctrl+J works in all of them.
 
-You can change most keys in your [settings file](config.md#tui). This turns off Tab for agents and moves steering to F5:
+You can change most keys in the page, in **Settings › Terminal**, or in your [settings file](config.md#tui). This turns off Tab for agents and moves steering to F5:
 
 ```jsonc
 {

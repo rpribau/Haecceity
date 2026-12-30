@@ -71,7 +71,7 @@ It works for the model, the models to try next, the first agent, the starting mo
 
 ## Only in the file
 
-The page shows these but does not change them: rules, hooks, your own agents and commands, the check command, a provider's address, the keys of the terminal, and turning the isolation off.
+The page shows these but does not change them: a provider's address while its key is held, a provider's headers, a language server's variables and start options, the folder your Claude login is read from, the Claude Code form of messages, turning the isolation off, and how a forge with a token variable is reached.
 
 ## Variables
 

@@ -120,9 +120,10 @@ pub async fn key_rows(
         }
         Result::Ok(p) => p,
     };
-    let keyless = c
-        .provider_config(&id)
-        .is_some_and(|p| p.api_key.is_none() && p.api_key_env.is_empty() && p.env_file.is_none());
+    let keyless = c.provider_config(&id).is_some_and(|p| {
+        p.api_key.is_none()
+            && (!p.takes_key() || p.optional_key && !loaded.stored_keys.contains_key(&id))
+    });
     let names = c
         .provider_config(&id)
         .map(|p| p.api_key_env.join(", "))
@@ -131,7 +132,9 @@ pub async fn key_rows(
     let stored = loaded.stored_keys.get(&id).filter(|_| {
         c.provider_config(&id).is_some_and(|p| {
             !p.foreign_base_url
-                && hae_provider::ApiKey::resolve(&p, env, &loaded.project_root).is_err()
+                && p.api_key.is_none()
+                && (p.optional_key
+                    || hae_provider::ApiKey::resolve(&p, env, &loaded.project_root).is_err())
         })
     });
     if keyless {

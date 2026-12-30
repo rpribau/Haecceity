@@ -310,7 +310,7 @@ export function Recipe() {
               <p className="fine2">You type each value once, on the next page. It is kept as a secret and never shown again.</p>
             </>
           ) : (
-            <p className="panel-note cat-noinputs">It needs no key. If it asks you to sign in, that is not done from this page yet.</p>
+            <p className="panel-note cat-noinputs">It needs no key. If it asks you to sign in, do that in its sheet in Connections after you add it.</p>
           )}
           <h3>Name in your MCP list</h3>
           <LocalName value={local} problem={nameProblem} onChange={setLocal} />

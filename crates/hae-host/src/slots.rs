@@ -7,20 +7,23 @@
 //! reader task only `try_send`s, so a stalled client cannot delay an engine.
 
 use std::collections::{BTreeMap, HashMap, VecDeque};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use hae_core::CoreError;
-use hae_protocol::catalog::SessionSummary;
+use hae_protocol::catalog::{ChatState, SessionSummary};
 use hae_protocol::wire::{
-    AttachResult, CloseReason, ClosedParams, Notification, ResyncParams, ResyncReason, RpcError,
-    SessionEventParams, SessionListParams, SessionListResult, SessionOpenParams, SessionOpenResult,
-    SessionPromptParams, SessionQueueChangedParams, SessionQueueEditParams, SessionRenameParams,
-    Snapshot, TeamExportParams, TeamExportResult, TrustListResult, codes,
+    AttachResult, CloseReason, ClosedParams, Notification, PlacesRefusal, ResyncParams,
+    ResyncReason, RpcError, SessionEventParams, SessionListParams, SessionListResult,
+    SessionOpenParams, SessionOpenResult, SessionPromptParams, SessionQueueChangedParams,
+    SessionQueueEditParams, SessionRenameParams, Snapshot, TeamExportParams, TeamExportResult,
+    TrustListResult, codes,
 };
 use hae_protocol::{
     AgentEvent, AttachKind, AttachRef, Attached, Op, PermissionMode, QueueChange, TrustDecision,
-    TrustKind, keys, visible,
+    TrustKind, TurnEnd, keys, visible,
 };
 use serde_json::json;
 use tokio::sync::mpsc;
@@ -162,6 +165,9 @@ pub struct SlotsConfig {
     pub start_mode: Option<PermissionMode>,
     /// How long a closing slot's engine gets to stop.
     pub close_wait: Duration,
+    /// SIDEBAR.md R26: one of several engines of a window or a `hae serve`: it opens only the chats of
+    /// its own place.
+    pub under_parent: bool,
 }
 
 impl Default for SlotsConfig {
@@ -176,6 +182,7 @@ impl Default for SlotsConfig {
             yolo_allowed: false,
             start_mode: None,
             close_wait: Duration::from_secs(5),
+            under_parent: false,
         }
     }
 }
@@ -222,6 +229,21 @@ struct Live {
     /// The `seq` of each `Op::UserInput` sent to this slot's engine, in the order it gets them: the
     /// engine's `nth` is the place here, from 1. A slot has one engine, so a new engine counts anew.
     numbered: Vec<u64>,
+    /// Its last turn failed.
+    failed: bool,
+}
+
+impl Live {
+    /// What the chat does, for its row in every list.
+    fn chat_state(&self) -> Option<ChatState> {
+        if !self.state.pending.is_empty() {
+            Some(ChatState::Waiting)
+        } else if self.state.busy {
+            Some(ChatState::Running)
+        } else {
+            self.failed.then_some(ChatState::Failed)
+        }
+    }
 }
 
 struct Slot {
@@ -256,6 +278,23 @@ struct Table {
     conns: HashMap<String, Conn>,
 }
 
+/// What an engine tells its parent (SIDEBAR.md D7): whether something lives or is being done here.
+#[derive(Default)]
+struct Rest {
+    working: AtomicUsize,
+    changed: tokio::sync::Notify,
+}
+
+/// A request being answered ([`Slots::work`]), until it is dropped.
+pub struct Work(Arc<Rest>);
+
+impl Drop for Work {
+    fn drop(&mut self) {
+        self.0.working.fetch_sub(1, Ordering::AcqRel);
+        self.0.changed.notify_one();
+    }
+}
+
 /// The slot table of one host. Cheap to clone.
 #[derive(Clone)]
 pub struct Slots {
@@ -265,6 +304,10 @@ pub struct Slots {
     /// Serialises `open`, so the limit and the "live elsewhere" checks hold.
     opening: Arc<tokio::sync::Mutex<()>>,
     trust_log: Arc<Mutex<Vec<TrustLogEntry>>>,
+    rest: Arc<Rest>,
+    /// The projects whose chats are this place's: its own; for the engine with no project under a
+    /// parent, also the home, where `hae` in a terminal made some (SIDEBAR.md D11).
+    own: Arc<[PathBuf]>,
 }
 
 fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
@@ -325,6 +368,14 @@ fn unknown_slot(slot: &str) -> RpcError {
     )
 }
 
+pub(crate) fn unknown_session(id: &str) -> RpcError {
+    error(
+        codes::UNKNOWN_SLOT_OR_SESSION,
+        "unknown session",
+        Some(json!({ "session": visible(id) })),
+    )
+}
+
 fn now_ms() -> u64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -333,7 +384,17 @@ fn now_ms() -> u64 {
 
 impl Slots {
     pub fn new(host: Arc<Host>, config: SlotsConfig) -> Self {
+        let mut own = vec![host.project_root().to_path_buf()];
+        if config.under_parent && host.is_home() {
+            // Its working folder is the home, whose name may go through a link; one above it counts too.
+            let homes = [Some(host.cwd().to_path_buf()), std::env::home_dir()];
+            for home in homes.iter().flatten() {
+                own.extend(home.ancestors().map(Path::to_path_buf));
+            }
+        }
         Self {
+            own: own.into(),
+            rest: Arc::default(),
             host,
             config,
             table: Arc::default(),
@@ -348,6 +409,39 @@ impl Slots {
 
     pub fn config(&self) -> &SlotsConfig {
         &self.config
+    }
+
+    /// A request is being answered until the [`Work`] is dropped.
+    pub fn work(&self) -> Work {
+        self.rest.working.fetch_add(1, Ordering::AcqRel);
+        self.rest.changed.notify_one();
+        Work(self.rest.clone())
+    }
+
+    /// No chat is live and no request is being answered.
+    pub fn at_rest(&self) -> bool {
+        self.rest.working.load(Ordering::Acquire) == 0 && lock(&self.table).slots.is_empty()
+    }
+
+    /// Returns when [`Slots::at_rest`] may have changed since the last call. For one waiter.
+    pub async fn rest_changed(&self) {
+        self.rest.changed.notified().await;
+    }
+
+    fn is_own(&self, project: Option<&Path>) -> bool {
+        project.is_some_and(|p| self.own.iter().any(|own| own == p))
+    }
+
+    /// R26, for a chat a page names by its id.
+    fn own_chat(&self, project: Option<&Path>) -> Result<(), RpcError> {
+        if self.config.under_parent && !self.is_own(project) {
+            return Err(error(
+                codes::OP_NOT_ALLOWED,
+                "this chat is of another project",
+                Some(json!({ "reason": PlacesRefusal::NotHere })),
+            ));
+        }
+        Ok(())
     }
 
     /// A new connection (after the transport's `initialize` checks): its id and its control
@@ -515,7 +609,7 @@ impl Slots {
         }
     }
 
-    fn broadcast(&self, control: Control) {
+    pub(crate) fn broadcast(&self, control: Control) {
         for conn in lock(&self.table).conns.values() {
             let _ = conn.control.send(control.clone());
         }
@@ -536,6 +630,15 @@ impl Slots {
             .collect()
     }
 
+    /// SIDEBAR.md R7: a chat with no folder takes only Manual and Plan.
+    fn mode_allowed(&self, mode: PermissionMode) -> Result<(), RpcError> {
+        if self.host.loaded().no_project && !hae_core::commands::with_no_folder(mode) {
+            let why = hae_core::commands::NEEDS_A_PROJECT;
+            return Err(error(codes::OP_NOT_ALLOWED, why, None));
+        }
+        Ok(())
+    }
+
     /// `session/open` (WIRE §4.1). The opener is subscribed from the snapshot's `seq` on.
     pub async fn open(
         &self,
@@ -544,6 +647,9 @@ impl Slots {
     ) -> Result<(SessionOpenResult, mpsc::Receiver<Notice>), RpcError> {
         let info = self.conn_info(conn)?;
         let _opening = self.opening.lock().await;
+        if let Some(mode) = params.mode {
+            self.mode_allowed(mode)?;
+        }
         if params.mode == Some(PermissionMode::Yolo) && !self.config.yolo_allowed {
             return Err(error(
                 codes::YOLO_NOT_ALLOWED,
@@ -591,16 +697,19 @@ impl Slots {
                 rx,
             ));
         }
-        let history = match &resume {
-            Some(id) => self.host.history(Some(id)).map_err(|_| {
-                error(
-                    codes::UNKNOWN_SLOT_OR_SESSION,
-                    "unknown session",
-                    Some(json!({ "session": visible(id) })),
-                )
-            })?,
-            None => Vec::new(),
+        let (history, moved) = match &resume {
+            Some(id) => {
+                let store = self.host.store();
+                let mut chat = store.load(id).map_err(|_| unknown_session(id))?;
+                self.own_chat(chat.project.as_deref())?;
+                // As `Host::history`.
+                store.move_pictures(id, &mut chat.messages);
+                (chat.messages, chat.moved)
+            }
+            None if self.host.is_gone() => return Err(crate::places::gone()),
+            None => (Vec::new(), None),
         };
+
         let live = lock(&self.table).slots.len();
         if live >= self.config.max_live {
             let idle = {
@@ -628,7 +737,14 @@ impl Slots {
         let loaded = self.host.current();
         let mode = (params.mode.or(self.config.start_mode))
             .or(loaded.config.tui.permission_mode)
+            .filter(|_| !self.host.is_gone())
             .unwrap_or(PermissionMode::Manual);
+        // SIDEBAR.md R7: a chat with no folder is in Manual then. The engine gets the mode as given,
+        // and says so in the chat.
+        let shown = match self.mode_allowed(mode) {
+            Ok(()) => mode,
+            Err(_) => PermissionMode::Manual,
+        };
         let auto = info.auto_respond;
         // T64-001: a person only where the person gate (T54B) says so, never stdio or ACP.
         let person = gate::config_write(&info, auto);
@@ -649,6 +765,8 @@ impl Slots {
             },
         );
         let (started_tx, started_rx) = tokio::sync::oneshot::channel();
+        let mut state = State::new(resume.unwrap_or_default(), shown, history);
+        state.moved = moved;
         let id = {
             let mut table = lock(&self.table);
             table.next_slot += 1;
@@ -663,13 +781,14 @@ impl Slots {
             person,
             uploads,
             live: Mutex::new(Live {
-                state: State::new(resume.unwrap_or_default(), mode, history),
+                state,
                 ring: Ring::new(self.config.ring_bytes, self.config.ring_events),
                 subs: Vec::new(),
                 touched: Instant::now(),
                 started: Some(started_tx),
                 closing: None,
                 numbered: Vec::new(),
+                failed: false,
             }),
         });
         lock(&self.table).slots.insert(id.clone(), slot.clone());
@@ -880,6 +999,7 @@ impl Slots {
         });
         let mut table = lock(&self.table);
         table.slots.remove(&slot.id);
+        self.rest.changed.notify_one();
         for (id, conn) in &table.conns {
             if slot.auto_owner.as_deref().is_none_or(|o| o == id) {
                 let _ = conn.control.send(closed.clone());
@@ -908,6 +1028,14 @@ impl Slots {
         };
         {
             let mut live = lock(&slot.live);
+            let before = live.chat_state();
+            match &event {
+                AgentEvent::TurnFinished { reason } => {
+                    live.failed = matches!(reason, TurnEnd::Failed { .. });
+                }
+                AgentEvent::TurnStarted | AgentEvent::SessionLoaded { .. } => live.failed = false,
+                _ => {}
+            }
             let seq = live.state.seq + 1;
             let notice = match event {
                 // A tab knows a prompt by its `seq`, never by the engine's number.
@@ -926,6 +1054,8 @@ impl Slots {
                 event => Notice::Event { seq, event },
             };
             self.publish(slot, &mut live, notice);
+            // An auto slot is in no list.
+            listed |= slot.auto_owner.is_none() && live.chat_state() != before;
             if let Some(title) = renamed {
                 live.state.rename(&title);
                 listed = true;
@@ -947,7 +1077,7 @@ impl Slots {
     fn publish(&self, slot: &Slot, live: &mut Live, notice: Notice) {
         live.ring.push(notice.clone());
         let store = self.host.store();
-        let reload = |id: &str| store.load(id).ok().map(|s| (s.messages, s.title));
+        let reload = |id: &str| store.load(id).ok();
         live.state.apply(&notice, &reload);
         live.subs
             .retain(|sub| match sub.tx.try_send(notice.clone()) {
@@ -974,6 +1104,10 @@ impl Slots {
                 "attach to the slot before sending it ops",
                 Some(json!({ "slot": visible(slot_id) })),
             ));
+        }
+        // R17: the chats of a folder that is not there are read, and nothing is done in them.
+        if self.host.is_gone() && !matches!(op, Op::LoadSession { .. }) {
+            return Err(crate::places::gone());
         }
         let owner = slot.auto_owner.as_deref() == Some(conn);
         match &op {
@@ -1028,6 +1162,10 @@ impl Slots {
                         .map_err(gate::trust_error)
                         .map(|()| Some(reply.clone()))
                 })?;
+            }
+            // Refused before a plan it would approve is answered.
+            Op::SetMode { mode, .. } if self.mode_allowed(*mode).is_err() => {
+                self.mode_allowed(*mode)?;
             }
             Op::SetMode {
                 approve: Some(request_id),
@@ -1131,6 +1269,12 @@ impl Slots {
                         Some(data),
                     ));
                 }
+                // One that cannot be read is the engine's to say.
+                if self.config.under_parent
+                    && let Ok(chat) = self.host.store().load(id)
+                {
+                    self.own_chat(chat.project.as_deref())?;
+                }
             }
             Op::UserInput { text, attachments } | Op::Steer { text, attachments } => {
                 // Every subscriber sees the prompt, numbered before the turn it starts. The place in the
@@ -1195,6 +1339,29 @@ impl Slots {
         true
     }
 
+    /// SIDEBAR.md §4: `act` on the file of the saved chat `id`, which no engine here has then and none
+    /// opens meanwhile. A chat at rest is closed first; `None`: a turn runs or waits in it, or an
+    /// ask does, and nothing was done.
+    pub(crate) async fn with_closed<T>(&self, id: &str, act: impl FnOnce() -> T) -> Option<T> {
+        let _opening = self.opening.lock().await;
+        while let Some(slot) = self.slot_of_session(id) {
+            let (closing, works) = {
+                let live = lock(&slot.live);
+                let s = &live.state;
+                let works = s.busy || !s.pending.is_empty() || !s.prompts.is_empty();
+                (live.closing.is_some(), works)
+            };
+            if closing {
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            } else if works {
+                return None;
+            } else {
+                self.close_slot(&slot, CloseReason::Closed).await;
+            }
+        }
+        Some(act())
+    }
+
     /// `session/rename` (V0.3.2-PART-B.md §4.2): a person gives any chat of this project a title. A live one
     /// takes it through its engine; the file of a closed one is changed here ([`SessionStore::retitle`]).
     ///
@@ -1229,21 +1396,22 @@ impl Slots {
         {
             return Ok(());
         }
-        (self.host.store())
-            .retitle(self.host.project_root(), &p.id, &title)
-            .map_err(|e| match e {
-                CoreError::SessionNotFound(_) => error(
-                    codes::UNKNOWN_SLOT_OR_SESSION,
-                    "unknown session",
-                    Some(json!({ "session": visible(&p.id) })),
-                ),
-                CoreError::SessionBusy => error(codes::BUSY, e.to_string(), None),
-                e => error(
-                    codes::INTERNAL_ERROR,
-                    format!("the chat was not renamed: {}", visible(&e.to_string())),
-                    None,
-                ),
-            })?;
+        let mut done = Err(CoreError::SessionNotFound(p.id.clone()));
+        for own in self.own.iter() {
+            done = self.host.store().retitle(own, &p.id, &title);
+            if !matches!(done, Err(CoreError::SessionNotFound(_))) {
+                break;
+            }
+        }
+        done.map_err(|e| match e {
+            CoreError::SessionNotFound(_) => unknown_session(&p.id),
+            CoreError::SessionBusy => error(codes::BUSY, e.to_string(), None),
+            e => error(
+                codes::INTERNAL_ERROR,
+                format!("the chat was not renamed: {}", visible(&e.to_string())),
+                None,
+            ),
+        })?;
         self.broadcast(Control::SessionsChanged);
         Ok(())
     }
@@ -1356,8 +1524,14 @@ impl Slots {
             ));
         };
         let reply = check(&live.state.pending[at].permission)?;
+        let before = live.chat_state();
         let request = live.state.pending.remove(at);
         live.state.resolved.insert(request.id, reply);
+        let listed = slot.auto_owner.is_none() && live.chat_state() != before;
+        drop(live);
+        if listed {
+            self.broadcast(Control::SessionsChanged);
+        }
         Ok(())
     }
 
@@ -1397,8 +1571,7 @@ impl Slots {
     /// slot (audit A6).
     pub fn list(&self, params: &SessionListParams) -> Result<SessionListResult, RpcError> {
         let store = self.host.store();
-        let root = self.host.project_root();
-        let summaries = store.list().map_err(|e| {
+        let summaries = self.host.chats.list(store).map_err(|e| {
             error(
                 codes::INTERNAL_ERROR,
                 "cannot list sessions",
@@ -1416,7 +1589,7 @@ impl Slots {
         let config = &self.host.loaded().config;
         let rows: Vec<SessionSummary> = summaries
             .into_iter()
-            .filter(|s| s.project.as_deref() == Some(root))
+            .filter(|s| self.is_own(s.project.as_deref()))
             .filter_map(|s| store.load(&s.id).ok())
             .map(|session| {
                 let first_prompt = session.messages.iter().find_map(|m| match m {
@@ -1441,6 +1614,7 @@ impl Slots {
                     model: config.model_ref(&session.provider, &session.model),
                     first_prompt,
                     id: session.id,
+                    state: slot.and_then(|s| lock(&s.live).chat_state()),
                 }
             })
             .filter(|row| {

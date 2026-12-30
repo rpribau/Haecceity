@@ -62,8 +62,8 @@ mod verdict;
 pub mod web;
 mod written;
 
-pub use agent::{AgentProfile, builtin_agents, resolve_agents};
-pub use command::expand_command;
+pub use agent::{AgentProfile, builtin_agents, builtin_rules, new_chat_agent, resolve_agents};
+pub use command::{expand_command, shell_made_by_argument};
 pub use compaction::{
     PRUNE_MINIMUM_TOKENS, PRUNE_PROTECT_TOKENS, PRUNED_TOOL_OUTPUT, estimate_tokens, is_overflow,
     prune, trace_digest,
@@ -98,7 +98,8 @@ pub use responder::Responder;
 pub use retry::backoff_delay;
 pub use run::install_door;
 pub use session::{
-    SESSION_FORMAT_VERSION, SESSION_FORMAT_WENT_BACK, Session, SessionStore, SessionSummary,
+    ChatHead, ChatHeads, SESSION_FORMAT_VERSION, SESSION_FORMAT_WENT_BACK, Session, SessionStore,
+    SessionSummary,
 };
 pub use session_search::{
     Found, Hit, MAX_SESSIONS, hide_credentials as hide_session_credentials,

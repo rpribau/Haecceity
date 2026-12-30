@@ -247,8 +247,10 @@ impl Connection {
             ));
         }
         let method = method.to_owned();
+        let work = slots.work();
         tokio::spawn(async move {
             crate::methods::call(&shared, &slots, id, &method, params).await;
+            drop(work);
             shared.in_flight.fetch_sub(1, Ordering::AcqRel);
         });
         None
@@ -402,6 +404,8 @@ impl Connection {
             terminal: crate::term::offer(&self.shared),
             web_ui: person.then(crate::http::web_ui),
             update: crate::update::offer(&self.shared),
+            no_project: (self.shared.server.slots.as_ref()).is_some_and(|s| s.host().is_home()),
+            folders: crate::methods::folders(&self.shared, person),
         };
         Outcome::Reply(response(
             id,

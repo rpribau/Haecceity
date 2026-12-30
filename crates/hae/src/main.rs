@@ -315,6 +315,19 @@ enum Command {
         /// input and output (DESKTOP-APP.md §3).
         #[arg(long, hide = true, conflicts_with_all = ["open", "port", "stdio", "yolo"])]
         app: bool,
+        /// Internal: the engine of the chats with no folder (SIDEBAR.md §3.1).
+        #[arg(long, hide = true, requires = "app")]
+        no_project: bool,
+        /// Internal: the engine of a project whose folder is not there: its chats are read (§5.4).
+        #[arg(long, hide = true, requires = "app", conflicts_with = "no_project")]
+        gone: Option<std::path::PathBuf>,
+        /// Internal: the version of the program that carries several pages to this engine, whose lines
+        /// are numbered then (SIDEBAR.md §2.3).
+        #[arg(long, hide = true, requires = "app", value_name = "VERSION")]
+        parent: Option<String>,
+        /// Internal: it tells that program when nothing lives here (D7).
+        #[arg(long, hide = true, requires = "parent")]
+        sleeps: bool,
         /// Allow yolo mode, with the TUI's refusals (root, a git repository).
         #[arg(long)]
         yolo: bool,
@@ -597,6 +610,18 @@ async fn start() -> ExitCode {
     }
 }
 
+/// `--no-project`: the working folder is the home, also of what this process starts without naming
+/// one, and the project Haecceity's own empty folder (the second), checked before anything is loaded.
+fn no_project() -> Result<(std::path::PathBuf, std::path::PathBuf), String> {
+    let data = hae_config::data_dir().ok_or("no data folder: HOME is not set")?;
+    let folder = hae_config::places::make_no_project(&data)?;
+    let home = std::env::home_dir().ok_or("no home folder: HOME is not set")?;
+    let cwd = std::env::set_current_dir(&home)
+        .and_then(|()| std::env::current_dir())
+        .map_err(|e| format!("{}: {e}", home.display()))?;
+    Ok((cwd, folder))
+}
+
 /// SB0 (SANDBOX-CHILDREN.md §4.5): never silent; where an engine is about to start, the
 /// isolation's line when it is not full, on stderr before the TUI takes the screen (`hae serve`
 /// says it after its banner, `hae_serve::run`).
@@ -757,6 +782,20 @@ async fn run(cli: Cli) -> Result<ExitCode> {
         },
         _ => None,
     };
+    if let Some(Command::Serve {
+        parent: Some(parent),
+        ..
+    }) = &cli.command
+        && parent != env!("CARGO_PKG_VERSION")
+    {
+        // [S109]: before a config is read or a folder made. An update changed this file under a window
+        // that runs.
+        if let Some(channel) = channel {
+            channel.of_another_version(env!("CARGO_PKG_VERSION"));
+        }
+        eprintln!("hae: Haecceity was updated: start it again");
+        return Ok(ExitCode::from(2));
+    }
     if let Some(Command::Doctor) = cli.command {
         // Before loading: an invalid config is one of the things it reports.
         return Ok(doctor_cmd::run(cwd, cli.model.as_deref()).await);
@@ -765,12 +804,38 @@ async fn run(cli: Cli) -> Result<ExitCode> {
         Some(Command::Run { check, .. }) => check.as_deref(),
         _ => None,
     };
-    let (options, loaded) = hae_host::load_config(
-        cwd.clone(),
-        cli.model.as_deref(),
-        cli.agent.as_deref(),
-        check,
-    )?;
+    let (cwd, project) = match cli.command {
+        Some(Command::Serve {
+            no_project: true, ..
+        }) => match no_project() {
+            Ok(found) => found,
+            Err(why) => {
+                eprintln!("hae: {why}");
+                return Ok(ExitCode::from(2));
+            }
+        },
+        // It works in the empty folder, and only names the one that is not there.
+        Some(Command::Serve { gone: Some(_), .. }) => match no_project() {
+            Ok((_, folder)) => {
+                std::env::set_current_dir(&folder).context("cannot enter the empty folder")?;
+                (folder.clone(), folder)
+            }
+            Err(why) => {
+                eprintln!("hae: {why}");
+                return Ok(ExitCode::from(2));
+            }
+        },
+        _ => (cwd.clone(), cwd),
+    };
+    let (options, loaded) =
+        hae_host::load_config(project, cli.model.as_deref(), cli.agent.as_deref(), check)?;
+    if matches!(&cli.command, Some(Command::Serve { no_project, gone, .. })
+        if (*no_project || gone.is_some()) != loaded.no_project)
+    {
+        // Never with half its rules, nor by its folder alone.
+        eprintln!("hae: this folder is Haecceity's own, for the chats with no folder");
+        return Ok(ExitCode::from(2));
+    }
     // SB0: the isolation of every child, decided before the first one starts; T90-003: with the
     // config files that hold a key among its rows.
     hae_core::note_secret_files(&loaded);
@@ -815,6 +880,10 @@ async fn run(cli: Cli) -> Result<ExitCode> {
         open,
         stdio,
         app: _,
+        no_project: _,
+        gone,
+        parent,
+        sleeps,
         yolo,
         max_sessions,
     }) = cli.command
@@ -846,13 +915,17 @@ async fn run(cli: Cli) -> Result<ExitCode> {
             Ok(_) => {}
         }
         // S2: each new chat loads the config again, so `/config set` applies to it.
-        let host = hae_host::Host::setup(loaded, providers, cwd, hae_serve::web_commands())?
+        let mut host = hae_host::Host::setup(loaded, providers, cwd, hae_serve::web_commands())?
             .with_reload(options.clone());
+        if let Some(folder) = gone {
+            host = host.with_gone(folder);
+        }
         let options = hae_serve::run::RunOptions {
             port,
             open,
             stdio,
             app: channel,
+            parent: parent.map(|_| hae_serve::run::Parent { sleeps }),
             yolo_allowed: yolo,
             start_mode: cli.permission_mode.map(Into::into),
             max_sessions,

@@ -23,7 +23,9 @@ El modelo también puede iniciar un subagente por su cuenta. A los modelos Nemot
 
 ## Tu propio agente
 
-Un agente es un archivo Markdown. Este va en `~/.config/hae/agents/reviewer.md`, o en `.hae/agents/reviewer.md` dentro de un proyecto:
+En la página: **Settings › Agents and commands › Add an agent**. Es tuyo, en todos los proyectos. Los chats nuevos lo usan; la lista para elegir agente lo muestra después de reiniciar.
+
+Un agente también puede ser un archivo Markdown. Este va en `~/.config/hae/agents/reviewer.md`, o en `.hae/agents/reviewer.md` dentro de un proyecto:
 
 ```markdown
 ---
@@ -79,3 +81,5 @@ Un turno puede iniciar 8 subagentes. Entre todos pueden usar 200,000 tokens, y c
 Los subagentes que solo leen corren de tres en tres. Con NVIDIA y con servidores locales corren de uno en uno. Un subagente que puede escribir o ejecutar comandos siempre corre solo.
 
 Estos límites se cambian en tu archivo de ajustes, en [`subagents`](config.md#subagentes).
+
+Estos límites se cambian en **Settings › Agents and commands**. Subir uno te pregunta antes.

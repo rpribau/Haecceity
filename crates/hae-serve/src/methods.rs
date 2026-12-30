@@ -7,12 +7,14 @@
 
 use std::sync::Arc;
 
+use hae_host::folders::Offer;
 use hae_host::{Control, Notice, Slots};
 use hae_protocol::catalog::{AgentInfo, CommandInfo};
 use hae_protocol::wire::{
-    AgentsListResult, CommandsListResult, Empty, ModelsListResult, Notification, RequestId,
-    RpcError, SessionAttachParams, SessionListParams, SessionOpParams, SessionOpenParams,
-    SessionQueueEditParams, SessionRenameParams, SlotParams, TeamExportParams, codes,
+    AgentsListResult, CommandsListResult, Empty, FoldersInfo, ModelsListResult, Notification,
+    RequestId, RpcError, SessionAttachParams, SessionListParams, SessionOpParams,
+    SessionOpenParams, SessionQueueEditParams, SessionRenameParams, SlotParams, TeamExportParams,
+    Transport, codes,
 };
 use hae_protocol::{Op, visible};
 use serde::de::DeserializeOwned;
@@ -70,6 +72,12 @@ const METHODS: &[&str] = &[
     "terminal/rename",
     "terminal/close",
     "update/start",
+    "places/list",
+    "places/edit",
+    "places/open",
+    "places/found",
+    "folders/list",
+    "session/move",
 ];
 
 /// Longest `session/list` query.
@@ -198,12 +206,12 @@ pub(crate) async fn call(
         }
         "commands/list" => {
             let host = slots.host();
-            let catalogs = host.catalogs();
+            let catalogs = host.catalogs_now().1;
             let mut commands: Vec<CommandInfo> = (catalogs.core_builtins.iter())
                 .chain(host.front_end())
                 .map(CommandInfo::builtin)
                 .collect();
-            commands.extend(host.commands());
+            commands.extend(catalogs.commands);
             to_value(CommandsListResult { commands })
         }
         "models/list" => {
@@ -217,8 +225,8 @@ pub(crate) async fn call(
         }
         "agents/list" => {
             let host = slots.host();
-            let catalogs = host.catalogs();
-            let config = &host.loaded().config;
+            let (loaded, catalogs) = host.catalogs_now();
+            let config = &loaded.config;
             let agents = (catalogs.agents.iter())
                 .map(|name| AgentInfo {
                     name: name.clone(),
@@ -227,7 +235,7 @@ pub(crate) async fn call(
                 })
                 .collect();
             // The engine's own rule for a typed `@name` (`Engine::user_input`): a path of that name wins.
-            let mut subagents = catalogs.subagents.clone();
+            let mut subagents = catalogs.subagents;
             for a in &mut subagents {
                 a.file = host.cwd().join(&a.name).exists();
             }
@@ -248,8 +256,7 @@ pub(crate) async fn call(
         "setup/models" => hae_host::setup::models(slots, &conn, params).await,
         "setup/key_set" => hae_host::setup::key_set(slots, &conn, params).await,
         "setup/key_remove" => hae_host::setup::key_remove(slots, &conn, params).await,
-        // 0.3.2 ST2: the settings verbs, ST7a's secrets and ST7b's sign-ins; `skills/install` is a stub
-        // that answers -32023 `not_yet` until ST7d.
+        // 0.3.2 ST2: the settings verbs, ST7a's secrets, ST7b's sign-ins and ST7d's skill install.
         "settings/get" => hae_host::settings::get(slots, &conn, params).await,
         "settings/set" => hae_host::settings::set(slots, &conn, params).await,
         "settings/confirm" => hae_host::settings::confirm(slots, &conn, params).await,
@@ -267,6 +274,20 @@ pub(crate) async fn call(
         "attach/put" => hae_host::attach::put(slots, &conn, params).await,
         "attach/drop" => hae_host::attach::drop(slots, &conn, params).await,
         "blob/get" => hae_host::attach::blob_get(slots, &conn, params).await,
+        // 0.3.2 SB3: the home engine's alone; any other answers "unknown method" (R12).
+        "places/list" => hae_host::places::list(slots, &conn, params).await,
+        "places/edit" => hae_host::places::edit(slots, &conn, params).await,
+        "session/move" => hae_host::places::move_chat(slots, &conn, params).await,
+        // 0.3.2 SB6: the folder chooser of a page in a browser.
+        "places/open" => {
+            hae_host::folders::open(slots, &conn, chooser(shared, slots), params).await
+        }
+        "places/found" => {
+            hae_host::folders::found(slots, &conn, chooser(shared, slots), params).await
+        }
+        "folders/list" => {
+            hae_host::folders::list(slots, &conn, chooser(shared, slots), params).await
+        }
         _ => Err(RpcError {
             code: codes::METHOD_NOT_FOUND,
             message: "unknown method".into(),
@@ -278,6 +299,24 @@ pub(crate) async fn call(
         Err(e) => error(Some(id), e.code, &e.message, e.data),
     };
     send(shared, line).await;
+}
+
+/// SIDEBAR.md R13: a page in a browser alone, and exactly where this server has terminals. The desktop
+/// app has the system's own chooser.
+pub(crate) fn chooser(shared: &Shared, slots: &Slots) -> Offer {
+    let browser = matches!(shared.transport, Transport::Websocket | Transport::Behind);
+    Offer::of(slots.host(), browser && shared.server.terminals.is_some())
+}
+
+/// `InitializeResult.folders`: the home engine's word to a page in a browser.
+pub(crate) fn folders(shared: &Shared, person: bool) -> Option<FoldersInfo> {
+    let slots = shared
+        .server
+        .slots
+        .as_ref()
+        .filter(|s| s.host().is_home())?;
+    let browser = person && shared.transport != Transport::App;
+    browser.then(|| chooser(shared, slots).info())
 }
 
 /// The host's per-connection messages, as notifications.

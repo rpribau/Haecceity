@@ -25,6 +25,13 @@ pub struct Config {
     /// from a file); `provider_config` copies it into `ProviderConfig::foreign_base_url`.
     #[serde(skip)]
     pub foreign_base_urls: std::collections::BTreeSet<String>,
+    /// T143-002: provider ids whose address the settings page wrote (filled by `load`, never read
+    /// from a file); `provider_config` copies it into `ProviderConfig::page_address`.
+    #[serde(skip)]
+    pub page_addresses: std::collections::BTreeSet<String>,
+    /// The same for `web.server.url`.
+    #[serde(skip)]
+    pub web_page_address: bool,
     /// Schema version the file was written for; `None` means [`CONFIG_SCHEMA_VERSION`].
     pub version: Option<u32>,
     /// Main model id; `None` means [`DEFAULT_MODEL`]. Any id the provider serves.
@@ -89,6 +96,9 @@ pub struct Config {
     /// Terminals in the web page (docs/design/TERMINAL-PANE.md §10.4). Never read from a project
     /// layer or a plugin; only the person's own file can turn them on.
     pub terminal: TerminalConfig,
+    /// The folder chooser of a page in a browser (docs/design/SIDEBAR.md §6.3). Never read from a
+    /// project layer or a plugin; only the person's own file can turn it on.
+    pub folders: FoldersConfig,
     /// The question about a newer version (docs/design/UPDATE.md §7.2). Never read from a project
     /// layer or a plugin; only the person's own file can turn it on.
     pub update: UpdateConfig,
@@ -117,6 +127,19 @@ pub struct TerminalConfig {
 impl Default for TerminalConfig {
     fn default() -> Self {
         Self { enabled: true }
+    }
+}
+
+/// `folders`: whether a paired page may walk the folders of this computer and open any as a project.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, serde::Serialize)]
+#[serde(default)]
+pub struct FoldersConfig {
+    pub browse: bool,
+}
+
+impl Default for FoldersConfig {
+    fn default() -> Self {
+        Self { browse: true }
     }
 }
 
@@ -302,6 +325,21 @@ pub struct ProviderConfig {
     /// Only your own config files (and the built-in address) may point a stored key somewhere.
     #[serde(skip)]
     pub foreign_base_url: bool,
+    /// T143-002: the settings page wrote `base_url`: a key from the environment (or `env_file`) is
+    /// never sent there, only a key saved for that origin.
+    #[serde(skip)]
+    pub page_address: bool,
+    /// A provider of your own that names no variable (`api_key_env` absent, not `[]`): the key
+    /// saved for it in the key file is sent when there is one, else no key.
+    #[serde(skip)]
+    pub optional_key: bool,
+}
+
+impl ProviderConfig {
+    /// Whether a key may be set for this provider (a variable, a dotenv file or a saved one).
+    pub fn takes_key(&self) -> bool {
+        !self.api_key_env.is_empty() || self.env_file.is_some() || self.optional_key
+    }
 }
 
 impl Default for ProviderConfig {
@@ -320,6 +358,8 @@ impl Default for ProviderConfig {
             requests_per_minute: Some(30),
             settings: serde_json::Map::new(),
             foreign_base_url: false,
+            page_address: false,
+            optional_key: false,
         }
     }
 }
@@ -333,7 +373,8 @@ pub struct ProviderEntry {
     pub base_url: Option<String>,
     /// Literal key (normally `"{env:NAME}"`); wins over `api_key_env`.
     pub api_key: Option<String>,
-    /// Environment variable names tried in order; `[]` means the provider needs no key.
+    /// Environment variable names tried in order; `[]` means the provider needs no key. Absent on
+    /// a provider of your own: the key saved for it, if one is.
     pub api_key_env: Option<Vec<String>>,
     pub headers: Option<BTreeMap<String, String>>,
     pub connect_timeout_ms: Option<u64>,

@@ -2,6 +2,8 @@
 import type { SectionDef } from "../sections";
 import { Ascii } from "../terminal/Ascii";
 import { InPage } from "../terminal/InPage";
+import { KeysTable } from "../terminal/Keys";
+import { Under } from "../Skills";
 
 const NEXT = "Applies the next time the terminal UI starts.";
 
@@ -16,8 +18,7 @@ export const terminal: SectionDef = {
     { id: "tui.motion", label: "Motion", meaning: NEXT, key: "tui.motion", choices: { full: "Full", reduced: "Reduced" } },
     { id: "tui.show_thinking", label: "Show the model's thinking open", meaning: NEXT, key: "tui.show_thinking" },
     { id: "tui.mouse", label: "The mouse wheel scrolls", meaning: NEXT, key: "tui.mouse" },
-    // The keys table is the second step (the mock's screen 17): the row shows its value and "Not in this page yet".
-    { id: "tui.keybinds", label: "Keys", meaning: "Each action and its keys.", key: "tui.keybinds", more: true },
+    { id: "tui.keybinds", label: "Keys", meaning: `Each action and its keys. ${NEXT}`, key: "tui.keybinds", control: Under, below: KeysTable, more: true },
     { id: "terminals-in-the-page", label: "Terminals in the page", meaning: "Not the terminal UI: a shell of your account under the chat.", control: InPage },
   ],
 };

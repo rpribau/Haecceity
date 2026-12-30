@@ -62,7 +62,8 @@ const HARNESS_LAST: &str =
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct EnvInfo {
     pub cwd: PathBuf,
-    pub project_root: PathBuf,
+    /// `None`: a chat with no folder.
+    pub project_root: Option<PathBuf>,
     pub is_git_repo: bool,
     pub platform: String,
     /// `YYYY-MM-DD`.
@@ -223,13 +224,15 @@ pub fn build_system_prompt(
     };
     let mut parts = vec![base];
     parts.extend(addendum.filter(|a| !a.trim().is_empty()).map(str::to_owned));
+    let root = (env.project_root.as_ref()).map_or_else(String::new, |root| {
+        format!("  Workspace root folder: {}\n", root.display())
+    });
     parts.push(format!(
         "You are powered by the model named {model}. The exact model ID is {model}\n\
              Here is some useful information about the environment you are running in:\n\
-             <env>\n  Working directory: {}\n  Workspace root folder: {}\n  \
+             <env>\n  Working directory: {}\n{root}  \
              Is directory a git repo: {yes_no}\n  Platform: {}\n  Today's date: {}\n</env>",
         env.cwd.display(),
-        env.project_root.display(),
         env.platform,
         env.date,
         model = env.model,

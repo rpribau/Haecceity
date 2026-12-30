@@ -1,6 +1,6 @@
 # Your own permission rules
 
-Rules decide for good what you would otherwise answer each time. Put them in your [settings file](settings.md), `~/.config/hae/hae.jsonc`:
+Rules decide for good what you would otherwise answer each time. Add them in **Settings › Permissions › Your rules**, or write them in your [settings file](settings.md), `~/.config/hae/hae.jsonc`:
 
 ```jsonc
 {
@@ -83,4 +83,6 @@ With this rule the agent can read those files and every command can too. What a 
 
 ## Where rules can be changed
 
-Only in the settings file, by hand. The page shows them but does not edit them yet. An agent of your own can carry [its own rules](subagents.md#your-own-agent).
+In the page, **Settings › Permissions**, or in the settings file. In the page, add a rule under **Add a rule**, move it up or down, or remove it. A change that makes Haecceity ask less waits for you to confirm it. A change there writes the whole list again, so notes written between your rules in the file are not kept.
+
+**Rules of an agent**, on the same page, holds the rules of one agent. An agent of your own can carry [its own rules](subagents.md#your-own-agent).

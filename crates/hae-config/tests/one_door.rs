@@ -143,7 +143,7 @@ const ALLOWED: &[(&str, usize, &str)] = &[
     (
         "crates/hae-core/src/session.rs",
         7,
-        "the sessions folder (the engine's own, a credential row); one of them opens a file or folder only to sync it (REWIND.md §5.5), nothing is read; three are the one read of `retitle` (PG2: a person's new title for a closed chat; no link followed, a regular file, the id and the project checked), whose text goes back into the same file and to nobody else (`OpenOptions` counts twice, with its `OpenOptionsExt`)",
+        "the sessions folder (the engine's own, a credential row); one of them opens a file or folder only to sync it (REWIND.md §5.5), nothing is read; three are the one read of `retitle` (PG2: a person's new title for a closed chat; no link followed, a regular file, the id and the project checked), whose text goes back into the same file and to nobody else, and of `ChatHeads` and `refile` (SB3: a chat's title, times and project for the person's list, and its move to another project) (`OpenOptions` counts twice, with its `OpenOptionsExt`)",
     ),
     (
         "crates/hae-core/src/staging.rs",

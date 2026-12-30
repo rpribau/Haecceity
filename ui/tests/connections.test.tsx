@@ -86,9 +86,9 @@ describe("Connections (ST6m)", () => {
     document.body.innerHTML = "";
   });
 
-  it("its rows: the list, Add a server, the registry's switch; the registry's address is covered, not drawn", () => {
-    expect(connections.rows.map((r) => r.label)).toEqual(["Servers", "Add a server", "Look for servers in the registry"]);
-    expect(connections.rows.find((r) => r.key === "mcp_catalog.enabled")?.covers).toEqual(["mcp_catalog.url"]);
+  it("its rows: the list, Add a server, the registry's switch, and its address under More", () => {
+    expect(connections.rows.map((r) => r.label)).toEqual(["Servers", "Add a server", "Look for servers in the registry", "The registry's address"]);
+    expect(connections.rows.find((r) => r.key === "mcp_catalog.url")?.more).toBe(true);
   });
 
   it("no text of the section, a server's sheet or Add a server names a command, a file or a variable", async () => {
@@ -128,7 +128,8 @@ describe("Connections (ST6m)", () => {
     const more = root.querySelector(".st-more")!;
     expect(more.querySelector('[data-row="srv-wait-start"] input')).not.toBeNull();
     expect(more.querySelector('[data-row="srv-wait-start"]')?.textContent).toContain("Yours");
-    expect(more.querySelector('[data-row="srv-oauth"] .soon-tag')?.textContent).toBe("Not in this page yet");
+    const signIn = [...root.querySelectorAll("details")].find((d) => d.querySelector("summary")?.textContent === "How the sign-in registers")!;
+    expect(signIn.querySelector('[data-row="srv-oauth"] input')).not.toBeNull();
     expect(button(root, "Remove github")).toBeDefined();
     // The tools: a choice, ticks from the tools it reported, Save; a script's click saves nothing.
     act(() => button(root, "Only these")!.click());

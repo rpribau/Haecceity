@@ -46,6 +46,8 @@ hae skills search calendar
 hae skills install owner/repo/path/to/skill
 ```
 
+In the page, **Settings › Skills and plugins › Install a skill** does the same. It shows you the files and what the scan found before it installs, and it takes a folder's whole path, not `./folder`.
+
 You can install from:
 
 | Form | From |

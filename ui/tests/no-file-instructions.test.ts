@@ -11,7 +11,7 @@ import { crateStrings, REPO, rustStrings, tsStrings, uiStrings, type ProductStri
 
 /** The dotted keys of the settings file, from the host's table; `*` is any one id (`{host}` in a format string). */
 const table = readFileSync(join(REPO, "crates/hae-config/src/settings.rs"), "utf8");
-const keys = [...table.slice(table.indexOf("pub const ROWS")).matchAll(/row\("([^"]+)"/g)].map((m) => m[1]!).filter((k) => k.includes("."));
+const keys = [...table.slice(table.indexOf("pub const ROWS")).matchAll(/row\(\s*"([^"]+)"/g)].map((m) => m[1]!).filter((k) => k.includes("."));
 const KEY = new RegExp(`(?<![\\w./-])(?:${keys.map((k) => k.split(".").map((s) => (s === "*" ? '(?:"[^"]+"|[^\\s.]+)' : s)).join("\\.")).join("|")})(?![\\w-])`);
 /** A line of the file: one of its top names, then its value (`"web": {`). */
 const LINE = new RegExp(`"(?:${[...new Set(keys.map((k) => k.split(".")[0]!))].join("|")})": ?(?:[{["]|true\\b|false\\b)`);

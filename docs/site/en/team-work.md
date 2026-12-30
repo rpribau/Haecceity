@@ -35,6 +35,8 @@ A chat that waits stays in `/team` until you publish it. You cannot dismiss it.
 
 **Settings › Team and forges › At the end of a session** has three choices: ask, publish by itself, never. With the second one you do not see a record before it leaves, and git keeps it. Only you can change this. A lead cannot.
 
+Under **More** in the same section are how often Haecceity looks for news, when a session ends or a card is stalled, how long details are kept, and the limits of the team's directions and repository.
+
 ## The board
 
 **Board** shows the issues and pull requests of the team's repositories in five lanes. `/kanban` shows those of the project you are in, `/kanban --all` all of them.

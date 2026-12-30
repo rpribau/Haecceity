@@ -55,6 +55,8 @@ pub enum McpFileError {
          that way)"
     )]
     ProjectJsonc,
+    #[error("this chat has no folder: add the server for you alone (--scope user)")]
+    NoProject,
     /// ST6m: the entry is no longer what the caller decided on (a hand edit, another window).
     #[error("{0} changed in the server list a moment ago")]
     Stale(String),
@@ -358,6 +360,9 @@ pub fn add_project_server(
     name: &str,
     entry: &Value,
 ) -> Result<PathBuf, McpFileError> {
+    if crate::places::is_no_project(project_root) {
+        return Err(McpFileError::NoProject);
+    }
     check_entry(name, entry, false)?;
     let path = project_root.join("hae.json");
     update(&path, Kind::Project, |file, mcp| {

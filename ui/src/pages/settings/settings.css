@@ -66,6 +66,25 @@
   gap: var(--space-2);
 }
 
+/* A name, its value and Remove: one line, the two fields sharing what is left. */
+.st-pair {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  width: 100%;
+}
+
+.st-pair .st-text,
+.st-pair .select {
+  flex: 1 1 0;
+  width: auto;
+  min-width: 0;
+}
+
+.st-pair input[inputmode="numeric"] {
+  flex: 0 0 var(--space-16);
+}
+
 .st-num {
   width: 104px;
   background: var(--raised);

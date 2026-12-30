@@ -456,6 +456,34 @@ test("the setting stands in Isolation, and switching it takes effect at once (§
   await expect(page.getByText("Anyone who can use this page will be able to run commands as you.")).toBeVisible();
 });
 
+test("the folders of this computer stand beside it, ask before they come back, and the page connects again (SIDEBAR.md §7.4)", async ({ page }) => {
+  await open(page, {}, settingsOptions);
+  await page.evaluate(() => {
+    const w = window as unknown as { opened: number; WebSocket: typeof WebSocket };
+    w.opened = 0;
+    w.WebSocket = class extends w.WebSocket {
+      constructor(url: string | URL, protocols?: string | string[]) {
+        super(url, protocols);
+        w.opened++;
+      }
+    };
+  });
+  const opened = () => page.evaluate(() => (window as unknown as { opened: number }).opened);
+  await page.keyboard.press("ControlOrMeta+k");
+  await expect(page.getByRole("combobox", { name: "Go to anything" })).toBeFocused();
+  await page.keyboard.type("Folders in the page");
+  await page.getByRole("option", { name: "Folders in the page Isolation" }).click();
+  const row = page.locator('[data-row="folders.browse"]');
+  await expect(row).toContainText("show the names of your folders and open any of them as a project");
+  await row.getByRole("switch").click();
+  await expect(row.getByRole("switch")).toHaveAttribute("aria-checked", "false");
+  await expect.poll(opened).toBe(1);
+  await expect(page.locator(".shell")).toHaveAttribute("data-connection", "ready");
+  await row.getByRole("switch").click();
+  await expect(page.getByText("Anyone who can use this page will be able to see the names of your folders and open any of them as a project.")).toBeVisible();
+  expect(await opened()).toBe(1);
+});
+
 test("390 px: a sheet over the chat, one menu for the tabs (§17.20)", async ({ page }) => {
   await page.setViewportSize({ width: 390, height: 844 });
   const mock = await open(page, three);

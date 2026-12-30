@@ -186,6 +186,7 @@ function settled(res: SettingsSetResult, rows: SettingRow[], ctx: { from: Settin
   if (!res.saved) return "refused";
   const saved = res.saved;
   mergeRows(saved.rows, saved.rev);
+  controller?.refreshCatalogs(); // the saving window hears no `settings/changed`
   if (!rows.length) return void (controller && reloadHost(controller)), "saved"; // "Make it private to me" changes no row (T86-001)
   const first = rows[0]!;
   const served = saved.rows.find((r) => r.key === first.key);
@@ -367,6 +368,7 @@ export async function saveSetting(key: SaveKey, value: Json, gesture: { isTruste
       const res = await settingsSet(c, { changes: [{ path: row.path, value, h: row.h }] });
       if (!res.saved) return fail("Haecceity asks before it saves this: change it in Settings.");
       mergeRows(res.saved.rows, res.saved.rev);
+      controller.refreshCatalogs();
       return { saved: true, key, old: row.mine ?? null, text: "Saved. New chats use it.", file: row.origin_shown ?? file };
     }
     const reply = await commandFor(controller, "config", `set ${key} ${JSON.stringify(value)}`);

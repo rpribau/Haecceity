@@ -1,6 +1,6 @@
 //! ST2 (SETTINGS-UI.md §6.6 R1, §8): the settings verbs over the wire. Stdio (ACP, `--stdio`, a
 //! script) is refused every one of them with `OP_NOT_ALLOWED` and `initialize` does not claim
-//! `settings` there; the secret, sign-in and skill verbs still answer `not_yet` (ST7a to ST7d). A
+//! `settings` there; the skill install is refused to stdio like every write (ST7d). A
 //! paired WebSocket reads, writes a direct key, confirms a confirmed one 300 ms later, and every
 //! other paired window hears `settings/changed`; the file, the log and the terminal line are read
 //! back. The verbs' own rules are `hae-host/tests/settings.rs`.
@@ -158,7 +158,7 @@ async fn stdio_is_refused_every_settings_verb() {
         (
             "skills/install",
             json!({"source": "pdf-reports"}),
-            codes::SETTINGS_REFUSED,
+            codes::OP_NOT_ALLOWED,
         ),
     ];
     for (i, (method, params, _)) in calls.iter().enumerate() {
@@ -169,9 +169,6 @@ async fn stdio_is_refused_every_settings_verb() {
     for ((_, _, code), answer) in calls.iter().zip(&got[1..]) {
         assert_eq!(answer["error"]["code"], json!(code), "{answer}");
         assert!(!answer.to_string().contains(PLANTED), "{answer}");
-        if *code == codes::SETTINGS_REFUSED {
-            assert_eq!(answer["error"]["data"]["reason"], "not_yet", "{answer}");
-        }
     }
     assert_eq!(
         std::fs::read(dir.path().join("global/hae.jsonc")).unwrap(),
@@ -337,5 +334,81 @@ async fn a_paired_window_saves_confirms_and_the_others_hear_it() {
         said.iter()
             .any(|l| l.starts_with("settings: ") && l.contains("confirmed on the web page")),
         "{said:?}"
+    );
+}
+
+/// SET-P3's limit: what Settings saved is listed on the same connection, with no restart.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_agent_a_command_and_a_model_saved_in_settings_are_listed_at_once() {
+    let dir = tempfile::tempdir().unwrap();
+    let listener = hae_serve::bind(0).await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let built = Server::with_slots(common::options(port), Arc::new(|_| {}), slots(dir.path()));
+    tokio::spawn(hae_serve::serve(listener, built.clone()));
+    let running = common::Running {
+        server: built,
+        port,
+        notices: Arc::default(),
+    };
+    let token = running.token().await;
+    let mut a = socket(&running).await;
+    ask(&mut a, &initialize(Some(&token))).await;
+    for (i, method) in ["commands/list", "agents/list", "models/list"]
+        .iter()
+        .enumerate()
+    {
+        let (got, _) = ask(&mut a, &call(2 + i as u64, method, json!({}))).await;
+        let text = got["result"].to_string();
+        assert!(
+            !text.contains("newone") && !text.contains("shipit"),
+            "{text}"
+        );
+    }
+
+    let (got, _) = ask(&mut a, &call(5, "settings/get", json!({}))).await;
+    assert!(got["result"]["rows"].is_array(), "{got}");
+    let changes: Vec<Value> = [
+        (
+            json!(["agent", "newone", "description"]),
+            json!("Reads things"),
+        ),
+        (json!(["command", "shipit", "template"]), json!("Ship it")),
+        (
+            json!(["models", "openrouter/acme/newone", "context_window"]),
+            json!(2000),
+        ),
+    ]
+    .into_iter()
+    .map(|(path, value)| json!({"path": path, "value": value, "h": "absent"}))
+    .collect();
+    for (i, change) in changes.into_iter().enumerate() {
+        let id = 10 + 3 * i as u64;
+        ask(&mut a, &call(id, "settings/get", json!({}))).await;
+        let (mut saved, _) = ask(
+            &mut a,
+            &call(id + 1, "settings/set", json!({"changes": [change]})),
+        )
+        .await;
+        if let Some(view) = saved["result"].get("confirm").cloned() {
+            tokio::time::sleep(Duration::from_millis(320)).await;
+            let params = json!({"id": view["id"], "hash": view["hash"]});
+            saved = ask(&mut a, &call(id + 2, "settings/confirm", params))
+                .await
+                .0;
+        }
+        assert!(saved["result"]["saved"].is_object(), "{saved}");
+    }
+
+    let (got, _) = ask(&mut a, &call(30, "commands/list", json!({}))).await;
+    assert!(got["result"].to_string().contains("\"shipit\""), "{got}");
+    let (got, _) = ask(&mut a, &call(31, "agents/list", json!({}))).await;
+    for list in ["agents", "subagents"] {
+        let rows = got["result"][list].as_array().unwrap();
+        assert!(rows.iter().any(|r| r["name"] == "newone"), "{list}: {got}");
+    }
+    let (got, _) = ask(&mut a, &call(32, "models/list", json!({}))).await;
+    assert!(
+        got["result"].to_string().contains("openrouter/acme/newone"),
+        "{got}"
     );
 }

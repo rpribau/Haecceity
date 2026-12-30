@@ -252,6 +252,11 @@ pub fn set_secret_files(files: Vec<PathBuf>) {
         .unwrap_or_else(std::sync::PoisonError::into_inner) = files;
 }
 
+/// The config files that hold a secret now ([`set_secret_files`]).
+pub fn secret_files() -> Vec<PathBuf> {
+    (SECRET_FILES.lock().unwrap_or_else(|e| e.into_inner())).clone()
+}
+
 /// T95-001: the person's own `read` rules (never a project's), which let every child read a
 /// `.env` file they allow (`hae_core`'s `note_secret_files`, at each load).
 static PERSON_READS: Mutex<Vec<(String, bool)>> = Mutex::new(Vec::new());

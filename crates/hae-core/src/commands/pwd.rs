@@ -17,6 +17,13 @@ pub(super) const COMMAND: Builtin = Builtin {
 };
 
 fn run(ctx: &CommandCtx, _: &str) -> Result<Reply, String> {
+    if ctx.loaded.no_project {
+        let cwd = ctx.cwd.display().to_string();
+        return Ok(
+            Reply::plain(format!("{}\nworking directory: {cwd}", super::NO_FOLDER))
+                .with_data(serde_json::json!({ "project_root": null, "cwd": cwd })),
+        );
+    }
     let root = ctx.loaded.project_root.display().to_string();
     let cwd = ctx.cwd.display().to_string();
     Ok(

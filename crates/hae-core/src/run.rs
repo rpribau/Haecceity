@@ -28,7 +28,7 @@ use tokio_util::sync::CancellationToken;
 use crate::agent::{PLAN_AGENT, builtin_rules, is_primary};
 use crate::checkpoints::Checkpoints;
 use crate::command::outside_refs;
-use crate::commands::{CommandCtx, Live};
+use crate::commands::{CommandCtx, Live, NEEDS_A_PROJECT, with_no_folder};
 use crate::compaction::{
     COMPACTION_PROMPT, CONTINUE_PROMPT, QUOTED_RULE, SUMMARY_PROMPT, trace_digest, transcript,
 };
@@ -55,7 +55,7 @@ use crate::verdict;
 use crate::{
     AgentProfile, CoreError, EngineDeps, EnvInfo, Ledger, MAX_STEPS_PROMPT, PermissionManager,
     Session, SessionStore, TurnRecord, backoff_delay, build_system_prompt, default_ruleset,
-    evaluate, is_overflow, load_instructions, prune, resolve_agents,
+    evaluate, is_overflow, load_instructions, new_chat_agent, prune, resolve_agents,
 };
 use hae_config::{CommandConfig, InstalledSkill};
 use hae_protocol::{TrustDecision, TrustKind};
@@ -116,6 +116,10 @@ pub(crate) const PLAN_OFF_REMINDER: &str = "<system-reminder>\nPlan mode is off.
 /// `/learn` in plan mode: its agent could never write `learned.md` under the hard deny.
 const LEARN_IN_PLAN: &str = "/learn: leave plan mode first (shift+tab)";
 
+/// SIDEBAR.md §8.2: a mode given at the start, or by the config, that a chat with no folder has not.
+const IN_MANUAL: &str =
+    "This chat has no folder, so it is in Manual: Accept edits and Auto need a project.";
+
 /// `turn_end` hook continuations per turn; later exit-2s end the turn anyway.
 const MAX_HOOK_CONTINUATIONS: u32 = 3;
 
@@ -145,7 +149,10 @@ pub(crate) async fn run(
     engine.announce().await;
     for warning in std::mem::take(&mut engine.startup_warnings) {
         tracing::warn!("{warning}");
-        engine.error(format!("config: {warning}")).await;
+        match warning == IN_MANUAL {
+            true => engine.error(warning).await,
+            false => engine.error(format!("config: {warning}")).await,
+        }
     }
     // KC4: the start build runs in the background; the map was decided before it (F4).
     if let Some(kc) = &engine.kc {
@@ -261,6 +268,8 @@ struct Modes {
     mode: ModeCell,
     /// `EngineDeps::yolo`: `SetMode { mode: Yolo }` is refused without it.
     yolo: bool,
+    /// `LoadedConfig::no_project`: only Manual and Plan (SIDEBAR.md R7).
+    no_project: bool,
     events: mpsc::Sender<AgentEvent>,
     /// Its files changed are forgotten when the mode leaves plan.
     planning: Arc<Planning>,
@@ -271,7 +280,10 @@ impl Modes {
     /// yolo without the flag, or an `approve` id that names no pending `exit_plan` request.
     async fn set(&self, mode: PermissionMode, approve: Option<String>) {
         let before = *lock(&self.mode);
-        let refused = if mode == PermissionMode::Yolo && !self.yolo {
+        // Before the plan is approved: a refused mode leaves its question open.
+        let refused = if self.no_project && !with_no_folder(mode) {
+            Some(NEEDS_A_PROJECT.to_owned())
+        } else if mode == PermissionMode::Yolo && !self.yolo {
             Some("permission mode yolo is only reachable with hae --yolo".to_owned())
         } else if let Some(id) = approve {
             let managers = lock(&self.managers).clone();
@@ -589,6 +601,8 @@ struct CallGate {
     team: Option<(PathBuf, PathBuf)>,
     /// The call's model reads images (T76-001).
     images: bool,
+    /// `LoadedConfig::no_project`.
+    no_project: bool,
     kept: Kept,
 }
 
@@ -1867,6 +1881,10 @@ impl PermissionGate for CallGate {
         }
     }
 
+    fn would_ask(&self, request: &PermissionAsk) -> Result<bool, ToolError> {
+        self.manager.would_ask(request)
+    }
+
     fn ask_quote(&self, read: PermissionAsk) -> BoxFuture<'_, Result<(), ToolError>> {
         self.ask(read)
     }
@@ -2009,6 +2027,18 @@ impl PermissionGate for CallGate {
             let unasked = request.permission == keys::EDIT
                 && self.manager.rules_allow(&request).unwrap_or(false);
             let written = real_paths(&request.patterns, &self.root);
+            if self.no_project && request.permission == keys::EDIT {
+                // SIDEBAR.md R25: what is in it would speak as a project's.
+                if (written.iter()).any(|p| hae_config::places::is_under(Path::new(p), &self.root))
+                {
+                    return Err(ToolError::Failed(
+                        "refused: Haecceity keeps this folder empty for chats with no folder"
+                            .into(),
+                    ));
+                }
+                // [S106]: going back keeps no copy of a file outside a project.
+                request.metadata["kept"] = false.into();
+            }
             // T54-022: an ask always says why it is asked.
             if request.permission == keys::EDIT
                 && request
@@ -2155,6 +2185,8 @@ struct Engine {
     steers: Arc<Steers>,
     config: Config,
     project_root: PathBuf,
+    /// `LoadedConfig::no_project`.
+    no_project: bool,
     project_mcp: BTreeSet<String>,
     /// T54B: the servers of the person's `mcp.json` (`LoadedConfig::tool_mcp_servers`) and that
     /// file: started only once approved, as project servers, from the user trust store.
@@ -2316,6 +2348,7 @@ struct Engine {
 pub(crate) struct ChildContext {
     pub(crate) config: Config,
     project_root: PathBuf,
+    no_project: bool,
     /// SUBAGENTS SA8: the parent's `project_agent_models` and warned set (§7.3).
     project_agent_models: BTreeSet<String>,
     warned_models: Arc<Mutex<BTreeSet<String>>>,
@@ -2481,6 +2514,7 @@ impl ChildContext {
         let mut child = Engine {
             config: self.config.clone(),
             project_root: self.project_root.clone(),
+            no_project: self.no_project,
             project_mcp: BTreeSet::new(),
             tool_mcp: BTreeSet::new(),
             tool_mcp_file: None,
@@ -2727,6 +2761,7 @@ impl Engine {
             startup_warnings.push("permission mode yolo needs hae --yolo; using manual".into());
             mode = PermissionMode::Manual;
         }
+        let no_project = deps.config.no_project;
         let default_agent = match &config.default_agent {
             // `--agent plan` or the user's `default_agent: plan` (v0.2.1 §B5).
             Some(name) if name == PLAN_AGENT => {
@@ -2736,18 +2771,25 @@ impl Engine {
                         .into(),
                 );
                 mode = PermissionMode::Plan;
-                "build".to_owned()
+                new_chat_agent(&agents, Some(PLAN_AGENT))
+                    .ok_or_else(|| CoreError::UnknownAgent("build".to_owned()))?
             }
-            Some(name) => name.clone(),
-            None if agents.contains_key("build") => "build".to_owned(),
-            None => agents
-                .values()
-                .find(|a| is_primary(a))
-                .map(|a| a.name.clone())
+            name => new_chat_agent(&agents, name.as_deref())
                 .ok_or_else(|| CoreError::UnknownAgent("build".to_owned()))?,
         };
+        // SIDEBAR.md R7: the engine always starts, and says it.
+        if no_project && !with_no_folder(mode) {
+            startup_warnings.push(IN_MANUAL.into());
+            mode = PermissionMode::Manual;
+        }
         let mut session = match &deps.resume {
-            Some(id) => deps.store.load(id)?,
+            Some(id) => {
+                let mut session = deps.store.load(id)?;
+                if no_project {
+                    adopt(&mut session, &deps.config.project_root, &deps.cwd);
+                }
+                session
+            }
             None => {
                 let agent = &agents[&default_agent];
                 let reference = config.model.clone().unwrap_or_else(|| DEFAULT_MODEL.into());
@@ -2822,6 +2864,10 @@ impl Engine {
             &deps.config.project_root,
             &session.id,
         );
+        let hooks = match no_project {
+            true => hooks.with_no_project(&deps.cwd),
+            false => hooks,
+        };
         trust.set_ruleset(trust_rules, &deps.config.project_root);
         let trust = Arc::new(trust);
         // The store is read here, once: a file written later counts at the next start (§4.4).
@@ -2960,6 +3006,7 @@ impl Engine {
             todos: Arc::new(Mutex::new(session.todos.clone())),
             config,
             project_root: deps.config.project_root,
+            no_project,
             project_mcp: deps.config.project_mcp_servers,
             tool_mcp: deps.config.tool_mcp_servers,
             tool_mcp_file: deps.config.user_dir.as_deref().map(hae_config::mcp_file),
@@ -3166,6 +3213,7 @@ impl Engine {
             managers: self.managers.clone(),
             mode: self.mode.clone(),
             yolo: self.yolo,
+            no_project: self.no_project,
             events: self.events.clone(),
             planning: self.planning.clone(),
         }
@@ -3356,6 +3404,14 @@ impl Engine {
 
     /// Whether an `@path` file may be inlined: inside the project, or allowed by the
     /// `external_directory` ask for its directory, as the read tool asks (T42-006).
+    /// What a server is told of the project: nothing in a chat with no folder.
+    fn mcp_roots(&self) -> Vec<PathBuf> {
+        match self.no_project {
+            true => Vec::new(),
+            false => vec![self.project_root.clone()],
+        }
+    }
+
     /// The gate a tool call asks through: the rules, the credential gate and the store folders'
     /// forced asks.
     fn call_gate(&self, call_id: String) -> Arc<CallGate> {
@@ -3376,6 +3432,7 @@ impl Engine {
             team: (self.store.dir.parent())
                 .map(|data| (hae_team::team_root(data), self.cwd.clone())),
             images: self.profile(&self.effective_model()).images,
+            no_project: self.no_project,
             kept: Kept {
                 checkpoints: Some(self.checkpoints.clone()),
                 child: (self.parent_call.as_ref()).map(|_| self.session.agent.clone()),
@@ -3401,6 +3458,7 @@ impl Engine {
                 call_id: String::new(),
                 project_root: self.project_root.clone(),
                 cwd: self.cwd.clone(),
+                no_project: self.no_project,
                 cancel: cancel.child_token(),
                 permissions: self.call_gate(String::new()),
                 todos: self.todos.clone(),
@@ -3887,7 +3945,7 @@ impl Engine {
                 trusted,
                 self.key_names.clone(),
                 outside,
-                vec![self.project_root.clone()],
+                self.mcp_roots(),
                 self.mcp_status.clone(),
                 None,
                 hae_mcp::auth::Auth::user(hae_config::data_dir().as_deref()),
@@ -3999,7 +4057,7 @@ impl Engine {
                     one,
                     self.key_names.clone(),
                     outside,
-                    vec![self.project_root.clone()],
+                    self.mcp_roots(),
                     self.mcp_status.clone(),
                     Some(approve),
                     auth,
@@ -4427,6 +4485,13 @@ impl Engine {
                         // A command of the person's own config named `task` ran above (`[B19]`).
                         let pick = crate::commands::task::parse(&arguments);
                         self.person_task(pick, cancel).await;
+                    } else if self.no_project
+                        && (name == "learn" || crate::commands::prompt_agent(&name).is_some())
+                    {
+                        // SIDEBAR.md R25: each reads a project or writes into it.
+                        let message = format!("/{name}: {}", crate::commands::NO_FOLDER);
+                        self.refuse_command(message.clone(), TurnEnd::Failed { message })
+                            .await;
                     } else if name == "learn" && self.agents.contains_key("learn") {
                         let text = learn_prompt(&self.finished_turns, &self.project_root);
                         self.turn(text, Some(name), None, cancel).await;
@@ -4494,6 +4559,12 @@ impl Engine {
                         .await;
                     return true;
                 }
+                if !command.snippet && crate::command::shell_made_by_argument(&command.template) {
+                    let message = format!("/{name}: {}", CoreError::ArgumentShell);
+                    self.refuse_command(message.clone(), TurnEnd::Failed { message })
+                        .await;
+                    return true;
+                }
                 // The template is the item (§4.6): approved once, it runs with any arguments;
                 // pending, nothing runs and no turn reaches the model.
                 if project
@@ -4537,9 +4608,12 @@ impl Engine {
                     }
                 }
                 let read = |path: &str| files.get(path).cloned();
-                match crate::command::expand_with(&command, &arguments, &self.project_root, &read)
-                    .await
-                {
+                // Its `!`cmd`` runs in the project, or in the home where there is none.
+                let dir = match self.no_project {
+                    true => &self.cwd,
+                    false => &self.project_root,
+                };
+                match crate::command::expand_with(&command, &arguments, dir, &read).await {
                     Ok(text) => {
                         let agent = command.agent.filter(|a| self.agents.contains_key(a));
                         self.turn_command = Some(name);
@@ -4617,7 +4691,10 @@ impl Engine {
                 self.switch_session(session, cancel).await;
             }
             Op::LoadSession { id } => match self.store.load(&id) {
-                Ok(session) => {
+                Ok(mut session) => {
+                    if self.no_project {
+                        adopt(&mut session, &self.project_root, &self.cwd);
+                    }
                     if let Some(team) = self.team.as_ref().filter(|_| session.id != self.session.id)
                         && !self.taken_back_elsewhere()
                     {
@@ -4908,6 +4985,11 @@ impl Engine {
             }
         };
         let message = self.session.messages.len() as u32;
+        // SIDEBAR.md §4: the person went back to before the move and goes on in the project, so the
+        // line stands before this message. Until now the turns could come back, and it with them.
+        if let Some(moved) = &mut self.session.moved {
+            moved.after = moved.after.min(message);
+        }
         self.session.messages.push(stored);
         // Without a trace a turn is numbered by its place.
         let number = self.trace.as_ref().map_or_else(
@@ -5860,8 +5942,8 @@ impl Engine {
 
         let env = EnvInfo {
             cwd: self.cwd.clone(),
-            project_root: self.project_root.clone(),
-            is_git_repo: self.project_root.join(".git").exists(),
+            project_root: (!self.no_project).then(|| self.project_root.clone()),
+            is_git_repo: !self.no_project && self.project_root.join(".git").exists(),
             platform: std::env::consts::OS.to_owned(),
             date: today(),
             model: model.clone(),
@@ -6585,6 +6667,7 @@ impl Engine {
                 call_id: call.id.clone(),
                 project_root: self.project_root.clone(),
                 cwd: self.cwd.clone(),
+                no_project: self.no_project,
                 cancel: tool_cancel.clone(),
                 permissions: gate.clone(),
                 todos: self.todos.clone(),
@@ -6914,6 +6997,7 @@ impl Engine {
         ChildContext {
             config: self.config.clone(),
             project_root: self.project_root.clone(),
+            no_project: self.no_project,
             project_agent_models: self.project_agent_models.clone(),
             warned_models: self.warned_models.clone(),
             rejected: self.rejected.clone(),
@@ -7136,7 +7220,7 @@ impl Engine {
             "hook_event_name": event.as_str(),
             "session_id": self.session.id,
             "cwd": self.cwd,
-            "project_dir": self.project_root,
+            "project_dir": (!self.no_project).then_some(&self.project_root),
             "agent": self.agent().name,
             "model": self.effective_model(),
         });
@@ -7705,6 +7789,15 @@ fn session_trace(
 /// `ses_<time><random>`, the id of a new session.
 pub(crate) fn new_session_id() -> String {
     format!("ses_{:012x}{:08x}", now_secs(), random_u64() as u32)
+}
+
+/// SIDEBAR.md D11: a chat `hae` made in the home folder is one with no folder from its next save on.
+/// A chat of any other project stays where it is (R26).
+fn adopt(session: &mut Session, no_project: &Path, home: &Path) {
+    let of_home = |p: &PathBuf| p == home || std::env::home_dir().is_some_and(|h| *p == h);
+    if session.project.as_ref().is_some_and(of_home) {
+        session.project = Some(no_project.to_path_buf());
+    }
 }
 
 fn told_plan(session: &Session) -> bool {
@@ -8330,6 +8423,7 @@ mod t33 {
             knowledge: None,
             team: None,
             images: false,
+            no_project: false,
             kept: Default::default(),
         };
         let edit = PermissionAsk {
@@ -8387,6 +8481,7 @@ mod t33 {
             knowledge: None,
             team: None,
             images: false,
+            no_project: false,
             kept: Default::default(),
         };
         let edit = PermissionAsk {
@@ -8476,6 +8571,7 @@ mod t33 {
             knowledge: None,
             team: None,
             images: false,
+            no_project: false,
             kept: Default::default(),
         };
         let edit = PermissionAsk {

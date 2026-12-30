@@ -61,6 +61,7 @@ hae: a key is never given as an argument; what you typed is now in your shell's 
 ## Qué hace Haecceity con ella
 
 - Solo la manda a la dirección para la que se guardó. Si cambia la dirección del proveedor en tus ajustes, la clave guardada no se usa hasta que la guardes de nuevo.
+- Una clave que viene de una variable nunca se manda a una dirección puesta desde la página de ajustes, ni en este arranque ni en los siguientes. Guarda una clave para esa dirección. Para volver a confiar en esas direcciones, borra la carpeta `page-addresses` que está junto a tu archivo de ajustes.
 - No manda una clave por `http` sin cifrar a otra computadora.
 - Quita las variables con claves del entorno de cada comando, hook y servidor que inicia.
 - Un proyecto no puede definir un proveedor ni leer una variable con clave desde sus propios ajustes. Un repositorio que clonas no puede elegir a dónde va tu clave.

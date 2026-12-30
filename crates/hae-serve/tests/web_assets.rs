@@ -159,7 +159,9 @@ fn the_bundle_stays_small() {
     let total = size(&repo().join("crates/hae-serve/web"));
     assert!(
         // 0.3.2: the terminal emulator's document is 0.36 MiB of it (TERMINAL-PANE.md).
-        total <= 2048 * 1024,
-        "web bundle is {total} bytes (limit 2 MiB)"
+        // 0.3.2: raised from 2 MiB; the settings rows of 0.3.2 needed it.
+        // 2.25 MiB since SB0: the owner lets it grow for the projects in the sidebar (SIDEBAR.md Q8).
+        total <= 2304 * 1024,
+        "web bundle is {total} bytes (limit 2.25 MiB)"
     );
 }

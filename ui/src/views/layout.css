@@ -158,13 +158,6 @@
   padding-right: 36px;
 }
 
-.chat-menu {
-  top: 100%;
-  right: 4px;
-  width: 160px;
-  padding: 4px;
-}
-
 .chat-rename {
   padding: 4px 6px 8px;
 }
@@ -661,7 +654,8 @@
   white-space: nowrap;
 }
 
-.palette-label::first-letter {
+/* A project's name is its folder's, as it is. */
+.palette-label:not(.palette-name)::first-letter {
   text-transform: uppercase;
 }
 

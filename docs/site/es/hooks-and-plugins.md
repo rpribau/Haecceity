@@ -52,6 +52,8 @@ Un hook no puede aprobar una llamada ni cambiarla. Los hooks corren dentro del [
 
 Los hooks de un proyecto [esperan tu aprobación](project-code.md).
 
+También puedes añadir, cambiar y apagar tus propios hooks en la página, en **Settings › Code helpers › Hooks**. Te muestra el comando antes de guardarlo. Un hook de un proyecto o de un plugin allí solo se muestra.
+
 ## Plugins
 
 Un plugin es una carpeta que reúne comandos, agentes, skills, hooks y servidores. Para compartirlos, copias una sola carpeta.
@@ -89,7 +91,7 @@ hook     syntax         ~/.config/hae/plugins/acme-python/plugin.jsonc      trus
 plugin   acme-python    ~/.config/hae/plugins/acme-python                   ok
 ```
 
-No hay una lista de plugins ni un comando para instalarlos o actualizarlos. Para apagar uno: `"plugins": { "disabled": ["acme-python"] }`.
+No hay una lista de plugins ni un comando para instalarlos o actualizarlos. Para apagar uno: su interruptor en **Settings › Skills and plugins**, o `"plugins": { "disabled": ["acme-python"] }`.
 
 Un plugin en tu carpeta personal corre con tu cuenta, como si lo hubieras escrito tú. Léelo antes de copiarlo. Un plugin no puede cambiar tus permisos, tu modelo ni tus claves.
 
@@ -97,4 +99,4 @@ De un plugin de Claude Code, Haecceity lee los agentes, los comandos y las skill
 
 ## Errores de tu compilador
 
-Haecceity puede pedirle los errores a un servidor de lenguaje después de cada edición y pasárselos al modelo. Enciéndelo en **Settings › Code helpers › Check the code after each edit**. Usa `rust-analyzer`, `clangd`, `pyright`, `typescript-language-server` o `gopls` si los tienes instalados, y no descarga nada. En nuestras pruebas con C y C++ no hubo una diferencia medible.
+Haecceity puede pedirle los errores a un servidor de lenguaje después de cada edición y pasárselos al modelo. Enciéndelo en **Settings › Code helpers › Check the code after each edit**. En la misma sección puedes apagar un servidor o añadir el tuyo. Usa `rust-analyzer`, `clangd`, `pyright`, `typescript-language-server` o `gopls` si los tienes instalados, y no descarga nada. En nuestras pruebas con C y C++ no hubo una diferencia medible.

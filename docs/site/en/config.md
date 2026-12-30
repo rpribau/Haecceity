@@ -49,28 +49,28 @@ A time that ends in `_ms` is in milliseconds. A dash means that there is no valu
 
 | Setting | Built-in value | What it does | Project |
 |---|---|---|---|
-| `provider.base_url` | `"https://integrate.api.nvidia.com/v1"` | The address | no |
-| `provider.dialect` | `"openai_chat"` | How it talks: `openai_chat` or `anthropic_messages` | no |
+| `provider.base_url` † | `"https://integrate.api.nvidia.com/v1"` | The address | no |
+| `provider.dialect` † | `"openai_chat"` | How it talks: `openai_chat` or `anthropic_messages` | no |
 | `provider.api_key` | — | The key, as `"{env:NAME}"`. Better to [save it](keys.md). | no |
 | `provider.api_key_env` | `["NVIDIA_API_KEY"]` | The variables where the key is looked for | no |
 | `provider.env_file` | — | A `.env` file where those variables are looked for too | no |
-| `provider.headers` | `{}` | Headers added to each request | no |
-| `provider.connect_timeout_ms` | `10000` | The wait to connect | no |
-| `provider.first_byte_timeout_ms` | `300000` | The wait for the answer to begin | no |
-| `provider.stream_idle_timeout_ms` | `120000` | The longest pause inside an answer | no |
+| `provider.headers` † | `{}` | Headers added to each request | no |
+| `provider.connect_timeout_ms` † | `10000` | The wait to connect | no |
+| `provider.first_byte_timeout_ms` † | `300000` | The wait for the answer to begin | no |
+| `provider.stream_idle_timeout_ms` † | `120000` | The longest pause inside an answer | no |
 | `provider.max_retries` | `5` | How many times a failed request is sent again | no |
-| `provider.requests_per_minute` | `30` | The most requests a minute. `0` is no limit. | no |
-| `provider.settings` | `{}` | Settings that only some ways of talking use | no |
-| `providers.<provider>.base_url` | — | The address of another provider, or of one you add | no |
-| `providers.<provider>.dialect` | — | As for `provider` | no |
+| `provider.requests_per_minute` † | `30` | The most requests a minute. `0` is no limit. | no |
+| `provider.settings` † | `{}` | Settings that only some ways of talking use | no |
+| `providers.<provider>.base_url` † | — | The address of another provider, or of one you add | no |
+| `providers.<provider>.dialect` † | — | As for `provider` | no |
 | `providers.<provider>.api_key` | — | As for `provider` | no |
-| `providers.<provider>.api_key_env` | — | As for `provider`. `[]` means that it needs no key. | no |
-| `providers.<provider>.headers` | — | As for `provider` | no |
-| `providers.<provider>.connect_timeout_ms` | — | As for `provider` | no |
-| `providers.<provider>.first_byte_timeout_ms` | — | As for `provider` | no |
-| `providers.<provider>.stream_idle_timeout_ms` | — | As for `provider` | no |
-| `providers.<provider>.requests_per_minute` | — | As for `provider`. No limit if you do not set it. | no |
-| `providers.<provider>.settings` | — | As for `provider` | no |
+| `providers.<provider>.api_key_env` | — | As for `provider`. `[]` means that it needs no key. Without it, a provider of your own uses the key saved for it, if there is one. | no |
+| `providers.<provider>.headers` † | — | As for `provider` | no |
+| `providers.<provider>.connect_timeout_ms` † | — | As for `provider` | no |
+| `providers.<provider>.first_byte_timeout_ms` † | — | As for `provider` | no |
+| `providers.<provider>.stream_idle_timeout_ms` † | — | As for `provider` | no |
+| `providers.<provider>.requests_per_minute` † | — | As for `provider`. No limit if you do not set it. | no |
+| `providers.<provider>.settings` † | — | As for `provider` | no |
 
 ## Permissions and safety
 
@@ -81,6 +81,7 @@ A time that ends in `_ms` is in milliseconds. A dash means that there is no valu
 | `isolation.children` † | `"on"` | `"off"` turns the [isolation](isolation.md) off | no |
 | `isolation.outside` † | `[]` | Programs that run outside it, such as `"mcp:github"` | no |
 | `terminal.enabled` | `true` | [Terminals](terminals.md) in the page | no |
+| `folders.browse` | `true` | The folder chooser of the page in a browser: it shows the names of your folders and opens one as a project | no |
 | `update.check` | `true` | Asks GitHub once a day whether [a new version](updating.md) is out | no |
 | `extensions.project` | `true` | `false` ignores all commands, agents, skills, hooks and plugins of projects | no |
 

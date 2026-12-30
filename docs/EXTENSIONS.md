@@ -223,7 +223,7 @@ A value of the wrong type (for example `steps: lots`) skips the file with
 
 | Field | Effect |
 |---|---|
-| body | The template. `$ARGUMENTS`, `$1`…`$9`, `` !`shell command` `` (replaced by its output, inserted as is) and `@path` (the file's contents) are expanded when the command runs. `@path` is read only from the template and the arguments, never from a shell command's output; a path outside the project asks `external_directory` as the read tool does (T42-006). |
+| body | The template. `$ARGUMENTS`, `$1`…`$9`, `` !`shell command` `` (replaced by its output, inserted as is) and `@path` (the file's contents) are expanded when the command runs. The shell parts are the ones the template writes: an argument never makes one. Inside one, `$ARGUMENTS` and `$1`…`$9` are each one quoted word of data (`"$@"` gives the words one by one); a template that writes a shell part around a placeholder (``!$1`…` ``) is not run. `@path` is read only from the template and the arguments, never from a shell command's output; a path outside the project asks `external_directory` as the read tool does (T42-006). |
 | `description` | Shown in listings. |
 | `agent` | Run the turn with this agent (an unknown name falls back to the current agent). |
 | `model` | As for agents. |
@@ -383,7 +383,9 @@ is refused for a link, a submodule, an unsafe path, a binary file, more than 50 
 in all, or a `SKILL.md` the loader refuses, and when the scanner finds something dangerous unless you pass
 `--allow-dangerous` (§11, Installed skills: the scan is a help, not a proof). Nothing from it runs; execute bits are not kept. `lock.json` records
 source, commit, content hash and every file; `audit.log` one line per action; `check` and `update` re-download and
-refuse files that changed for the commit already locked, and never overwrite a skill edited in the store. **An
+refuse files that changed for the commit already locked, and never overwrite a skill edited in the store. The web page
+installs too (0.3.2, Settings › Skills and plugins, `skills/install`): the same parse, fetch, scan and store; it shows
+the plan first and installs exactly the bytes shown, takes no relative path and has no `--allow-dangerous`. **An
 installed skill is not offered to the model, and not invocable as `/name`, until you approve it** on `/trust` or
 `/skills` (status `installed: approve it with /trust`), even when its folder is listed in `skills.paths`. The same holds for skills a Hermes
 `.hub/lock.json` in a folder above records (every entry, `builtin` included), whatever path reaches them, a symlink

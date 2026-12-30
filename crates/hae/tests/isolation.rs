@@ -551,7 +551,7 @@ mod kernel {
             let launcher = root.join("bin/hae");
             std::fs::create_dir_all(launcher.parent().unwrap()).unwrap();
             // On APFS a clone: no copy of the bytes.
-            std::fs::copy(BIN, &launcher).unwrap();
+            hae_testkit::copy_program(BIN, &launcher).unwrap();
             let broker = root.join("tmux/tmux-sb1");
             std::fs::create_dir_all(&broker).unwrap();
             Self {
@@ -1791,6 +1791,53 @@ print(s.getsockname()[1] == port, libc.listen(s.fileno(), 5), ctypes.get_errno()
 
     /// S10, `[D14]` (DESKTOP-APP.md): the person's next click runs the app outside the isolation, so no
     /// command replaces, appends to, removes, renames or plants any part of it, in either policy.
+    /// SIDEBAR.md R4: what is in it would speak as the project of every chat with no folder.
+    #[test]
+    fn a_command_cannot_write_the_no_project_folder() {
+        if !mechanism() {
+            return;
+        }
+        let h = Home::new();
+        let (model, _) = h.policies();
+        hae_config::places::make_no_project(&h.data).unwrap();
+        for write in [
+            r#"echo x > "$D/no-project/AGENTS.md""#,
+            r#"mkdir "$D/no-project/.hae""#,
+            r#"echo x > "$D/no-project/.git/config""#,
+            r#"rmdir "$D/no-project/.git""#,
+            r#"mv "$D/no-project" "$D/gone""#,
+            r#"ln -s /etc/hosts "$D/no-project/hae.json""#,
+        ] {
+            h.refused(&model, "/bin/sh", write);
+        }
+        hae_config::places::make_no_project(&h.data).unwrap();
+    }
+
+    /// SIDEBAR.md R11: a folder in it would be a project of the sidebar that nobody opened.
+    #[test]
+    fn a_command_cannot_write_the_list_of_projects() {
+        if !mechanism() {
+            return;
+        }
+        let h = Home::new();
+        let (model, _) = h.policies();
+        let folder = h.home.join("work");
+        std::fs::create_dir_all(&folder).unwrap();
+        let id = hae_config::projects::add(&h.state, &folder, false);
+        let id = id.unwrap().0.id;
+        for write in [
+            r#"echo '{"version":1,"projects":[]}' > "$S/projects.json""#,
+            r#"rm "$S/projects.json""#,
+            r#"mv "$S/projects.json" "$S/gone""#,
+            r#"echo x > "$S/new"; mv "$S/new" "$S/projects.json""#,
+            r#"ln -sf /etc/hosts "$S/projects.json""#,
+        ] {
+            h.refused(&model, "/bin/sh", write);
+        }
+        let kept = hae_config::projects::find(&h.state, &id).unwrap();
+        assert!(kept.is_some());
+    }
+
     #[test]
     fn a_command_cannot_replace_the_app() {
         if !mechanism() {
@@ -2331,7 +2378,7 @@ if taken >= 0:
         let bin = p.home.path().canonicalize().unwrap().join("bin");
         std::fs::create_dir_all(&bin).unwrap();
         let launcher = bin.join("hae");
-        std::fs::copy(BIN, &launcher).unwrap();
+        hae_testkit::copy_program(BIN, &launcher).unwrap();
         let before = std::fs::read(&launcher).unwrap().len();
         let l = launcher.display().to_string();
         let k = key.display().to_string();
@@ -3102,7 +3149,7 @@ if taken >= 0:
         let home = p.home.path().canonicalize().unwrap();
         let launcher = home.join("bin/hae");
         std::fs::create_dir_all(launcher.parent().unwrap()).unwrap();
-        std::fs::copy(BIN, &launcher).unwrap();
+        hae_testkit::copy_program(BIN, &launcher).unwrap();
         let size = std::fs::metadata(&launcher).unwrap().len();
         std::fs::create_dir_all(home.join("Library/LaunchAgents")).unwrap();
         let escaped = home.join("escaped");
@@ -3602,7 +3649,7 @@ END
         let bin = h.home.join(".local/bin");
         std::fs::create_dir_all(&bin).unwrap();
         let installed = bin.join("hae");
-        spawned(|| std::fs::copy(BIN, &installed)).unwrap();
+        spawned(|| hae_testkit::copy_program(BIN, &installed)).unwrap();
         let listing = || {
             let mut all: Vec<_> = (std::fs::read_dir(&bin).unwrap())
                 .map(|e| {
@@ -3682,7 +3729,7 @@ engine.kill()
         let person = h.root.join("person");
         std::fs::create_dir_all(&person).unwrap();
         let program = person.join("hae");
-        spawned(|| std::fs::copy(BIN, &program)).unwrap();
+        spawned(|| hae_testkit::copy_program(BIN, &program)).unwrap();
         let out = persons_update(&h, &program, &fake, &gh);
         let said = String::from_utf8_lossy(&out.stdout);
         assert!(said.contains(&format!("Updated to {next}.")), "{out:?}");
@@ -3747,7 +3794,7 @@ engine.kill()
         let bin = h.home.join(".local/bin");
         std::fs::create_dir_all(&bin).unwrap();
         let program = bin.join("hae");
-        spawned(|| std::fs::copy(BIN, &program)).unwrap();
+        spawned(|| hae_testkit::copy_program(BIN, &program)).unwrap();
         let (model, _) = h.policies();
         let job = r#"end=$(( $(date +%s) + 20 )); n=0
             while [ "$(date +%s)" -lt "$end" ]; do
@@ -4055,7 +4102,7 @@ async fn t84_yolo_keeps_the_ask_for_a_place_children_may_not_write() {
     let home = p.home.path().canonicalize().unwrap();
     let launcher = home.join("bin/hae");
     std::fs::create_dir_all(launcher.parent().unwrap()).unwrap();
-    std::fs::copy(BIN, &launcher).unwrap();
+    hae_testkit::copy_program(BIN, &launcher).unwrap();
     let size = std::fs::metadata(&launcher).unwrap().len();
     let allowed = home.join("other/t84-ok.txt");
     std::fs::create_dir_all(allowed.parent().unwrap()).unwrap();

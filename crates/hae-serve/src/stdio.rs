@@ -65,43 +65,12 @@ where
     });
     let mut line = Vec::new();
     let result = loop {
-        line.clear();
-        let limit = MAX_MESSAGE_BYTES as u64 + 1;
-        let n = match (&mut reader).take(limit).read_until(b'\n', &mut line).await {
-            Ok(n) => n,
+        let whole = match next_line(&mut reader, &mut line, MAX_MESSAGE_BYTES).await {
+            Ok(Some(whole)) => whole,
+            Ok(None) => break Ok(()),
             Err(e) => break Err(e),
         };
-        if n == 0 {
-            break Ok(());
-        }
-        let reply = if line.len() > MAX_MESSAGE_BYTES && line.last() != Some(&b'\n') {
-            if let Err(e) = skip_line(&mut reader).await {
-                break Err(e);
-            }
-            Some(error(
-                None,
-                codes::INVALID_REQUEST,
-                "message too large",
-                None,
-            ))
-        } else {
-            match std::str::from_utf8(&line) {
-                Err(_) => Some(error(None, codes::PARSE_ERROR, "not UTF-8", None)),
-                Ok(text) => {
-                    let text = text.trim_end_matches(['\n', '\r']);
-                    if text.trim().is_empty() {
-                        continue;
-                    }
-                    match connection.handle(text) {
-                        None => None,
-                        Some(Outcome::Reply(reply) | Outcome::ReplyAndClose(reply, _)) => {
-                            Some(reply)
-                        }
-                    }
-                }
-            }
-        };
-        if let Some(reply) = reply {
+        if let Some(reply) = answer(&connection, &line, whole) {
             let _ = inline.send(reply);
         }
     };
@@ -118,6 +87,47 @@ where
     drop(inline);
     let written = write.await.unwrap_or(Ok(()));
     result.and(written)
+}
+
+/// What is said at once to one line in; `whole` is [`next_line`]'s word on it.
+pub(crate) fn answer(connection: &Connection, line: &[u8], whole: bool) -> Option<String> {
+    if !whole {
+        return Some(error(
+            None,
+            codes::INVALID_REQUEST,
+            "message too large",
+            None,
+        ));
+    }
+    let Ok(text) = std::str::from_utf8(line) else {
+        return Some(error(None, codes::PARSE_ERROR, "not UTF-8", None));
+    };
+    let text = text.trim_end_matches(['\n', '\r']);
+    if text.trim().is_empty() {
+        return None;
+    }
+    match connection.handle(text)? {
+        Outcome::Reply(reply) | Outcome::ReplyAndClose(reply, _) => Some(reply),
+    }
+}
+
+/// Reads the next line into `line`. `None`: the end. `Some(false)`: it is longer than `max`, so only
+/// its start is there and the rest was dropped.
+pub(crate) async fn next_line<R: AsyncBufRead + Unpin>(
+    reader: &mut R,
+    line: &mut Vec<u8>,
+    max: usize,
+) -> std::io::Result<Option<bool>> {
+    line.clear();
+    let limit = max as u64 + 1;
+    if (&mut *reader).take(limit).read_until(b'\n', line).await? == 0 {
+        return Ok(None);
+    }
+    let whole = line.len() <= max || line.last() == Some(&b'\n');
+    if !whole {
+        skip_line(reader).await?;
+    }
+    Ok(Some(whole))
 }
 
 /// Reads and drops the rest of an oversized line.

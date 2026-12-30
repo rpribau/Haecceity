@@ -22,6 +22,7 @@ import { controller } from "../../start";
 import { visible } from "../../text/visible";
 import { ShellUnread } from "../../views/Connection";
 import { ErrorCode, RpcError, setupKeySet, setupLocal, setupModels, setupStatus } from "../../wire/client";
+import { BUILT_IN } from "../settings/providers/builtin";
 import { saveSetting } from "../settings/save";
 import {
   builtinList,
@@ -543,7 +544,7 @@ function Providers({ status, project, things, go }: { status: SetupStatusResult;
             {words.code && <code>{visible(words.code)}</code>}
             {words.after}
           </span>
-          <span className="setup-go">{ready ? "Check and choose a model ›" : p.key_vars.length ? "Add a key ›" : "›"}</span>
+          <span className="setup-go">{ready ? "Check and choose a model ›" : p.key === "not_set" ? "Add a key ›" : "›"}</span>
         </button>
       </li>
     );
@@ -758,6 +759,8 @@ function Models({ status, p, list, note, back, foot, go }: { status: SetupStatus
       <h2 tabIndex={-1}>Choose a model · {label}</h2>
       {note && NOTES[note]}
       <p className="lede">Any model id is accepted. Settings › Models changes it later.</p>
+      {/* A provider of your own is started with Haecceity: the check works at once, a chat only after. */}
+      {!BUILT_IN.includes(p.id) && <p className="note">If you added {label} since Haecceity was started, chats can use it after Haecceity starts again.</p>}
       {error && <Err>{visible(error)}</Err>}
       <input
         className="field setup-filter"

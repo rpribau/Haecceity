@@ -107,6 +107,7 @@ impl Fx {
             call_id: "c".into(),
             project_root: PathBuf::from("/tmp"),
             cwd: PathBuf::from("/tmp"),
+            no_project: false,
             cancel: CancellationToken::new(),
             permissions: gate.clone(),
             todos: Arc::default(),

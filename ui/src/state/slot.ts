@@ -8,6 +8,7 @@ import type {
   McpPrompt,
   McpStatus,
   Message,
+  Moved,
   PermissionMode,
   PermissionReply,
   PermissionRequest,
@@ -120,8 +121,8 @@ export type Block =
   /** `late`: sent as a steer, and the turn had just ended, so it started this one. */
   | ({ kind: "user"; id: string; text: string; late?: boolean; from?: FromServer } & Sent & Place)
   /** A line of the page outside every turn: what a typed command that goes back said, or where a branch came from
-   * (`chat`: that one's id). */
-  | { kind: "line"; id: string; command?: string; text: string; chat?: string }
+   * (`chat`: that one's id), or that it went to a project (`moved`: the text holds a folder's name). */
+  | { kind: "line"; id: string; command?: string; text: string; chat?: string; moved?: boolean }
   /** The person redirected the running turn here; the turn goes on (not a turn start). */
   | ({ kind: "steer"; id: string; text: string } & Sent)
   | { kind: "assistant"; id: string; text: string; reasoning: string; streaming: boolean }
@@ -178,6 +179,8 @@ export interface SlotState {
   hold?: Hold | null;
   /** A branch was made and loads next. */
   branched?: { id: string; from: string; title: string } | null;
+  /** The chat began with no folder and went to this project; no event says it again. */
+  moved?: Moved | null;
 }
 
 export type CardProposed = Extract<AgentEvent, { type: "card_proposed" }>;
@@ -210,7 +213,11 @@ export const STARTUP_PREFIX = "config: ";
 /** The first line of the web engine's first-use notice (`hae-core/src/web.rs` `FIRST_USE`, §1.5). */
 const WEB_NOTICE = "Web tools are on.";
 
+/** What the engine says when the config's mode needs a project and the chat has none (`IN_MANUAL` there, SIDEBAR.md §8.2). */
+const IN_MANUAL = "This chat has no folder, so it is in Manual";
+
 export function startupLine(message: string): { tone: "info" | "warn"; text: string } | null {
+  if (message.startsWith(IN_MANUAL)) return { tone: "info", text: message };
   if (!message.startsWith(STARTUP_PREFIX)) return null;
   const text = message.slice(STARTUP_PREFIX.length);
   return { tone: text.startsWith(WEB_NOTICE) ? "info" : "warn", text };
@@ -385,8 +392,12 @@ function serverPromptAnswered(s: SlotState, request: PermissionRequest, sent: bo
 }
 
 /** History messages (a session file) as blocks: tool results join their call. */
-export function fromHistory(messages: Message[], b: Builder = { blocks: [], next: 0 }): Builder {
+export function fromHistory(messages: Message[], b: Builder = { blocks: [], next: 0 }, moved?: Moved | null): Builder {
+  // After its last message, also when a compaction left fewer than there were.
+  const after = moved ? Math.min(moved.after, messages.length) : -1;
+  const went = () => add(b, { kind: "line", moved: true, text: `Moved to ${moved!.name}. From here on the agent works in ${moved!.path}.` });
   for (const [message, m] of messages.entries()) {
+    if (message === after) went();
     // A steer whose mark an older `hae` dropped still has its reminder.
     if (m.role === "user") {
       const sent = m.attachments?.length ? { attachments: m.attachments } : {};
@@ -419,12 +430,13 @@ export function fromHistory(messages: Message[], b: Builder = { blocks: [], next
       }
     }
   }
+  if (after === messages.length) went();
   return b;
 }
 
 /** The state a snapshot describes: its history, then its turn events folded. */
 export function fromSnapshot(s: Snapshot): SlotState {
-  const b = fromHistory(s.history);
+  const b = fromHistory(s.history, undefined, s.moved);
   let state: SlotState = {
     ...emptySlot,
     seq: 0,
@@ -442,6 +454,7 @@ export function fromSnapshot(s: Snapshot): SlotState {
     mcp: s.mcp,
     offers: Object.fromEntries(Object.entries(s.offers ?? {}).map(([server, o]) => [server, o!.prompts])),
     trust: s.trust,
+    moved: s.moved,
   };
   // The running turn's events and the prompts since the idle point, in `seq` order (UI3).
   const steps: ({ prompt: PromptEcho } | { event: SeqEvent })[] = [
@@ -772,7 +785,8 @@ export function reduce(state: SlotState, { seq, event: e }: SeqEvent): SlotState
     case "mode_changed":
       return { ...s, mode: e.mode };
     case "session_loaded": {
-      const b = fromHistory(e.messages, { blocks: [], next: s.next });
+      const moved = e.session_id === s.sessionId ? s.moved : null;
+      const b = fromHistory(e.messages, { blocks: [], next: s.next }, moved);
       const went = e.went_back ?? null;
       const last = b.blocks.at(-1);
       if (went?.again && last?.kind === "user") b.blocks[b.blocks.length - 1] = { ...last, again: { files: went.back, first: false } };
@@ -780,7 +794,7 @@ export function reduce(state: SlotState, { seq, event: e }: SeqEvent): SlotState
       if (from) add(b, { kind: "line", text: SAY.branched(from.title), chat: from.from });
       return {
         ...s, sessionId: e.session_id, title: e.title, blocks: b.blocks, next: b.next, pending: [], todos: [], oneAtATime: false, waiting: [], steering: [],
-        starting: false, card: null, went: went?.again ? null : went, hold: null, branched: null,
+        starting: false, card: null, went: went?.again ? null : went, hold: null, branched: null, moved,
       };
     }
     case "turn_started": {

@@ -7,6 +7,12 @@ pub enum CoreError {
     Config(#[from] hae_config::ConfigError),
     #[error(transparent)]
     Provider(#[from] hae_provider::ProviderError),
+    /// T141-003: a template that writes `` !$1`…` `` would let an argument make a shell part.
+    #[error(
+        "not run: its template builds a !`…` shell part out of an argument (such as !$1`…`); \
+         write the shell part as !`…`"
+    )]
+    ArgumentShell,
     #[error("unknown agent {0}")]
     UnknownAgent(String),
     /// The agent exists but cannot be the main agent (a subagent, or hidden).

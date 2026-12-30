@@ -34,7 +34,7 @@ pages.subscribe(() => {
 export const openServers = (screen: ServerScreen | null, name: string | null = null) => serverView.setState((s) => ({ ...s, screen, name }));
 
 /** A server's name, as the host takes it (`SettingIdKind::Name`). */
-export const NAME = /^[A-Za-z0-9_-]{1,64}$/;
+export const NAME = /^[A-Za-z0-9_-]{1,32}$/;
 
 /** The person's servers and every other the host serves: the ids of the map `mcp`. */
 export function hostServers(data: SettingsData): string[] {

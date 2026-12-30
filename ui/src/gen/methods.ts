@@ -18,9 +18,16 @@ import type { CatalogSearchResult } from "./CatalogSearchResult";
 import type { ClosedParams } from "./ClosedParams";
 import type { CommandsListResult } from "./CommandsListResult";
 import type { Empty } from "./Empty";
+import type { FoldersListParams } from "./FoldersListParams";
+import type { FoldersListResult } from "./FoldersListResult";
 import type { InitializeParams } from "./InitializeParams";
 import type { InitializeResult } from "./InitializeResult";
 import type { ModelsListResult } from "./ModelsListResult";
+import type { PlacesEditParams } from "./PlacesEditParams";
+import type { PlacesFoundParams } from "./PlacesFoundParams";
+import type { PlacesListResult } from "./PlacesListResult";
+import type { PlacesOpenParams } from "./PlacesOpenParams";
+import type { PlacesOpenResult } from "./PlacesOpenResult";
 import type { ResyncParams } from "./ResyncParams";
 import type { SecretRemoveParams } from "./SecretRemoveParams";
 import type { SecretSetParams } from "./SecretSetParams";
@@ -29,6 +36,7 @@ import type { SessionAttachParams } from "./SessionAttachParams";
 import type { SessionEventParams } from "./SessionEventParams";
 import type { SessionListParams } from "./SessionListParams";
 import type { SessionListResult } from "./SessionListResult";
+import type { SessionMoveParams } from "./SessionMoveParams";
 import type { SessionOpParams } from "./SessionOpParams";
 import type { SessionOpenParams } from "./SessionOpenParams";
 import type { SessionOpenResult } from "./SessionOpenResult";
@@ -131,6 +139,12 @@ export type Methods = {
   "session/queue_edit": { params: SessionQueueEditParams; result: Empty };
   "team/export": { params: TeamExportParams; result: TeamExportResult };
   "update/start": { params: Empty; result: UpdateStartResult };
+  "places/list": { params: Empty; result: PlacesListResult };
+  "places/edit": { params: PlacesEditParams; result: Empty };
+  "places/open": { params: PlacesOpenParams; result: PlacesOpenResult };
+  "places/found": { params: PlacesFoundParams; result: Empty };
+  "folders/list": { params: FoldersListParams; result: FoldersListResult };
+  "session/move": { params: SessionMoveParams; result: Empty };
 };
 
 /** Server notifications: method → params. */

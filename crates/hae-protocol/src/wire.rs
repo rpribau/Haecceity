@@ -220,6 +220,13 @@ pub const METHODS: &[(&str, &str, &str)] = &[
     ("team/export", "TeamExportParams", "TeamExportResult"),
     // 0.3.2 UP2 (UPDATE.md §7.1): the desktop app's connection only.
     ("update/start", "Empty", "UpdateStartResult"),
+    // 0.3.2 SB0 (SIDEBAR.md §7.1): the engine with no project only.
+    ("places/list", "Empty", "PlacesListResult"),
+    ("places/edit", "PlacesEditParams", "Empty"),
+    ("places/open", "PlacesOpenParams", "PlacesOpenResult"),
+    ("places/found", "PlacesFoundParams", "Empty"),
+    ("folders/list", "FoldersListParams", "FoldersListResult"),
+    ("session/move", "SessionMoveParams", "Empty"),
 ];
 
 /// The server's notifications: `(method, params type)`.
@@ -241,6 +248,10 @@ pub const NOTIFICATIONS: &[(&str, &str)] = &[
 
 fn is_false(b: &bool) -> bool {
     !*b
+}
+
+fn is_zero(n: &u32) -> bool {
+    *n == 0
 }
 
 /// `{}`: the params of the list methods, the result of detach and close.
@@ -289,6 +300,9 @@ pub enum Transport {
     /// 0.3.2: the desktop app's window, over the socket pair it made (`hae serve --app`): a
     /// person's front end, without a token.
     App,
+    /// 0.3.2 (SIDEBAR.md §2.3): an engine behind `hae serve`, which checked the page's token and
+    /// names its pairing; a person's front end, never the app's.
+    Behind,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -354,6 +368,259 @@ pub struct InitializeResult {
     /// that is no release, a connection that is not a person's, or the check is off.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub update: Option<UpdateInfo>,
+    /// 0.3.2 (SIDEBAR.md §3): the home engine, whose chats have no folder; `project` is then an
+    /// empty folder of Haecceity's own and is not shown. It alone answers `places/*`.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub no_project: bool,
+    /// 0.3.2 (SIDEBAR.md §6.3): the folder chooser of a page in a browser. Absent: the desktop app,
+    /// stdio, an engine with a project, or an older host.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub folders: Option<FoldersInfo>,
+}
+
+/// What the home engine tells a page in a browser about its folder chooser (SIDEBAR.md §6.3).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+pub struct FoldersInfo {
+    /// The name of the machine Haecceity runs on, through `visible()`.
+    pub machine: String,
+    /// False: `folders/list` answers `off`, and only a folder that has chats can be opened.
+    pub browse: bool,
+}
+
+/// `places/list`: the projects of the sidebar and every chat of them (SIDEBAR.md §5.2, R27).
+///
+/// In this and the other `places/*` and `folders/list` types, a name or a path of the disk has the
+/// disk's own characters, the home written `~`: the page sends it back as it came and shows it
+/// through `visible()` (R22). A name that is not UTF-8 is not sent.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+pub struct PlacesListResult {
+    /// The machine's name, through `visible()`.
+    pub machine: String,
+    /// The home folder as shown: `~`.
+    pub home: String,
+    /// In the order of the sidebar. A project taken off the list is not here, nor are its chats.
+    pub projects: Vec<PlaceProject>,
+    /// Newest first.
+    pub chats: Vec<PlaceChat>,
+    /// Folders with chats already that are not on the list, for the chooser.
+    pub folders: Vec<PlaceFolder>,
+}
+
+/// One project of the list.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+pub struct PlaceProject {
+    /// Eight lowercase hex digits, given once.
+    pub id: String,
+    /// The folder's own name.
+    pub name: String,
+    pub path: String,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub folded: bool,
+    /// The folder is not there: its chats can be read, and none can be started.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub gone: bool,
+    /// What its map holds, when that is known without starting its engine.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub known: Option<PlaceKnown>,
+}
+
+/// "9,412 things in this project: 812 files and 38 past sessions".
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+pub struct PlaceKnown {
+    pub nodes: u64,
+    pub files: u64,
+    pub sessions: u64,
+}
+
+/// All `places/list` says of a chat (R27): never a word of an answer, a tool or an attachment.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+pub struct PlaceChat {
+    pub id: String,
+    /// The one the person set, else what they typed first; through `visible()` and cut as
+    /// `session/list` cuts it. Absent: neither.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
+    /// Milliseconds since the Unix epoch.
+    pub updated_ms: u64,
+    pub created_ms: u64,
+    /// The id of its project. Absent: a chat with no folder.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub place: Option<String>,
+}
+
+/// A folder with chats already that is no project of the list.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+pub struct PlaceFolder {
+    pub name: String,
+    pub path: String,
+    pub chats: u32,
+}
+
+/// `places/edit`: it names no folder (R11).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+pub struct PlacesEditParams {
+    pub id: String,
+    pub op: PlaceEdit,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+#[serde(rename_all = "snake_case")]
+pub enum PlaceEdit {
+    Up,
+    Down,
+    Fold,
+    Unfold,
+    /// Off the list; the entry, its folder and its chats are kept.
+    Off,
+    /// The undo of `Off`: where it was.
+    Back,
+}
+
+/// `places/open`, a page in a browser only: the folder becomes a project of the list, on top.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+pub struct PlacesOpenParams {
+    /// A `path` the host gave ([`FolderRow`], [`PlaceFolder`]); judged again whatever it is (R2).
+    pub path: String,
+    /// Kept off the list: the folder is for a chat that moves, and `session/move` puts it on.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub off: bool,
+}
+
+/// The project's id; for a folder that is on the list already, the one it has.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+pub struct PlacesOpenResult {
+    pub id: String,
+}
+
+/// `places/found`, a page in a browser only: where the folder of a gone project is now.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+pub struct PlacesFoundParams {
+    pub id: String,
+    pub path: String,
+}
+
+/// `folders/list`: the folders of one folder, never a walk.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize, JsonSchema)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+pub struct FoldersListParams {
+    /// A `path` the host gave. Absent: the home. `/`: the machine, which is the home and its disks.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub path: Option<String>,
+    /// Only the names that hold every word of it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub text: Option<String>,
+}
+
+/// Names of folders and nothing else (R14).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+pub struct FoldersListResult {
+    /// The machine's name, through `visible()`.
+    pub machine: String,
+    /// The folder shown.
+    pub at: String,
+    /// The home or the disk `at` lies in, where the crumbs start (`/` is one step above it); `/`
+    /// when `at` is `/`.
+    pub root: String,
+    /// At most 200, sorted.
+    pub names: Vec<FolderRow>,
+    /// How many more fit.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub more: u32,
+    /// The folder holds more entries than are read: `more` is then "many".
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub many: bool,
+    /// Why there is no list; `names` is then empty.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub why: Option<FoldersWhy>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+pub struct FolderRow {
+    pub name: String,
+    pub path: String,
+    /// The id of the project of the list that it is.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub listed: Option<String>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+#[serde(rename_all = "snake_case")]
+pub enum FoldersWhy {
+    /// The system does not allow a look into it.
+    Refused,
+    /// The time is over.
+    Slow,
+    Gone,
+    /// `folders.browse: false`, or this server offers no terminal (R13).
+    Off,
+}
+
+/// `session/move`: a chat with no folder goes to a project, once (SIDEBAR.md §4).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+pub struct SessionMoveParams {
+    pub session: String,
+    /// The id of a project.
+    pub to: String,
+}
+
+/// Where a chat went ([`Snapshot::moved`]); the session file keeps the same.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+pub struct Moved {
+    /// How many messages the chat had: the line "Moved to …" stands after them.
+    pub after: u32,
+    /// The project's name.
+    pub name: String,
+    /// The project's folder, the home written `~`; shown through `visible()`.
+    pub path: String,
+}
+
+/// `data.reason` of the -32009 error a `places/*`, `folders/list` or `session/move` call, or the
+/// `session/open` of a chat of another place, is refused with.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+#[serde(rename_all = "snake_case")]
+pub enum PlacesRefusal {
+    /// Not a page a person drives.
+    NotAPerson,
+    /// The desktop app's engine, a server that offers no terminal, or `folders.browse: false`.
+    Off,
+    /// The home folder or a folder above it.
+    Home,
+    /// A folder of keys, or one inside it.
+    Keys,
+    /// Haecceity's own folders, or a browser's.
+    Protected,
+    /// A path with a hidden part.
+    Hidden,
+    /// Not in the home or on a disk.
+    Outside,
+    /// Not there, said only of a folder that would have been allowed.
+    Gone,
+    /// A project of the list already.
+    Listed,
+    /// A chat runs or waits.
+    Running,
+    /// The chat is one of a project.
+    NotLoose,
+    TooMany,
+    /// `session/open`: the chat is another place's (R26); `places/list` says whose.
+    NotHere,
 }
 
 /// What this `hae` knows of a newer version, asked once a day and kept (UPDATE.md §7.1).
@@ -872,6 +1139,9 @@ pub struct Snapshot {
     /// 0.3.2: the last `McpOffers` of each server that offers something, by its name.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub offers: BTreeMap<String, McpOffer>,
+    /// 0.3.2: a chat that began with no folder and went to this project. Absent: it never moved.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub moved: Option<Moved>,
 }
 
 /// What one MCP server offers a person besides its tools (`AgentEvent::McpOffers`).

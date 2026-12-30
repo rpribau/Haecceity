@@ -96,7 +96,7 @@ Para siempre, en tu archivo de ajustes:
 { "isolation": { "children": "off" } }
 ```
 
-La página puede volver a encenderlo, pero nunca apagarlo. Un proyecto no puede cambiarlo.
+La página puede volver a encenderlo (**Settings › Isolation › Turn it on**), pero nunca apagarlo. Un proyecto no puede cambiarlo.
 
 La razón para apagarlo es la velocidad en Linux, donde cada archivo que abre un programa tarda un poco más. En nuestra medición, una búsqueda en 20,000 archivos tardó 0.36 segundos en vez de 0.06; una compilación tardó casi lo mismo. En macOS cuesta unos 10 milisegundos por comando.
 
@@ -108,4 +108,4 @@ Un servidor MCP que tiene que iniciar sesión en tu navegador no puede hacerlo a
 { "isolation": { "outside": ["mcp:github"] } }
 ```
 
-Las formas son `mcp:<servidor>`, `lsp:<servidor>` y `hook:<nombre>`. Ese programa corre entonces con todos tus permisos. Haecceity solo lo acepta si está instalado donde tu cuenta no puede escribir, como `/usr/bin`. Un programa en `~/.local/bin` o en la carpeta de Homebrew arranca adentro de todos modos, y Haecceity dice por qué al iniciar.
+Las formas son `mcp:<servidor>`, `lsp:<servidor>` y `hook:<nombre>`. Ese programa corre entonces con todos tus permisos. Haecceity solo lo acepta si está instalado donde tu cuenta no puede escribir, como `/usr/bin`. Un programa en `~/.local/bin` o en la carpeta de Homebrew arranca adentro de todos modos, y Haecceity dice por qué al iniciar. En la página, **Settings › Isolation** muestra lo que está afuera y **Move inside** regresa uno adentro; nunca saca ninguno.

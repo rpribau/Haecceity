@@ -12,7 +12,9 @@ use hae_protocol::wire::ProjectInfo;
 
 pub mod app;
 pub mod http;
+mod hub;
 mod methods;
+mod mux;
 pub mod pair;
 pub mod rpc;
 pub mod run;

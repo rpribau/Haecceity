@@ -6,6 +6,9 @@ import type { FileLeft } from "../gen";
 import { trustedOk } from "../dialogs/gesture";
 import { controller } from "../start";
 import { errorText, toast } from "../state/app";
+import { Icon } from "../icons/Icon";
+import { HOME_WORDS } from "../state/home";
+import { places } from "../state/places";
 import { SAY, WHY, wentWords } from "../state/rewind";
 import type { Block, SlotState } from "../state/slot";
 import { slot, useStore } from "../state/store";
@@ -86,7 +89,11 @@ export function Files({ rows }: { rows: { path: string; note?: string }[] }) {
     </ul>
   );
 }
-export const leftRows = (left: FileLeft[]) => left.map(({ path, why }) => ({ path, note: WHY[why] }));
+export const leftRows = (left: FileLeft[]) => left.map(({ path, why }) => ({ path, note: why === "outside" && places.getState().noFolder ? HOME_WORDS.left : WHY[why] }));
+/** Under a list of files that stay, in a chat with no folder. */
+export function NoCopies() {
+  return useStore(places, (s) => s.noFolder) && <p className="fine">{HOME_WORDS.back}</p>;
+}
 
 const Act = ({ go, children, open }: { go: () => void; children: ReactNode; open?: boolean }) => (
   <>
@@ -116,6 +123,7 @@ export function WentLine({ went, session }: { went: NonNullable<SlotState["went"
       </p>
       {open && <Files rows={leftRows(left)} />}
       {open && !!went.more && <p className="fine">{SAY.more(went.more)}</p>}
+      {open && <NoCopies />}
       {went.first && (
         <p className="fine">
           {SAY.first} {SAY.firstRedo}
@@ -127,6 +135,13 @@ export function WentLine({ went, session }: { went: NonNullable<SlotState["went"
 
 /** A line of the page between turns: what a typed command said, or where this branch came from. */
 export function PageLine({ block: b }: { block: Extract<Block, { kind: "line" }> }) {
+  if (b.moved)
+    return (
+      <p className="notice sb-moved" role="status">
+        <Icon name="folder" />
+        <span>{visible(b.text)}</span>
+      </p>
+    );
   return (
     <p className="rw-line">
       {b.command && (

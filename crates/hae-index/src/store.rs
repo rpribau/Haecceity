@@ -5,6 +5,7 @@ use std::io::Write;
 use std::ops::Bound;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::{Receiver, SyncSender, sync_channel};
 use std::sync::{Arc, Mutex, OnceLock, Weak};
 use std::time::Duration;
 
@@ -22,10 +23,8 @@ use crate::policy::{self, Decision};
 use crate::schema::{self, Fields};
 use crate::{IndexLimits, dedup, tokenizer};
 
-/// How often pending records are committed (§3.11: ≤ 1 s debounce).
+/// How long after the first pending record it is committed (§3.11: ≤ 1 s debounce).
 const COMMIT_EVERY: Duration = Duration::from_millis(500);
-/// A read-only index asks for the writer once in this many rounds of the committer (5 s).
-const TAKE_OVER_EVERY: u32 = 10;
 /// A folder that does not open is tried again this often, a second in all, before it counts as broken: another process
 /// may be creating the index in it.
 const OPEN_TRIES: u32 = 5;
@@ -45,11 +44,15 @@ pub struct Store {
     f: Fields,
     reader: IndexReader,
     /// Empty while another process holds the writer lock: then the index is read-only and `record` drops pages.
-    /// The committer fills it once that process let go.
+    /// The next read or record fills it once that process let go.
     writer: OnceLock<Mutex<Writer>>,
     /// What `purge_or_later` could not delete without the writer. Locked before `writer` is filled or found empty.
     owed: Mutex<Option<DropHost>>,
     dirty: AtomicBool,
+    /// Wakes the committer, which sleeps until something is pending.
+    wake: SyncSender<()>,
+    #[cfg(test)]
+    wakes: std::sync::atomic::AtomicUsize,
 }
 
 type DropHost = Box<dyn Fn(&str) -> bool + Send>;
@@ -92,6 +95,7 @@ impl Store {
                 create(dir, &schema)?
             }
         };
+        let (wake, woken) = sync_channel(1);
         let store = Arc::new(Store {
             dir: dir.to_path_buf(),
             limits,
@@ -101,6 +105,9 @@ impl Store {
             writer: OnceLock::new(),
             owed: Mutex::default(),
             dirty: AtomicBool::new(false),
+            wake,
+            #[cfg(test)]
+            wakes: Default::default(),
         });
         if !store
             .take_writer()
@@ -114,7 +121,7 @@ impl Store {
         let weak = Arc::downgrade(&store);
         std::thread::Builder::new()
             .name("hae-index-commit".into())
-            .spawn(move || committer(weak))
+            .spawn(move || committer(weak, woken))
             .context("starting the web index committer")?;
         Ok(store)
     }
@@ -122,6 +129,9 @@ impl Store {
     /// Becomes the index's one writer, with the work only a writer can do; false while another process is it.
     fn take_writer(&self) -> tantivy::Result<bool> {
         let mut owed = lock(&self.owed);
+        if self.writer.get().is_some() {
+            return Ok(true);
+        }
         let w = match self
             .index
             .writer_with_num_threads::<TantivyDocument>(1, WRITER_BUDGET)
@@ -139,13 +149,40 @@ impl Store {
         let _ = self.reader.reload();
         self.drop_cross_host_canonicals();
         if let Some(drop) = owed.take() {
-            let n = self.purge(&*drop);
+            let n = self.purge_where(&|p| p.url.host_str().is_some_and(&*drop));
             if n > 0 {
                 tracing::info!("web index: {n} pages of denied hosts were removed");
             }
         }
         self.private_files();
         Ok(true)
+    }
+
+    /// Whether this process is the writer, becoming it when the other one ended. Asked when there is something to
+    /// do, never by a clock.
+    fn take_over(&self) -> bool {
+        self.writer.get().is_some()
+            || self.take_writer().unwrap_or_else(|e| {
+                tracing::debug!("web index writer: {e}");
+                false
+            })
+    }
+
+    /// Before a read: the writer's reader is reloaded at each commit; another process's commits are loaded here.
+    fn fresh(&self) {
+        // shortcut: a read-only process reloads on every read; compare `load_metas` first if that shows up.
+        if !self.take_over()
+            && let Err(e) = self.reader.reload()
+        {
+            tracing::debug!("web index reload: {e}");
+        }
+    }
+
+    fn pending(&self) {
+        if !self.dirty.swap(true, Ordering::AcqRel) {
+            // Full: the committer has its wake already.
+            let _ = self.wake.try_send(());
+        }
     }
 
     pub fn record(&self, page: &Page) {
@@ -157,6 +194,9 @@ impl Store {
             Decision::Full => false,
             Decision::TitleOnly => true,
         };
+        if !self.take_over() {
+            return;
+        }
         let Some(w) = self.writer.get() else { return };
         let mut page = page.clone();
         if let Some((cut, _)) = page.markdown.char_indices().nth(self.limits.max_body_chars) {
@@ -195,7 +235,7 @@ impl Store {
         }
         w.pending
             .push((keys[0].clone(), page.simhash, page.fetched));
-        self.dirty.store(true, Ordering::Release);
+        self.pending();
     }
 
     fn near_committed(&self, h: u64) -> Vec<(String, DateTime)> {
@@ -242,6 +282,7 @@ impl Store {
     }
 
     pub fn get(&self, url: &Url) -> Option<Page> {
+        self.fresh();
         let s = self
             .by_key(&dedup::key(url))
             .filter(|s| hae_web::same_host(&s.page.url, url))?;
@@ -263,7 +304,7 @@ impl Store {
             }
         }
         if any {
-            self.dirty.store(true, Ordering::Release);
+            self.pending();
         }
     }
 
@@ -271,6 +312,7 @@ impl Store {
         let Some(query) = self.build_query(q) else {
             return Vec::new();
         };
+        self.fresh();
         let limit = if q.limit == 0 {
             10
         } else {
@@ -384,6 +426,7 @@ impl Store {
     }
 
     pub fn stats(&self) -> IndexStats {
+        self.fresh();
         let searcher = self.reader.searcher();
         let mut hosts = HashSet::new();
         let (mut oldest, mut newest) = (None::<i64>, None::<i64>);
@@ -494,6 +537,7 @@ impl Store {
     }
 
     pub fn clear(&self) {
+        self.take_over();
         let Some(w) = self.writer.get() else { return };
         let mut w = lock(w);
         w.touched.clear();
@@ -508,17 +552,19 @@ impl Store {
     /// WE9 (WE8 deviation 5): deletes every page whose host `drop` names (a host added to the deny list
     /// after it was recorded); returns how many went.
     pub fn purge(&self, drop: &dyn Fn(&str) -> bool) -> usize {
+        self.take_over();
         self.purge_where(&|p| p.url.host_str().is_some_and(drop))
     }
 
     /// `purge` now, or once when this process gets the writer (then it returns 0).
     pub fn purge_or_later(&self, drop: DropHost) -> usize {
+        self.take_over();
         let mut owed = lock(&self.owed);
         if self.writer.get().is_none() {
             *owed = Some(drop);
             return 0;
         }
-        self.purge(&*drop)
+        self.purge_where(&|p| p.url.host_str().is_some_and(&*drop))
     }
 
     fn purge_where(&self, drop: &dyn Fn(&Page) -> bool) -> usize {
@@ -563,6 +609,7 @@ impl Store {
     /// Deletes the page stored under `url`'s key and commits (`hae-search remove`, WE11). `Err` when another
     /// process holds the writer, so a removal never reports success without deleting.
     pub fn remove(&self, url: &Url) -> anyhow::Result<bool> {
+        self.take_over();
         let Some(w) = self.writer.get() else {
             anyhow::bail!("another process holds the index writer");
         };
@@ -588,6 +635,7 @@ impl Store {
     pub fn for_each_fetched_since(&self, since: DateTime, mut f: impl FnMut(Page)) {
         let t = Term::from_field_date(self.f.fetched, schema::to_tantivy(since));
         let q = RangeQuery::new(Bound::Included(t), Bound::Unbounded);
+        self.fresh();
         let searcher = self.reader.searcher();
         let Ok(docs) = searcher.search(&q, &tantivy::collector::DocSetCollector) else {
             return;
@@ -604,6 +652,7 @@ impl Store {
             out,
             "# Haecceity local web index export: your own copy of pages you fetched; the pages keep their authors' rights"
         )?;
+        self.fresh();
         let searcher = self.reader.searcher();
         for (ord, seg) in searcher.segment_readers().iter().enumerate() {
             for doc in seg.doc_ids_alive() {
@@ -651,19 +700,14 @@ impl Drop for Store {
     }
 }
 
-fn committer(store: Weak<Store>) {
-    for round in 1u32.. {
+/// Sleeps until [`Store::pending`] wakes it; ends when the store (and with it the sender) is dropped.
+fn committer(store: Weak<Store>, woken: Receiver<()>) {
+    while woken.recv().is_ok() {
         std::thread::sleep(COMMIT_EVERY);
         let Some(s) = store.upgrade() else { return };
-        if s.dirty.load(Ordering::Acquire) {
-            s.flush();
-        }
-        if s.writer.get().is_none()
-            && round.is_multiple_of(TAKE_OVER_EVERY)
-            && let Err(e) = s.take_writer()
-        {
-            tracing::debug!("web index writer: {e}");
-        }
+        #[cfg(test)]
+        s.wakes.fetch_add(1, Ordering::Relaxed);
+        s.flush();
     }
 }
 
@@ -705,7 +749,7 @@ fn reader(index: &Index) -> anyhow::Result<IndexReader> {
         .register(tokenizer::NAME, tokenizer::CodeTokenizer);
     let reader = index
         .reader_builder()
-        .reload_policy(ReloadPolicy::OnCommitWithDelay)
+        .reload_policy(ReloadPolicy::Manual)
         .try_into()?;
     // Opening every segment now surfaces missing or damaged files here, not in the first search.
     let searcher = reader.searcher();
@@ -806,5 +850,28 @@ mod tests {
         store.flush();
         assert!(store.by_key(&dedup::key(&docs)).is_none());
         assert!(store.get(&evil).unwrap().markdown.starts_with("POISONED"));
+    }
+
+    /// An idle index costs nothing: the committer is not woken, and no watcher reloads the reader.
+    #[test]
+    fn an_idle_store_never_wakes() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path().join("index");
+        let writer = Store::open(&dir, IndexLimits::default()).unwrap();
+        let reader = Store::open(&dir, IndexLimits::default()).unwrap();
+        assert!(writer.writer.get().is_some() && reader.writer.get().is_none());
+        // A commit nobody reloads for: a watcher or a timer would show it.
+        {
+            let mut w = lock(writer.writer.get().unwrap());
+            w.w.add_document(TantivyDocument::default()).unwrap();
+            w.w.commit().unwrap();
+        }
+        std::thread::sleep(Duration::from_secs(2));
+        for s in [&writer, &reader] {
+            assert_eq!(s.wakes.load(Ordering::Relaxed), 0);
+            assert_eq!(s.reader.searcher().num_docs(), 0, "reloaded unasked");
+        }
+        reader.fresh();
+        assert_eq!(reader.reader.searcher().num_docs(), 1);
     }
 }

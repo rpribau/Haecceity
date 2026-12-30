@@ -8,8 +8,9 @@ import "./layout.css";
 import "../render/render.css";
 import "./controls.css";
 import { memo, useEffect, useRef, useState } from "react";
-import { app, commandFor, MODE_WORDS, type AppState } from "../state/app";
+import { app, commandFor, MODE_WORDS, OFFERED, type AppState } from "../state/app";
 import { settingsData } from "../pages/settings/data";
+import { places } from "../state/places";
 import { emptyChat, onlyWords, trustWaiting } from "../state/slot";
 import { connection, slot, useStore, type ConnectionState } from "../state/store";
 import { visible } from "../text/visible";
@@ -30,6 +31,7 @@ import { StatusStack } from "./StatusStack";
 import { Toasts } from "./Toasts";
 import { Transcript } from "./Transcript";
 import { ChatSheetHost } from "../dialogs/ChatSheets";
+import { PlaceSheetHost } from "../dialogs/PlaceSheets";
 import { Dock, useNarrow } from "../terminal/Dock";
 import { CornerButton } from "../terminal/Tabs";
 import { TermSheetHost } from "../terminal/Sheets";
@@ -37,6 +39,7 @@ import { focusTerminal, hide, terminals, toggle } from "../terminal/state";
 import type { Combo } from "../terminal/frame";
 import { viewer } from "../render/Picture";
 import { ViewerHost } from "./Viewer";
+import { FolderChooserHost } from "./FolderChooser";
 import { inApp } from "../wire/app";
 
 // Drawn again when something of theirs changes, not at every word of an answer.
@@ -206,7 +209,9 @@ export function App() {
   const offered = useStore(terminals, (s) => s.info !== null);
   const narrow = useNarrow();
   const last = useRef({ busy: view.busy, mode: view.mode });
-  const known = useKnown(ready, emptyChat(view.blocks) && !view.busy, view.sessionId);
+  // A chat with no folder has no map to ask.
+  const noFolder = useStore(places, (s) => s.noFolder);
+  const known = useKnown(ready && !noFolder, emptyChat(view.blocks) && !view.busy, view.sessionId);
 
   useEffect(() => {
     const before = last.current;
@@ -238,7 +243,7 @@ export function App() {
   }, []);
 
   // Switched on or off in Settings: what this connection offers is from before.
-  const allowed = useStore(settingsData, (s) => s.host?.rows.find((r) => r.key === "terminal.enabled")?.value);
+  const allowed = useStore(settingsData, (s) => s.host && OFFERED.map((key) => s.host!.rows.find((r) => r.key === key)?.value).join()) ?? undefined;
   const allowedBefore = useRef(allowed);
   useEffect(() => {
     if (allowed === undefined) return;
@@ -301,9 +306,11 @@ export function App() {
       {!chat && <Place key={open.page} page={open.page as Exclude<Page, "chat">} />}
       <Toasts />
       <ChatSheetHost />
+      <PlaceSheetHost />
+      <FolderChooserHost />
       <ViewerHost />
       <TermSheetHost />
-      {paletteOpen && <PaletteView commands={ui.commands} onClose={() => palette.setState({ open: false })} />}
+      {paletteOpen && <PaletteView commands={ui.commands} onClose={() => palette.setState({ open: false, only: null })} />}
       <div className="visually-hidden" aria-live="polite">
         {state.message ?? said}
       </div>

@@ -3,7 +3,7 @@
 // (`PLANTED_SECRET`) appears nowhere here on purpose: the server never sends one, and the page must not invent one.
 import { capabilities } from "./ask-fixtures";
 import type { MockWireOptions } from "./mock-wire";
-import type { HostRowFixture, SettingsHostFixture } from "./settings-host";
+import type { EntryMap, HostRowFixture, SettingsHostFixture } from "./settings-host";
 
 const USER = "~/.config/hae/hae.jsonc";
 const s = (key: string, value: unknown, def: unknown, origin = "default", path: string | null = null, restricted = false) => ({
@@ -62,6 +62,7 @@ export const configData = {
     s("learn.ledger", true, true),
     s("extensions.project", true, true, "default", null, true),
     s("terminal.enabled", true, true, "default", null, true),
+    s("folders.browse", true, true, "default", null, true),
     s("update.check", true, true, "default", null, true),
     s("skills.paths", [], []),
     s("plugins.paths", [], []),
@@ -137,6 +138,7 @@ export const hostRows: HostRowFixture[] = [
   },
   { key: "extensions.project", kind: bool, value: true, default: true, class: "confirmed", classOf: (_o, n) => (n === false ? "direct" : "confirmed"), view: () => ({ title: "Read this project's agents, commands and hooks again?", means: ["Every project's own agents, commands, hooks and plugins are read again; each still waits in Review."] }) },
   { key: "terminal.enabled", kind: bool, value: true, default: true, class: "confirmed", applies: "now", classOf: (_o, n) => (n === false ? "direct" : "confirmed"), view: () => ({ title: "Turn on terminals in the page?", means: ["Anyone who can use this page will be able to run commands as you."] }) },
+  { key: "folders.browse", kind: bool, value: true, default: true, class: "confirmed", applies: "now", classOf: (_o, n) => (n === false ? "direct" : "confirmed"), view: () => ({ title: "Turn on folders in the page?", means: ["Anyone who can use this page will be able to see the names of your folders and open any of them as a project."] }) },
   { key: "update.check", kind: bool, value: true, default: true, class: "confirmed", applies: "now", classOf: (_o, n) => (n === false ? "confirmed" : "direct"), view: () => ({ title: "Turn off “Tell me when a new version is out”?", means: ["Haecceity stops telling you when a new version is out."] }) },
   { key: "isolation.children", kind: { kind: "choice", values: ["on", "off"] }, value: "on", default: "on", class: "never", applies: "next_start", why: "The isolation can be turned off only in your settings file, by hand." },
   { key: "provider.connect_timeout_ms", kind: int(1000, 120000, "ms"), value: 10000, default: 10000 },
@@ -148,10 +150,10 @@ export const hostRows: HostRowFixture[] = [
   { key: "compaction.reserved_tokens", kind: int(0, 1000000, "tokens"), value: null, default: null },
   { key: "tool_output.max_lines", kind: int(100, 20000, "lines"), value: 2000, default: 2000 },
   { key: "learn.ledger", kind: bool, value: true, default: true },
-  { key: "instructions", kind: list, value: [], default: [], page: false, class: "confirmed", why: "Not in this page yet." },
+  { key: "instructions", kind: list, value: [], default: [], class: "confirmed" },
   { key: "lsp.enabled", kind: bool, value: false, default: false, project: "restrict" },
   { key: "verify.remind", kind: bool, value: false, default: false },
-  { key: "verify.protected", kind: list, value: ["tests/**"], default: [], origin: "project", project: "restrict", page: false, origin_shown: ".hae/config.jsonc" },
+  { key: "verify.protected", kind: list, value: ["tests/**"], default: [], origin: "project", project: "restrict", origin_shown: ".hae/config.jsonc" },
   { key: "knowledge.enabled", kind: bool, value: true, default: true },
   { key: "knowledge.map_tokens", kind: int(0, 8000, "tokens", "off"), value: 600, default: 600 },
   { key: "knowledge.model.mode", kind: { kind: "choice", values: ["turn_end", "off"] }, value: "turn_end", default: "turn_end" },
@@ -185,7 +187,7 @@ export function serverRows(name: string, value: { type: string; url?: string; co
     f("startup_timeout_ms", ms(1000), 15000),
     f("tool_timeout_ms", ms(1000), 120000),
     f("max_output_chars", { kind: "int", min: 1000, max: 10_000_000, unit: "chars" }, null),
-    f("oauth.client_id", { kind: "text", max: 256 }, null, false),
+    { ...f("oauth.client_id", { kind: "text", max: 256 }, null), class: "confirmed" },
   ];
 }
 
@@ -197,7 +199,7 @@ export const serverHostRows: HostRowFixture[] = [
 ];
 
 /** The pretend host's words for an added server (the real host's are in crates/hae-host/src/settings.rs `view`). */
-export const serverEntries: NonNullable<SettingsHostFixture["entries"]> = {
+export const serverEntries: EntryMap = {
   map: "mcp",
   rows: (name, value) => serverRows(name, value as never),
   view: (name, value) => {

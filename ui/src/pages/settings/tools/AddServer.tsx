@@ -10,6 +10,7 @@ import { catalogView } from "../../../state/catalog";
 import { useStore } from "../../../state/store";
 import { controller } from "../../../start";
 import { visible } from "../../../text/visible";
+import { ProgramFields } from "../controls/program";
 import { loadSettings, settingsData } from "../data";
 import { wordsFor, type ControlEnv } from "../Row";
 import { change, notes } from "../save";
@@ -158,21 +159,7 @@ function Form({ how, env }: { how: "address" | "program"; env: ControlEnv }) {
         </>
       ) : (
         <>
-          <Field id="srv-program" label="The program" placeholder="for example: npx" hint="The program's name, or where it is." value={program} set={setProgram} mono />
-          <fieldset className="st-field st-args">
-            <legend>Its arguments, one per field</legend>
-            {args.map((a, i) => (
-              <span key={i} className="st-add">
-                <input className="field mono st-text" value={a} spellCheck={false} autoComplete="off" aria-label={`Argument ${i + 1}`} onChange={(e) => setArgs(args.map((x, j) => (j === i ? e.target.value : x)))} />
-                <button type="button" className="btn btn-ghost btn-sm" aria-label={`Remove argument ${i + 1}`} onClick={() => setArgs(args.filter((_, j) => j !== i))}>
-                  Remove
-                </button>
-              </span>
-            ))}
-            <button type="button" className="btn btn-secondary btn-sm st-self" onClick={() => setArgs([...args, ""])}>
-              Add an argument
-            </button>
-          </fieldset>
+          <ProgramFields id="srv-program" label="The program" program={program} setProgram={setProgram} args={args} setArgs={setArgs} />
           <Field id="srv-cwd" label="The folder it starts in" placeholder="Empty: the folder Haecceity runs in" value={cwd} set={setCwd} mono />
         </>
       )}

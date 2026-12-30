@@ -444,11 +444,9 @@ list is kept in `~/.local/state/hae/settings-log.jsonl`, on this machine, with n
 line says so on every section, new chats go on with the settings Haecceity had, and nothing is saved over the file.
 **Settings file** shows where the mistake is; **Make it private to me** closes a file other accounts can change.
 
-**What is not in the page yet** has the tag "Not in this page yet" and shows its value only: your rules, hooks, your own
-agents and commands, language servers, the check that proves the project works, a model's fine tuning, a provider's
-address and headers, the team's waits and limits, the background reader, your own search
-server, the terminal's keys. Those are changed in the settings file (next), or with the commands under "In the terminal
-only".
+**What the page shows and does not change** says why on its row: a provider's address while its key is held, a
+provider's headers, a language server's variables and start options, and turning the isolation off. Those are changed in
+the settings file (next), or with the commands under "In the terminal only".
 
 ### The settings file
 
@@ -686,7 +684,9 @@ it does not leave this machine), written to a file only you can read and never s
 the page too, and `hae mcp login` and `hae forge login` still do the same. In the terminal only:
 
 - `hae mcp import`: copy the servers of another tool.
-- `hae skills install <identifier>` and the other `skills` commands.
+- The other `skills` commands (`check`, `update`, `uninstall`, `search`). A skill is installed in **Settings › Skills and
+  plugins** as with `hae skills install`, except that the page takes a folder's whole path and never installs a skill the
+  scan found something dangerous in. It waits in **Review** either way.
 - Provider keys from the environment: set them where `hae serve` runs and restart it (a key typed in the set-up needs
   no restart). `hae key set|list|remove` manages the key file from a terminal.
 
@@ -748,8 +748,8 @@ or remote script (CSP). No TLS: loopback only, by design.
 - The limits of the terminals are [with them](#a-terminal-under-the-chat).
 - An update from the app was tried once on a Mac against a stand-in for GitHub, never from a real release. The page has no "check now": `hae update --check`
   in a terminal asks.
-- Installing skills, importing servers and every secret but a model provider's key and a server's value stay in the terminal
-  (above); the settings the page does not take yet are listed under [Settings](#settings).
+- Updating and removing skills, importing servers and every secret but a model provider's key and a server's value stay in the terminal
+  (above); the settings the page does not change are listed under [Settings](#settings).
 - The set-up's key crosses from the browser to `hae serve` unencrypted, on this machine only (root can read loopback
   traffic); a key is not wiped from the browser tab's memory; a page that was taken over can replace or remove a saved
   key, never read one. A browser may still offer to remember the field: decline.

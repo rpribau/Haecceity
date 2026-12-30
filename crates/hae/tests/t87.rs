@@ -817,7 +817,7 @@ async fn t87_a_listed_server_started_through_env_is_named_at_start() {
     let home = p.home.path().canonicalize().unwrap();
     let bin = home.join("bin");
     std::fs::create_dir_all(&bin).unwrap();
-    std::fs::copy(mcp_fixture(), bin.join("t87-srv")).unwrap();
+    hae_testkit::copy_program(mcp_fixture(), bin.join("t87-srv")).unwrap();
     hae_testkit::write_program(&bin.join("t87-fmt"), "#!/bin/sh\ntrue\n").unwrap();
     let server = MockNvidia::start(vec![answer("done"), answer("done")]).await;
     let extra = json!({

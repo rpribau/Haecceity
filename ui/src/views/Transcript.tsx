@@ -17,6 +17,10 @@ import { slot } from "../state/store";
 import { HoldCard, WentLine } from "../render/Rewind";
 import { CardQuestion } from "../dialogs/Cards";
 import type { CardProposed, Echo } from "../state/slot";
+import { controller } from "../start";
+import { home, learnHome } from "../state/home";
+import { places } from "../state/places";
+import { EmptyHome, GoneBanner } from "./ChatPlace";
 import { AskSlot } from "./places";
 
 export const WINDOW = 200;
@@ -76,6 +80,11 @@ export function Transcript({ blocks, pending = [], todos = [], steering, offline
   }, [pending, offline, mine]);
   const calls = useMemo(() => toolIds(blocks), [blocks]);
   const loose = pending.filter((r) => !r.tool_call_id || !calls.has(r.tool_call_id));
+  const noFolder = useStore(places, (s) => s.noFolder);
+  // The asks of a chat with no folder write its paths with `~`, so the page asks once what `~` is.
+  useEffect(() => {
+    if (noFolder && !offline && session && controller && home.getState().path === null) void learnHome(controller).catch(() => {});
+  }, [noFolder, offline, session]);
   const main = useRef<HTMLElement>(null);
   const atBottom = useRef(true);
   const [away, setAway] = useState(false);
@@ -140,58 +149,61 @@ export function Transcript({ blocks, pending = [], todos = [], steering, offline
   };
 
   return (
-    <main className={away ? "transcript" : "transcript following"} aria-label="Transcript" ref={main} onScroll={onScroll}>
-      {/* A log (UI-DESIGN-2 §8) that does not speak while it streams: the shell's one polite region says when the turn
-          ends, the mode changes or an ask waits (UID-W7). */}
-      <div className="column" role="log" aria-label="Turns" aria-live="off">
-        {emptyChat(blocks) && empty}
-        {start > 0 && (
-          <button type="button" className="show-earlier btn btn-ghost btn-sm" onClick={() => setShown((n) => n + WINDOW)}>
-            Show {Math.min(WINDOW, start)} earlier ({start} not shown)
+    <>
+      <GoneBanner />
+      <main className={away ? "transcript" : "transcript following"} aria-label="Transcript" ref={main} onScroll={onScroll}>
+        {/* A log (UI-DESIGN-2 §8) that does not speak while it streams: the shell's one polite region says when the turn
+            ends, the mode changes or an ask waits (UID-W7). */}
+        <div className="column" role="log" aria-label="Turns" aria-live="off">
+          {emptyChat(blocks) && (noFolder && !offline ? <EmptyHome /> : empty)}
+          {start > 0 && (
+            <button type="button" className="show-earlier btn btn-ghost btn-sm" onClick={() => setShown((n) => n + WINDOW)}>
+              Show {Math.min(WINDOW, start)} earlier ({start} not shown)
+            </button>
+          )}
+          <AsksContext.Provider value={asks}>
+            <TurnNumbers.Provider value={numbers}>
+              <Blocks blocks={start > 0 ? blocks.slice(start) : blocks} steps={todos} steering={steering} />
+            </TurnNumbers.Provider>
+          </AsksContext.Provider>
+          {went && <WentLine key={blocks.at(-1)?.id ?? ""} went={went} session={session} />}
+          {hold && <HoldCard hold={hold} session={session} />}
+          {loose.map((r) => (
+            <div key={r.id} className="work">
+              <AskSlot request={r} index={pending.indexOf(r)} total={pending.length} before="" offline={offline} />
+            </div>
+          ))}
+          {card && !pending.length && (
+            <div className="work">
+              <CardQuestion key={card.request_id} ask={card} offline={offline} />
+            </div>
+          )}
+          {sel && (
+            <div className="ch-selbar" role="toolbar" aria-label={W.selection}>
+              <button type="button" className="btn btn-primary btn-sm" onMouseDown={(e) => e.preventDefault()} onClick={() => openSheet({ kind: "note", turn: sel.turn, prefill: sel.text })}>
+                {W.saveNote} from turn {sel.turn}
+              </button>
+            </div>
+          )}
+        </div>
+        <div className="transcript-steps" ref={spacer} aria-hidden="true" />
+        {away && (
+          <button
+            type="button"
+            className="jump-latest"
+            aria-label="Jump to latest"
+            title="Jump to latest"
+            onClick={() => {
+              seen.current = main.current?.scrollTop ?? 0;
+              atBottom.current = true;
+              setAway(false);
+              follow();
+            }}
+          >
+            <Icon name="arrow-down" />
           </button>
         )}
-        <AsksContext.Provider value={asks}>
-          <TurnNumbers.Provider value={numbers}>
-            <Blocks blocks={start > 0 ? blocks.slice(start) : blocks} steps={todos} steering={steering} />
-          </TurnNumbers.Provider>
-        </AsksContext.Provider>
-        {went && <WentLine key={blocks.at(-1)?.id ?? ""} went={went} session={session} />}
-        {hold && <HoldCard hold={hold} session={session} />}
-        {loose.map((r) => (
-          <div key={r.id} className="work">
-            <AskSlot request={r} index={pending.indexOf(r)} total={pending.length} before="" offline={offline} />
-          </div>
-        ))}
-        {card && !pending.length && (
-          <div className="work">
-            <CardQuestion key={card.request_id} ask={card} offline={offline} />
-          </div>
-        )}
-        {sel && (
-          <div className="ch-selbar" role="toolbar" aria-label={W.selection}>
-            <button type="button" className="btn btn-primary btn-sm" onMouseDown={(e) => e.preventDefault()} onClick={() => openSheet({ kind: "note", turn: sel.turn, prefill: sel.text })}>
-              {W.saveNote} from turn {sel.turn}
-            </button>
-          </div>
-        )}
-      </div>
-      <div className="transcript-steps" ref={spacer} aria-hidden="true" />
-      {away && (
-        <button
-          type="button"
-          className="jump-latest"
-          aria-label="Jump to latest"
-          title="Jump to latest"
-          onClick={() => {
-            seen.current = main.current?.scrollTop ?? 0;
-            atBottom.current = true;
-            setAway(false);
-            follow();
-          }}
-        >
-          <Icon name="arrow-down" />
-        </button>
-      )}
-    </main>
+      </main>
+    </>
   );
 }

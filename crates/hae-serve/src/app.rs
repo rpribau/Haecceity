@@ -8,6 +8,7 @@ use std::sync::Arc;
 use hae_protocol::wire::Transport;
 
 use crate::Server;
+use crate::mux::{self, Parent};
 use crate::stdio::serve_lines;
 
 /// This end of the socket pair. No other descriptor of this process is the socket any more.
@@ -36,12 +37,27 @@ impl Channel {
         Ok(Self(channel))
     }
 
-    /// Serves the one connection until the window closes it, or dies.
-    pub(crate) async fn serve(self, server: Arc<Server>) -> std::io::Result<()> {
+    /// SIDEBAR.md [S109]: tells a parent of another version which one this is. Its last word: nothing
+    /// was started.
+    pub fn of_another_version(mut self, version: &str) {
+        use std::io::Write;
+        let _ = writeln!(self.0, "!\tversion\t{version}");
+    }
+
+    /// Serves the one connection until the window closes it, or dies; the connections of several
+    /// pages, by their numbers, when a parent carries them.
+    pub(crate) async fn serve(
+        self,
+        server: Arc<Server>,
+        parent: Option<Parent>,
+    ) -> std::io::Result<()> {
         self.0.set_nonblocking(true)?;
         let (reader, writer) = tokio::net::UnixStream::from_std(self.0)?.into_split();
         let reader = tokio::io::BufReader::new(reader);
-        serve_lines(server, Transport::App, reader, writer).await
+        match parent {
+            Some(parent) => mux::serve(server, Transport::App, parent, reader, writer).await,
+            None => serve_lines(server, Transport::App, reader, writer).await,
+        }
     }
 }
 
@@ -55,7 +71,11 @@ impl Channel {
         Err(std::io::ErrorKind::Unsupported.into())
     }
 
-    pub(crate) async fn serve(self, _: Arc<Server>) -> std::io::Result<()> {
+    pub fn of_another_version(self, _: &str) {
+        match self {}
+    }
+
+    pub(crate) async fn serve(self, _: Arc<Server>, _: Option<Parent>) -> std::io::Result<()> {
         match self {}
     }
 }

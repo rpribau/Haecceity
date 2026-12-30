@@ -62,7 +62,7 @@ pub(crate) const PLAN_AGENT: &str = "plan";
 
 /// Rules a built-in agent adds on top of [`default_ruleset`]. They head its floor too
 /// (`run.rs::floor`), so only a non-project rule loosens them (T27-008).
-pub(crate) fn builtin_rules(name: &str) -> Vec<hae_protocol::PermissionRule> {
+pub fn builtin_rules(name: &str) -> Vec<hae_protocol::PermissionRule> {
     match name {
         // The ask on `learned.md` is the consent point of `/learn` (design §B6).
         "learn" => vec![
@@ -191,6 +191,24 @@ pub fn builtin_agents() -> Vec<AgentProfile> {
             )
         },
     ]
+}
+
+/// The agent a new chat starts in: the named one, else `build`, else the first primary agent
+/// (T141-002: the settings page holds its rule to the same answer).
+pub fn new_chat_agent(
+    agents: &BTreeMap<String, AgentProfile>,
+    default_agent: Option<&str>,
+) -> Option<String> {
+    match default_agent {
+        // Plan is a mode: a chat named to start in it starts in `build`.
+        Some(PLAN_AGENT) => agents.contains_key("build").then(|| "build".to_owned()),
+        Some(name) => Some(name.to_owned()),
+        None if agents.contains_key("build") => Some("build".to_owned()),
+        None => agents
+            .values()
+            .find(|a| is_primary(a))
+            .map(|a| a.name.clone()),
+    }
 }
 
 /// Built-ins overlaid with config agents; `disable: true` removes one. A config agent named

@@ -13,6 +13,8 @@ hae-config.workspace = true
 hae-provider.workspace = true
 hae-tools.workspace = true
 hae-core.workspace = true
+# 0.3.2 ST7d: `skills/install` is `hae skills install`, from the page
+hae-skills.workspace = true
 anyhow.workspace = true
 serde_json.workspace = true
 tokio = { workspace = true, features = ["sync", "time", "rt", "rt-multi-thread", "macros", "process", "io-util"] }
@@ -28,6 +30,12 @@ hae-forge.workspace = true
 url.workspace = true
 # 0.3.2 UP1: the one question about a newer version, and the installer of it
 reqwest.workspace = true
+# 0.3.2 SB6: letters typed find a name macOS keeps in another form
+unicode-normalization = "0.1"
+
+# 0.3.2 SB6: a folder's names are read through its descriptor; whose disks are whose
+[target.'cfg(unix)'.dependencies]
+nix = { version = "0.31", features = ["dir", "user"] }
 
 [dev-dependencies]
 # T139-001: the one way the tests write a program and start it

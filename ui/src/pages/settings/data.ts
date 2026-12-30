@@ -371,3 +371,20 @@ export function hostRowOf(data: SettingsData, pattern: string): SettingRow | und
 export function settingOf(data: SettingsData, key: string): Setting | undefined {
   return data.config?.settings.find((s) => s.key === key);
 }
+
+/** The key the host shows for a path (`table::shown_key`): a segment with `.`, `"` or a space is quoted. */
+export const shownKey = (path: string[]) => path.map((s) => (/[." ]/.test(s) ? JSON.stringify(s) : s)).join(".");
+
+/** The row of a field no file holds yet (a new or partly set entry of a map): `h` absent, so the first write adds it. */
+export function blankRow(path: string[], pattern: string, kind: SettingRow["kind"], cls: SettingRow["class"] = "confirmed", project: SettingRow["project"] = "no"): SettingRow {
+  return { key: shownKey(path), path, pattern, kind, class: cls, applies: "next_chat", value: null, default: null, h: "absent", origin: "default", project, page: true };
+}
+
+/** The host's row of `<map>.<id>.<field>`, else one made from the map's own field. */
+export function absentRow(data: SettingsData, map: string, id: string, field: string): SettingRow | undefined {
+  const path = [...map.split("."), id, ...field.split(".")];
+  const served = hostRow(data, path);
+  if (served) return served;
+  const f = data.host?.maps.find((m) => m.key === map)?.fields.find((x) => x.name === field);
+  return f && blankRow(path, `${map}.*.${field}`, f.kind, f.class);
+}

@@ -2,17 +2,18 @@
 """What the desktop app costs: its start, memory, CPU and frames, against its budgets.
 
     cargo build --release -p hae -p hae-app --config 'profile.release.package.hae-app.debug-assertions=true'
-    python3 -I scripts/measure-app/measure.py [folder of the two programs, target/release] [--runs 8]
+    python3 -I scripts/measure-app/measure.py [folder of the two programs, target/release] [--runs 8] [--projects [N]]
 
 The option gives `hae-app`, and nothing else, its test hooks: page.js drives the page with them. A window opens and
-closes several times, without the focus. `hae` runs in a HOME of its own and its model is a script here: no key, no
+closes several times, without the focus. With --projects only the rows of several projects at once are measured, in one
+window that is killed after 60 seconds whatever happens. `hae` runs in a HOME of its own and its model is a script here: no key, no
 network. Leave the screen unlocked.
 
 It judges only on a quiet machine: with a load average above 4, or a window nobody could see, it prints the numbers and
 says NOT JUDGED. Exit code: 0 every budget is met, 1 one is not, 3 something was not judged. The budgets are for an
 Apple-silicon Mac; on Linux there are none yet, so it only prints.
 """
-import argparse, ctypes, gzip, json, os, platform, queue, shutil, signal, statistics, subprocess, sys, tempfile, threading, time
+import argparse, ctypes, gzip, json, os, platform, queue, re, shutil, signal, socket, statistics, subprocess, sys, tempfile, threading, time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
@@ -34,6 +35,13 @@ BUDGETS = {
     "streaming: longest frame": (50, "ms"),
     "streaming: memory, highest": (500, "MB"),
     "added to the download": (2, "MB"),
+}
+# How many projects are awake at once.
+PROJECTS = int(re.search(r"PROJECTS_AT_ONCE: usize = (\d+)", (HERE.parent.parent / "crates/hae-config/src/places.rs").read_text())[1])
+# SIDEBAR.md §2.5: the window and its engine, which stands for the home's, and an engine a project beside them.
+PROJECT_BUDGETS = {
+    "memory at rest, every project awake": (200, "MB"),
+    "CPU at rest, every project awake": (0.2, "% of a core"),
 }
 UNIT = (
     "The **parser** reads `src/lib.rs` and returns a value.\n\n- first point with some words\n- second point\n\n"
@@ -80,7 +88,7 @@ class Model(BaseHTTPRequestHandler):
         self.wfile.flush()
 
 
-def long_chat(sessions, project, turns=300):
+def long_chat(sessions, project, turns=300, name="long"):
     """A made-up chat as `hae` stores it: six messages a turn."""
     messages = []
     for t in range(turns):
@@ -92,11 +100,11 @@ def long_chat(sessions, project, turns=300):
             messages.append({"role": "tool", "tool_call_id": call["id"], "content": f"<path>{project}/src/x.rs</path>\n<content>\n{body}\n</content>", "metadata": {"title": "src/x.rs"}})
         messages.append({"role": "assistant", "content": UNIT * 4})
     now, usage = int(time.time()), {"prompt_tokens": 1, "completion_tokens": 1, "reasoning_tokens": 0, "total_tokens": 2}
-    chat = {"format_version": 2, "id": "long", "title": "A long chat", "agent": "build", "provider": "nvidia", "model": "nvidia/nemotron-3-ultra-550b-a55b",
+    chat = {"format_version": 2, "id": name, "title": "A long chat", "agent": "build", "provider": "nvidia", "model": "nvidia/nemotron-3-ultra-550b-a55b",
             "thinking": False, "project": str(project), "messages": messages, "summary_index": None, "todos": [],
             "last_usage": usage, "total_usage": usage, "created_at": now, "updated_at": now}
-    sessions.mkdir(parents=True)
-    (sessions / "long.json").write_text(json.dumps(chat))
+    sessions.mkdir(parents=True, exist_ok=True)
+    (sessions / f"{name}.json").write_text(json.dumps(chat))
 
 
 # ---- what processes cost: (memory in bytes, CPU seconds, wake-ups, start) of a pid, or None ----
@@ -206,6 +214,7 @@ class App:
             "HAE_CONFIG_CONTENT": json.dumps(config), "HAE_APP_MEASURE": "1",
             "HAE_TEST_PAGE_SCRIPT": f"{(HERE / 'page.js').read_text()}\ndrive.run(async () => {{ {steps} }});",
         }
+        self.root, self.env = root, env
         self.load, self.said = os.getloadavg()[0], queue.Queue()
         self.at = time.time() * 1000
         self.process = subprocess.Popen([bin_dir / "hae-app", project], env=env, stdin=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True)
@@ -291,7 +300,74 @@ def stream(bin_dir, url, keep):
     keep("streaming: memory, highest", max(costs["all"][0] for costs in samples), app, seen)
 
 
-def measure(bin_dir, runs):
+class Engine:
+    """One engine as a parent has it (SIDEBAR.md §2.3): numbered lines on a socket pair, one page, number 1."""
+
+    def __init__(self, bin_dir, version, folder, env):
+        (folder / ".git").mkdir(parents=True)
+        ours, theirs = socket.socketpair()
+        ours.settimeout(30)
+        env = {name: value for name, value in env.items() if not name.startswith(("HAE_APP_", "HAE_TEST_"))}
+        self.process = subprocess.Popen([bin_dir / "hae", "serve", "--app", "--parent", version, "--sleeps"], cwd=folder, env=env, stdin=theirs, stdout=theirs)
+        theirs.close()
+        self.socket, self.lines, self.asked = ours, ours.makefile("r", encoding="utf-8"), 0
+        self.call("initialize", {"wire": 1, "client": {"name": "measure", "version": "0"}, "capabilities": {"interactive": True, "trust_screen": True}})
+
+    def call(self, method, params):
+        self.asked += 1
+        self.socket.sendall(f"1\t{json.dumps({'jsonrpc': '2.0', 'id': self.asked, 'method': method, 'params': params})}\n".encode())
+        for line in self.lines:
+            who, said = line.split("\t", 1)
+            said = json.loads(said) if who == "1" else {}
+            if said.get("id") == self.asked:
+                if "error" in said:
+                    sys.exit(f"measure-app: {method}: {said['error']}")
+                return said["result"]
+        sys.exit(f"measure-app: the engine ended at {method}")
+
+    def close(self):
+        self.lines.close()
+        self.socket.close()  # it saves and ends
+        try:
+            self.process.wait(10)
+        except subprocess.TimeoutExpired:
+            self.process.kill()
+
+
+def projects(bin_dir, url, count, keep):
+    """So many projects awake, each with an empty chat, and then a long chat in two of them."""
+    engines = []
+    with App(bin_dir, url, START) as app:
+        kill = "import os, sys, time; time.sleep(60); os.kill(int(sys.argv[1]), 9)"
+        watchdog = subprocess.Popen([sys.executable, "-I", "-c", kill, str(app.process.pid)])
+        try:
+            seen = app.until("ready")["ready"]["seen"]
+            version = subprocess.run([bin_dir / "hae", "--version"], capture_output=True, text=True, check=True, env=app.env).stdout.split()[1]
+            for n in range(count):
+                folder = app.root / f"project{n}"
+                engines.append(Engine(bin_dir, version, folder, app.env))
+                engines[-1].call("session/open", {})
+            names = lambda: processes(app.process.pid) | {e.process.pid: f"hae of project {n}" for n, e in enumerate(engines)}
+            time.sleep(5)
+            rest = sample(names(), 10)
+            for n, engine in enumerate(engines[:2]):
+                long_chat(app.root / "data/hae/sessions", app.root / f"project{n}", name=f"long{n}")
+                engine.call("session/open", {"resume": f"long{n}"})
+            time.sleep(3)
+            long = sample(names(), 1)
+        finally:
+            for engine in engines:
+                engine.close()
+            watchdog.kill()
+            watchdog.wait()
+    print(f"  the window: {seen}, load {app.load:.1f}")
+    show(f"{count} projects at rest", rest)
+    show("and a long chat in two of them", long)
+    keep("memory at rest, every project awake", rest["all"][0], app, seen.startswith("visible"))
+    keep("CPU at rest, every project awake", rest["all"][1], app, seen.startswith("visible"))
+
+
+def measure(bin_dir, runs, only_projects=None):
     server = ThreadingHTTPServer(("127.0.0.1", 0), Model)
     threading.Thread(target=server.serve_forever, daemon=True).start()
     url = f"http://127.0.0.1:{server.server_port}"
@@ -304,6 +380,9 @@ def measure(bin_dir, runs):
         for program in ("hae", "hae-app"):  # the system looks at a new program at its first start, for seconds
             subprocess.run([bin_dir / program, "--version"], stdout=subprocess.DEVNULL, check=True,
                            env={"HOME": home, "HAE_NO_REAL_CLAUDE": "1"})
+    projects(bin_dir, url, only_projects or PROJECTS, keep)
+    if only_projects:
+        return results
 
     paints, readies, load, visible = [], [], 0, True
     for run in range(runs):
@@ -376,6 +455,7 @@ def main():
     parser = argparse.ArgumentParser(description="What the desktop app costs, against its budgets.")
     parser.add_argument("programs", nargs="?", type=Path, default=HERE.parent.parent / "target/release")
     parser.add_argument("--runs", type=int, default=8)
+    parser.add_argument("--projects", type=int, nargs="?", const=PROJECTS, metavar="N", help="only the rows of several projects at once")
     parser.add_argument("--self-test", action="store_true")
     args = parser.parse_args()
     if args.self_test:
@@ -383,10 +463,10 @@ def main():
     sys.stdout.reconfigure(line_buffering=True)
     signal.signal(signal.SIGTERM, lambda *_: sys.exit(143))  # stopped, it still closes its window
     print(f"{platform.platform()}, {os.cpu_count()} cores, load {os.getloadavg()[0]:.1f}")
-    results = measure(args.programs.resolve(), max(1, args.runs))
+    results = measure(args.programs.resolve(), max(1, args.runs), args.projects)
     print(f"\n{'':50} {'measured':>10} {'budget':>8}")
     verdicts = []
-    for name, (limit, unit) in BUDGETS.items():
+    for name, (limit, unit) in (PROJECT_BUDGETS if args.projects else BUDGETS | PROJECT_BUDGETS).items():
         value, load, seen = results[name]
         verdicts.append(judge(value, limit, load, seen) if MAC else "no budget on Linux yet")
         shown = "-" if value is None else f"{value:.2f}"

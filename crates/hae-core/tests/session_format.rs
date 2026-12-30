@@ -91,6 +91,28 @@ fn a_chat_with_went_back_is_written_as_format_3() {
     assert_eq!(store.list().unwrap().len(), 1);
 }
 
+/// SB0 (SIDEBAR.md §7.2): the line of a move is an additive key: the file stays 2, and a save keeps it.
+#[test]
+fn a_moved_chat_keeps_format_2_and_its_move() {
+    let (dir, store, file) = saved(0);
+    assert!(file.get("moved").is_none());
+    let mut session = store.load("ses_1").unwrap();
+    session.moved = Some(hae_protocol::wire::Moved {
+        after: 1,
+        name: "field-notes".into(),
+        path: "~/Documents/field-notes".into(),
+    });
+    store.save(&session).unwrap();
+    assert_eq!(store.load("ses_1").unwrap(), session);
+    let bytes = std::fs::read(dir.path().join("ses_1.json")).unwrap();
+    let file: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+    assert_eq!(file["format_version"], 2);
+    assert_eq!(
+        file["moved"],
+        serde_json::json!({"after": 1, "name": "field-notes", "path": "~/Documents/field-notes"})
+    );
+}
+
 /// A redo counts up too; whatever is saved after it, the file stays 3.
 #[test]
 fn format_3_stays_after_redo() {

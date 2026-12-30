@@ -26,7 +26,7 @@ Cada turno termina con una línea que escribe Haecceity, no el modelo:
 
 ## Declara tu propia verificación
 
-Una verificación es un comando que tiene que pasar cuando termina un turno. Haecceity lo ejecuta por su cuenta. Ponlo en tu [archivo de ajustes](settings.md):
+Una verificación es un comando que tiene que pasar cuando termina un turno. Haecceity lo ejecuta por su cuenta. Ponlo en **Settings › Checks**, o en tu [archivo de ajustes](settings.md):
 
 ```jsonc
 {

@@ -592,6 +592,15 @@ prompt line without its newline, and chosen output goes into the message box as 
 browser is opened after a yes on the page, and nothing asks at the server (where `hae serve` runs): who holds the page's token can
 open one. `hae serve` says so once a pairing in its own output, and `terminal.enabled: false` in the person's config switches them off.
 
+**The folder chooser** (SB6, 0.3.2; `crates/hae-host/src/folders.rs`). The home engine (the one with no project) gives a paired
+page in a browser the names of folders, one level a call (`folders/list`), and takes the folder a person chose (`places/open`,
+`places/found`). Only the home and its disks are walked; a place of keys, Haecceity's own and a browser's folders, a hidden folder and
+a link that leads to one are never named, and the answer for a refused folder is the same whether it is there or not. Every folder is
+judged again when it is opened (`hae_config::projects::Judge`), and opening one gives no trust. The chooser is there exactly where
+terminals are: a server with none offers nothing, and with `terminal.enabled` or `folders.browse` false a page opens only folders that
+have chats. The desktop app has the system's chooser and is refused all three. The names reach no model, chat, log or trace; each folder
+a page opens is said in the terminal of `hae serve`. Limits: 200 names, 10,000 entries, 2 seconds, two reads at once.
+
 **The desktop app** (DA1 to DA7, 0.3.2; `crates/hae-app`). `hae app` starts the program `hae-app`, which shows the same page in the
 system's web view and starts one engine a window, `hae serve --app`, on one end of a Unix socket pair given as its input and
 output (`hae-serve/src/app.rs`). Nothing listens and there is no token: the engine takes that connection for a person's front end
@@ -1163,6 +1172,7 @@ at most `stream_idle_timeout_ms` and 64 KiB, and the server's text kept in an er
 | `lsp.enabled` (false), `wait_ms` (5 000), `servers.<id>.{enabled, command, extensions, env, initialization}` | built-in table in `hae-lsp/src/servers.rs` | `hae-core/src/lsp.rs::Lsp::new`, `hae-lsp` |
 | `hooks.<id>` (`event`: `session_start`/`pre_tool`/`post_tool`/`turn_end`, `command`, `tools` (wildcards, tool events only; else a warning), `timeout_ms`, `enabled`) | `tools` every tool, 60 s, `enabled: true` | `hae-core/src/hooks.rs::Hooks`, `run.rs` (hook `impl Engine` block); project ids in `LoadedConfig::project_hooks` |
 | `terminal.enabled` | true | whether a paired page may open a shell of the person's account (§5 "Terminals in the page"); read at each `initialize`, so a change applies at once. `load.rs`: dropped from a project layer and a plugin; `HAE_CONFIG`, `HAE_CONFIG_CONTENT` and the CLI may only say `false` |
+| `folders.browse` | true | whether a paired page in a browser may walk the folders of this computer and open any as a project (§5 "The folder chooser"); false: only the folders with chats. `hae-host/src/folders.rs`; read at each `initialize` and each call. `load.rs`: the same rule as `terminal.enabled` |
 | `update.check` | true | whether Haecceity asks once a day for a newer version (§5 "New versions and updates"); `hae-host/src/update.rs`, `hae-serve/src/update.rs`; read at each `initialize`. `load.rs`: the same rule as `terminal.enabled`. `HAE_NO_UPDATE_CHECK` (any value that is not empty) and `CI` switch it off too |
 | `extensions.project` | true | `hae-config/src/load.rs::load` (false: no project markdown agents/commands, skill roots or plugins; project `hooks`, `skills.paths`, `plugins.paths` and project LSP `command`/`env` dropped; ignored in project layers) |
 | `skills.paths` | `[]` | `hae-config/src/load.rs::load` → `skills.rs::discover_skills` (extra skill roots after the built-in ones) |

@@ -196,6 +196,30 @@
     "update/start": {
       "params": "#/$defs/Empty",
       "result": "#/$defs/UpdateStartResult"
+    },
+    "places/list": {
+      "params": "#/$defs/Empty",
+      "result": "#/$defs/PlacesListResult"
+    },
+    "places/edit": {
+      "params": "#/$defs/PlacesEditParams",
+      "result": "#/$defs/Empty"
+    },
+    "places/open": {
+      "params": "#/$defs/PlacesOpenParams",
+      "result": "#/$defs/PlacesOpenResult"
+    },
+    "places/found": {
+      "params": "#/$defs/PlacesFoundParams",
+      "result": "#/$defs/Empty"
+    },
+    "folders/list": {
+      "params": "#/$defs/FoldersListParams",
+      "result": "#/$defs/FoldersListResult"
+    },
+    "session/move": {
+      "params": "#/$defs/SessionMoveParams",
+      "result": "#/$defs/Empty"
     }
   },
   "x-notifications": {
@@ -2107,6 +2131,27 @@
         "cached"
       ]
     },
+    "ChatState": {
+      "oneOf": [
+        {
+          "type": "string",
+          "enum": [
+            "running"
+          ]
+        },
+        {
+          "type": "string",
+          "const": "waiting",
+          "description": "An ask waits for the person."
+        },
+        {
+          "type": "string",
+          "const": "failed",
+          "description": "Its last turn failed; gone once the chat closes."
+        }
+      ],
+      "description": "The dot beside a chat in the sidebar (SIDEBAR.md §5.3)."
+    },
     "CheckRef": {
       "type": "object",
       "properties": {
@@ -2508,6 +2553,143 @@
       ],
       "description": "Something the turn did that the user asked to know about, independent of the class."
     },
+    "FolderRow": {
+      "type": "object",
+      "properties": {
+        "name": {
+          "type": "string"
+        },
+        "path": {
+          "type": "string"
+        },
+        "listed": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "The id of the project of the list that it is."
+        }
+      },
+      "required": [
+        "name",
+        "path"
+      ]
+    },
+    "FoldersInfo": {
+      "type": "object",
+      "properties": {
+        "machine": {
+          "type": "string",
+          "description": "The name of the machine Haecceity runs on, through `visible()`."
+        },
+        "browse": {
+          "type": "boolean",
+          "description": "False: `folders/list` answers `off`, and only a folder that has chats can be opened."
+        }
+      },
+      "required": [
+        "machine",
+        "browse"
+      ],
+      "description": "What the home engine tells a page in a browser about its folder chooser (SIDEBAR.md §6.3)."
+    },
+    "FoldersListParams": {
+      "type": "object",
+      "properties": {
+        "path": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "A `path` the host gave. Absent: the home. `/`: the machine, which is the home and its disks."
+        },
+        "text": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "Only the names that hold every word of it."
+        }
+      },
+      "description": "`folders/list`: the folders of one folder, never a walk."
+    },
+    "FoldersListResult": {
+      "type": "object",
+      "properties": {
+        "machine": {
+          "type": "string",
+          "description": "The machine's name, through `visible()`."
+        },
+        "at": {
+          "type": "string",
+          "description": "The folder shown."
+        },
+        "root": {
+          "type": "string",
+          "description": "The home or the disk `at` lies in, where the crumbs start (`/` is one step above it); `/`\nwhen `at` is `/`."
+        },
+        "names": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/FolderRow"
+          },
+          "description": "At most 200, sorted."
+        },
+        "more": {
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0,
+          "description": "How many more fit."
+        },
+        "many": {
+          "type": "boolean",
+          "description": "The folder holds more entries than are read: `more` is then \"many\"."
+        },
+        "why": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/FoldersWhy"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Why there is no list; `names` is then empty."
+        }
+      },
+      "required": [
+        "machine",
+        "at",
+        "root",
+        "names"
+      ],
+      "description": "Names of folders and nothing else (R14)."
+    },
+    "FoldersWhy": {
+      "oneOf": [
+        {
+          "type": "string",
+          "enum": [
+            "gone"
+          ]
+        },
+        {
+          "type": "string",
+          "const": "refused",
+          "description": "The system does not allow a look into it."
+        },
+        {
+          "type": "string",
+          "const": "slow",
+          "description": "The time is over."
+        },
+        {
+          "type": "string",
+          "const": "off",
+          "description": "`folders.browse: false`, or this server offers no terminal (R13)."
+        }
+      ]
+    },
     "Gap": {
       "oneOf": [
         {
@@ -2693,6 +2875,21 @@
             }
           ],
           "description": "0.3.2 (UPDATE.md §7.1): what is known of a newer version. Absent: an older host, a program\nthat is no release, a connection that is not a person's, or the check is off."
+        },
+        "no_project": {
+          "type": "boolean",
+          "description": "0.3.2 (SIDEBAR.md §3): the home engine, whose chats have no folder; `project` is then an\nempty folder of Haecceity's own and is not shown. It alone answers `places/*`."
+        },
+        "folders": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/FoldersInfo"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "0.3.2 (SIDEBAR.md §6.3): the folder chooser of a page in a browser. Absent: the desktop app,\nstdio, an engine with a project, or an older host."
         }
       },
       "required": [
@@ -3506,6 +3703,31 @@
         "models"
       ]
     },
+    "Moved": {
+      "type": "object",
+      "properties": {
+        "after": {
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0,
+          "description": "How many messages the chat had: the line \"Moved to …\" stands after them."
+        },
+        "name": {
+          "type": "string",
+          "description": "The project's name."
+        },
+        "path": {
+          "type": "string",
+          "description": "The project's folder, the home written `~`; shown through `visible()`."
+        }
+      },
+      "required": [
+        "after",
+        "name",
+        "path"
+      ],
+      "description": "Where a chat went ([`Snapshot::moved`]); the session file keeps the same."
+    },
     "Notification": {
       "type": "object",
       "properties": {
@@ -4259,6 +4481,330 @@
         "media_type"
       ],
       "description": "A picture of the chat, by reference: its bytes are a blob of the session\n(`<data_dir>/blobs/<session id>/<sha256>`). Also the shape of a tool result's\n`metadata.image`."
+    },
+    "PlaceChat": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "title": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "The one the person set, else what they typed first; through `visible()` and cut as\n`session/list` cuts it. Absent: neither."
+        },
+        "updated_ms": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0,
+          "description": "Milliseconds since the Unix epoch."
+        },
+        "created_ms": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        "place": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "The id of its project. Absent: a chat with no folder."
+        }
+      },
+      "required": [
+        "id",
+        "updated_ms",
+        "created_ms"
+      ],
+      "description": "All `places/list` says of a chat (R27): never a word of an answer, a tool or an attachment."
+    },
+    "PlaceEdit": {
+      "oneOf": [
+        {
+          "type": "string",
+          "enum": [
+            "up",
+            "down",
+            "fold",
+            "unfold"
+          ]
+        },
+        {
+          "type": "string",
+          "const": "off",
+          "description": "Off the list; the entry, its folder and its chats are kept."
+        },
+        {
+          "type": "string",
+          "const": "back",
+          "description": "The undo of `Off`: where it was."
+        }
+      ]
+    },
+    "PlaceFolder": {
+      "type": "object",
+      "properties": {
+        "name": {
+          "type": "string"
+        },
+        "path": {
+          "type": "string"
+        },
+        "chats": {
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0
+        }
+      },
+      "required": [
+        "name",
+        "path",
+        "chats"
+      ],
+      "description": "A folder with chats already that is no project of the list."
+    },
+    "PlaceKnown": {
+      "type": "object",
+      "properties": {
+        "nodes": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        "files": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        "sessions": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        }
+      },
+      "required": [
+        "nodes",
+        "files",
+        "sessions"
+      ],
+      "description": "\"9,412 things in this project: 812 files and 38 past sessions\"."
+    },
+    "PlaceProject": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "description": "Eight lowercase hex digits, given once."
+        },
+        "name": {
+          "type": "string",
+          "description": "The folder's own name."
+        },
+        "path": {
+          "type": "string"
+        },
+        "folded": {
+          "type": "boolean"
+        },
+        "gone": {
+          "type": "boolean",
+          "description": "The folder is not there: its chats can be read, and none can be started."
+        },
+        "known": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/PlaceKnown"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "What its map holds, when that is known without starting its engine."
+        }
+      },
+      "required": [
+        "id",
+        "name",
+        "path"
+      ],
+      "description": "One project of the list."
+    },
+    "PlacesEditParams": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "op": {
+          "$ref": "#/$defs/PlaceEdit"
+        }
+      },
+      "required": [
+        "id",
+        "op"
+      ],
+      "description": "`places/edit`: it names no folder (R11)."
+    },
+    "PlacesFoundParams": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "path": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "path"
+      ],
+      "description": "`places/found`, a page in a browser only: where the folder of a gone project is now."
+    },
+    "PlacesListResult": {
+      "type": "object",
+      "properties": {
+        "machine": {
+          "type": "string",
+          "description": "The machine's name, through `visible()`."
+        },
+        "home": {
+          "type": "string",
+          "description": "The home folder as shown: `~`."
+        },
+        "projects": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/PlaceProject"
+          },
+          "description": "In the order of the sidebar. A project taken off the list is not here, nor are its chats."
+        },
+        "chats": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/PlaceChat"
+          },
+          "description": "Newest first."
+        },
+        "folders": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/PlaceFolder"
+          },
+          "description": "Folders with chats already that are not on the list, for the chooser."
+        }
+      },
+      "required": [
+        "machine",
+        "home",
+        "projects",
+        "chats",
+        "folders"
+      ],
+      "description": "`places/list`: the projects of the sidebar and every chat of them (SIDEBAR.md §5.2, R27).\n\nIn this and the other `places/*` and `folders/list` types, a name or a path of the disk has the\ndisk's own characters, the home written `~`: the page sends it back as it came and shows it\nthrough `visible()` (R22). A name that is not UTF-8 is not sent."
+    },
+    "PlacesOpenParams": {
+      "type": "object",
+      "properties": {
+        "path": {
+          "type": "string",
+          "description": "A `path` the host gave ([`FolderRow`], [`PlaceFolder`]); judged again whatever it is (R2)."
+        },
+        "off": {
+          "type": "boolean",
+          "description": "Kept off the list: the folder is for a chat that moves, and `session/move` puts it on."
+        }
+      },
+      "required": [
+        "path"
+      ],
+      "description": "`places/open`, a page in a browser only: the folder becomes a project of the list, on top."
+    },
+    "PlacesOpenResult": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "id"
+      ],
+      "description": "The project's id; for a folder that is on the list already, the one it has."
+    },
+    "PlacesRefusal": {
+      "oneOf": [
+        {
+          "type": "string",
+          "enum": [
+            "too_many"
+          ]
+        },
+        {
+          "type": "string",
+          "const": "not_a_person",
+          "description": "Not a page a person drives."
+        },
+        {
+          "type": "string",
+          "const": "off",
+          "description": "The desktop app's engine, a server that offers no terminal, or `folders.browse: false`."
+        },
+        {
+          "type": "string",
+          "const": "home",
+          "description": "The home folder or a folder above it."
+        },
+        {
+          "type": "string",
+          "const": "keys",
+          "description": "A folder of keys, or one inside it."
+        },
+        {
+          "type": "string",
+          "const": "protected",
+          "description": "Haecceity's own folders, or a browser's."
+        },
+        {
+          "type": "string",
+          "const": "hidden",
+          "description": "A path with a hidden part."
+        },
+        {
+          "type": "string",
+          "const": "outside",
+          "description": "Not in the home or on a disk."
+        },
+        {
+          "type": "string",
+          "const": "gone",
+          "description": "Not there, said only of a folder that would have been allowed."
+        },
+        {
+          "type": "string",
+          "const": "listed",
+          "description": "A project of the list already."
+        },
+        {
+          "type": "string",
+          "const": "running",
+          "description": "A chat runs or waits."
+        },
+        {
+          "type": "string",
+          "const": "not_loose",
+          "description": "The chat is one of a project."
+        },
+        {
+          "type": "string",
+          "const": "not_here",
+          "description": "`session/open`: the chat is another place's (R26); `places/list` says whose."
+        }
+      ],
+      "description": "`data.reason` of the -32009 error a `places/*`, `folders/list` or `session/move` call, or the\n`session/open` of a chat of another place, is refused with."
     },
     "ProjectInfo": {
       "type": "object",
@@ -5072,6 +5618,23 @@
         "sessions"
       ]
     },
+    "SessionMoveParams": {
+      "type": "object",
+      "properties": {
+        "session": {
+          "type": "string"
+        },
+        "to": {
+          "type": "string",
+          "description": "The id of a project."
+        }
+      },
+      "required": [
+        "session",
+        "to"
+      ],
+      "description": "`session/move`: a chat with no folder goes to a project, once (SIDEBAR.md §4)."
+    },
     "SessionOpParams": {
       "type": "object",
       "properties": {
@@ -5289,6 +5852,17 @@
             "null"
           ],
           "description": "The slot that has this session open, if any."
+        },
+        "state": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ChatState"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "0.3.2: what a live chat does now. Absent: at rest, not live, or an older host."
         }
       },
       "required": [
@@ -7086,6 +7660,17 @@
             "$ref": "#/$defs/McpOffer"
           },
           "description": "0.3.2: the last `McpOffers` of each server that offers something, by its name."
+        },
+        "moved": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Moved"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "0.3.2: a chat that began with no folder and went to this project. Absent: it never moved."
         }
       },
       "required": [
@@ -7715,6 +8300,11 @@
           "type": "string",
           "const": "app",
           "description": "0.3.2: the desktop app's window, over the socket pair it made (`hae serve --app`): a\nperson's front end, without a token."
+        },
+        {
+          "type": "string",
+          "const": "behind",
+          "description": "0.3.2 (SIDEBAR.md §2.3): an engine behind `hae serve`, which checked the page's token and\nnames its pairing; a person's front end, never the app's."
         }
       ]
     },

@@ -1193,7 +1193,10 @@ say("end")
         }
     }
 
-    /// A supervisor that hangs: a call waits, and is answered as ever when it goes on.
+    /// A supervisor that hangs: a call waits, and is answered as ever when it goes on. `kill`
+    /// returns before the threads it stops have stopped, and one still running answers as ever
+    /// (CI run 19), so the program goes on only once each of them is stopped. Its `stat` files are
+    /// opened before that: reading them asks nobody.
     #[test]
     fn a_stopped_supervisor_makes_the_program_wait() {
         if !mechanism() {
@@ -1203,6 +1206,10 @@ say("end")
             CAN,
             r#"
 supervisor = os.getppid()
+tasks = "/proc/%d/task" % supervisor
+stats = [os.open(tasks + "/" + t + "/stat", os.O_RDONLY) for t in os.listdir(tasks)]
+def stopped():
+    return all(os.pread(f, 512, 0).rsplit(b") ", 1)[1][:1] == b"T" for f in stats)
 answers, tell = os.pipe()
 go, start = os.pipe()
 if os.fork() == 0:
@@ -1210,15 +1217,26 @@ if os.fork() == 0:
     os.write(tell, both().encode())
     os._exit(0)
 os.kill(supervisor, signal.SIGSTOP)
+end = time.time() + 10
+while not stopped() and time.time() < end: time.sleep(0.01)
+# The first thread and those that answer (`WORKERS`).
+all_stopped = len(stats) >= 5 and stopped()
 os.write(start, b"g")
 early = select.select([answers], [], [], 1.5)[0]
 os.kill(supervisor, signal.SIGCONT)
-print("early", early, "then", os.read(answers, 100).decode())
+print("stopped", all_stopped, "early", early, "then", os.read(answers, 100).decode())
 "#,
         ]
         .concat();
-        let out = Place::new().python(&script, &[]);
-        assert_eq!(text(&out), "early [] then open 1\n");
+        // Again and again: what depends on the scheduler shows on some runs only.
+        for round in 0..20 {
+            let out = Place::new().python(&script, &[]);
+            assert_eq!(
+                text(&out),
+                "stopped True early [] then open 1\n",
+                "round {round}"
+            );
+        }
     }
 
     /// 250 processes that open at the same time, half a hundred more that wait at a named pipe:

@@ -294,3 +294,13 @@ table.st-prov-t td:nth-child(2) {
     text-align: left;
   }
 }
+
+/* One model's sheet: an unset number says "The model's own". */
+[data-row^="tune-"] .st-num {
+  width: 144px;
+}
+
+/* The list under "One model's settings" takes the row's whole width. */
+.st-models {
+  grid-column: 1 / -1;
+}

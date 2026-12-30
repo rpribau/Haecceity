@@ -797,6 +797,17 @@ fn clear_and_export() {
 }
 
 #[test]
+fn a_lazy_index_opens_when_first_needed() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path().join("index");
+    let ix = LocalIndex::lazy(&dir, IndexLimits::default());
+    ix.flush();
+    assert!(!dir.exists(), "opened before it was needed");
+    assert!(ix.search(&q(&["anything"])).is_empty());
+    assert!(dir.exists());
+}
+
+#[test]
 fn records_commit_without_flush() {
     let tmp = tempfile::tempdir().unwrap();
     let ix = open(tmp.path());

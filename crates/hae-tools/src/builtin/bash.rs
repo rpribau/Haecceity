@@ -13,7 +13,7 @@ use serde::Deserialize;
 use serde_json::json;
 use tokio::io::{AsyncRead, AsyncReadExt};
 
-use crate::{Capture, Captured, Tool, ToolContext, ToolError, ToolOutput};
+use crate::{Capture, Captured, PermissionAsk, Tool, ToolContext, ToolError, ToolOutput};
 
 mod permission;
 
@@ -47,6 +47,10 @@ pub struct BashArgs {
     /// Clear, concise description of what this command does in 5-10 words
     pub description: Option<String>,
 }
+
+/// In the metadata of a command's ask, `false`: the folder it runs in was not asked about apart, so
+/// no rule or earlier yes for the command alone answers it.
+pub const FOLDER_ASKED: &str = "folder_asked";
 
 const DEFAULT_TIMEOUT_MS: u64 = 120_000;
 const MAX_METADATA_CHARS: usize = 30_000;
@@ -229,7 +233,14 @@ impl Tool for BashTool {
                     workdir.display()
                 )));
             }
-            super::check_external(&ctx, &workdir, true).await?;
+            // With no project the folder is judged beside the command, below (SIDEBAR.md R9), and the
+            // ask names where it really is.
+            let workdir = if ctx.no_project {
+                (workdir.canonicalize()).map_err(|e| super::io_error(&workdir, e))?
+            } else {
+                super::check_external(&ctx, &workdir, true).await?;
+                workdir
+            };
             let (patterns, always) = match permission::analyze(&args.command) {
                 Analysis::Ask { patterns, always } => (patterns, always),
                 // A heredoc the shell cannot close: refused unasked, as no pattern can force a
@@ -244,7 +255,14 @@ impl Tool for BashTool {
                     (patterns, false)
                 }
             };
-            if !patterns.is_empty() {
+            let folder = (ctx.no_project)
+                .then(|| super::external_ask(&ctx, &workdir, true))
+                .flatten();
+            if patterns.is_empty() {
+                if let Some(folder) = folder {
+                    ctx.permissions.ask(folder).await?;
+                }
+            } else {
                 let mut always: Vec<String> = if always {
                     patterns.iter().filter_map(|p| always_pattern(p)).collect()
                 } else {
@@ -254,10 +272,24 @@ impl Tool for BashTool {
                 let mut metadata =
                     json!({ "command": args.command, "description": args.description });
                 // T108-001: the gate reads the command's words from the folder it runs in.
-                if workdir != ctx.project_root {
+                if ctx.no_project || workdir != ctx.project_root {
                     metadata["workdir"] = workdir.to_string_lossy().into();
                 }
-                super::ask(&ctx, keys::BASH, patterns, always, metadata).await?;
+                let mut ask = PermissionAsk {
+                    permission: keys::BASH.to_owned(),
+                    patterns,
+                    always,
+                    metadata,
+                };
+                if let Some(folder) = folder {
+                    if ctx.permissions.would_ask(&folder)? && ctx.permissions.would_ask(&ask)? {
+                        // One question for both: it stays one whatever is allowed meanwhile.
+                        ask.metadata[FOLDER_ASKED] = false.into();
+                    } else {
+                        ctx.permissions.ask(folder).await?;
+                    }
+                }
+                ctx.permissions.ask(ask).await?;
             }
 
             let timeout_ms = args.timeout.unwrap_or(DEFAULT_TIMEOUT_MS);

@@ -305,6 +305,8 @@ impl Screen {
                     Some(var) => format!("key in {}", visible(var)),
                     None => "key in an env file".into(),
                 },
+                // A provider of your own that names no variable is used without a key.
+                None if p.key_vars.is_empty() => "no key saved".into(),
                 None => "needs a key".into(),
             };
             if self.setup.again && p.main && ready {

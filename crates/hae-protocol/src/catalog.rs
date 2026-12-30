@@ -155,6 +155,21 @@ pub struct SessionSummary {
     /// The slot that has this session open, if any.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub live_slot: Option<String>,
+    /// 0.3.2: what a live chat does now. Absent: at rest, not live, or an older host.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub state: Option<ChatState>,
+}
+
+/// The dot beside a chat in the sidebar (SIDEBAR.md §5.3).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+#[serde(rename_all = "snake_case")]
+pub enum ChatState {
+    /// An ask waits for the person.
+    Waiting,
+    Running,
+    /// Its last turn failed; gone once the chat closes.
+    Failed,
 }
 
 #[cfg(test)]
@@ -191,6 +206,7 @@ mod tests {
             model: "m".into(),
             first_prompt: None,
             live_slot: None,
+            state: None,
         };
         let value = serde_json::to_value(&session).unwrap();
         assert_eq!(

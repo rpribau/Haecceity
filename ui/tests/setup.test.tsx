@@ -477,7 +477,7 @@ describe("the set-up against the mock wire", () => {
 describe("Settings › Providers and keys, and the missing-key block", () => {
   it("a saved key: its date in words and no path, Replace opens its key step, Remove asks once", async () => {
     const mock = await connect({ ready: "all" }, { settings: { config: { settings: [{ key: "providers.openrouter", value: { dialect: "openai", base_url: "https://openrouter.ai/api/v1", api_key: { set: true, variable: "key file" } }, origin: "builtin", path: null, default: {} }] }, permissions: {} } });
-    const root = await mount(<Providers data={{ loaded: true, config: { settings: [{ key: "providers.openrouter", value: { dialect: "openai", base_url: "https://openrouter.ai/api/v1", api_key: { set: true, variable: "key file" } }, origin: "builtin", path: null }] } } as never} />);
+    const root = await mount(<Providers />);
     await settle(12);
     // ST6a (§9.2): the source in words; no file, no variable outside a provider's Details.
     expect(root.textContent).toContain("Saved here on 21 Dec.");

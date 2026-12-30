@@ -71,7 +71,7 @@ Sirve para el modelo, los modelos que se prueban después, el primer agente, el 
 
 ## Solo en el archivo
 
-La página muestra esto, pero no lo cambia: reglas, hooks, tus agentes y comandos, el comando de verificación, la dirección de un proveedor, las teclas de la terminal y apagar el aislamiento.
+La página muestra esto, pero no lo cambia: la dirección de un proveedor mientras hay una clave para él, las cabeceras de un proveedor, las variables y opciones de arranque de un servidor de lenguaje, la carpeta de donde se lee tu sesión de Claude, la forma de mensajes de Claude Code apagar el aislamiento y cómo se llega a una forja que tiene una variable con su token.
 
 ## Variables
 

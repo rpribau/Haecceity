@@ -4,7 +4,9 @@
 
 use std::collections::{BTreeMap, HashMap, VecDeque};
 
-use hae_protocol::wire::{McpOffer, PromptEcho, SeqEvent, Settings, Snapshot, UsageSnapshot};
+use hae_protocol::wire::{
+    McpOffer, Moved, PromptEcho, SeqEvent, Settings, Snapshot, UsageSnapshot,
+};
 use hae_protocol::{
     AgentEvent, McpStatus, Message, PermissionMode, PermissionReply, PermissionRequest,
     QueueChange, Todo, TrustEntry, Verdict,
@@ -12,8 +14,8 @@ use hae_protocol::{
 
 use crate::slots::Notice;
 
-/// The session file as the host reads it at an idle point: messages and title.
-pub(crate) type Reload<'a> = &'a dyn Fn(&str) -> Option<(Vec<Message>, Option<String>)>;
+/// The session file as the host reads it at an idle point.
+pub(crate) type Reload<'a> = &'a dyn Fn(&str) -> Option<hae_core::Session>;
 
 #[derive(Debug)]
 pub(crate) struct State {
@@ -27,6 +29,8 @@ pub(crate) struct State {
     pub(crate) mode: PermissionMode,
     pub(crate) busy: bool,
     pub(crate) history: Vec<Message>,
+    /// SIDEBAR.md §4: where the chat came from, as its file says.
+    pub(crate) moved: Option<Moved>,
     pub(crate) turn: Vec<SeqEvent>,
     /// Open asks, oldest first.
     pub(crate) pending: Vec<PermissionRequest>,
@@ -58,6 +62,7 @@ impl State {
             mode,
             busy: false,
             history,
+            moved: None,
             turn: Vec::new(),
             pending: Vec::new(),
             resolved: HashMap::new(),
@@ -224,6 +229,7 @@ impl State {
                 self.title.clone_from(title);
                 self.renamed = None;
                 self.history.clone_from(messages);
+                self.moved = reload(session_id).and_then(|s| s.moved);
                 self.turn.clear();
                 self.pending.clear();
                 self.prompts.retain(|(_, started)| !*started);
@@ -274,9 +280,10 @@ impl State {
 
     /// An idle point (WIRE §5.1): the session file becomes `history`, `turn` starts empty.
     fn idle(&mut self, _seq: u64, reload: Reload<'_>) {
-        if let Some((messages, title)) = reload(&self.session_id) {
-            self.history = messages;
-            self.title = self.title_over(title);
+        if let Some(saved) = reload(&self.session_id) {
+            self.history = saved.messages;
+            self.moved = saved.moved;
+            self.title = self.title_over(saved.title);
         }
         self.turn.clear();
     }
@@ -322,6 +329,11 @@ impl State {
             verdict: self.verdict.clone(),
             prompts: self.prompts.iter().map(|(p, _)| p.clone()).collect(),
             offers: self.offers.clone(),
+            // The person may have gone back to before the move: its line then ends the chat.
+            moved: self.moved.clone().map(|m| Moved {
+                after: m.after.min(self.history.len() as u32),
+                ..m
+            }),
         }
     }
 }
@@ -379,7 +391,13 @@ mod tests {
     #[test]
     fn deltas_merge_pending_clears_and_idle_reloads() {
         let file = vec![Message::user("hi")];
-        let reload = |_: &str| Some((file.clone(), Some("t".to_owned())));
+        let reload = |_: &str| {
+            Some(hae_core::Session {
+                messages: file.clone(),
+                title: Some("t".to_owned()),
+                ..Default::default()
+            })
+        };
         let mut s = State::new("s".into(), PermissionMode::Manual, Vec::new());
         let text = |t: &str| AgentEvent::TextDelta { text: t.into() };
         s.apply(&ev(1, AgentEvent::TurnStarted), &reload);

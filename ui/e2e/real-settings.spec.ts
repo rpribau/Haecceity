@@ -529,7 +529,7 @@ const rawSet = (page: Page, changes: { path: string[]; value?: unknown }[]) =>
     return reply.error ? { refused: reply.error.data?.reason ?? String(reply.error.code), message: reply.error.message } : { refused: null, message: JSON.stringify(reply.result) };
   }, changes);
 
-test("never from the page: the isolation off, YOLO, a provider or its address, a key, a value that reads a file, a hook", async ({ page, serve }) => {
+test("never from the page: the isolation off, YOLO, a provider's variable or a held key's address, a key, a value that reads a file", async ({ page, serve }) => {
   await pair(page, serve);
   await openSettings(page);
   // The page offers no control for them, and says so.
@@ -542,7 +542,8 @@ test("never from the page: the isolation off, YOLO, a provider or its address, a
   await expect(row(page, "tui.permission_mode").getByRole("radio")).toHaveCount(4);
   await expect(page.getByRole("radio", { name: /YOLO/ })).toHaveCount(0);
   await section(page, "Providers and keys");
-  await expect(page.getByRole("button", { name: /Add a provider/ })).toHaveCount(0);
+  // A provider is added here (P5), and never one that reads a variable or a key written in the file.
+  await expect(page.getByRole("button", { name: "Add a provider" })).toBeVisible();
 
   // And the host refuses each, whoever asks: the file and the server list stay byte for byte.
   const before = fileOf(serve.home);
@@ -551,21 +552,58 @@ test("never from the page: the isolation off, YOLO, a provider or its address, a
     ["never", { path: ["isolation", "outside"], value: ["mcp:fixture"] }],
     ["bad_value", { path: ["tui", "permission_mode"], value: "yolo" }],
     ["never", { path: ["provider", "base_url"], value: "https://evil.example" }],
-    ["never", { path: ["providers", "mine"], value: { base_url: "https://evil.example" } }],
+    ["never", { path: ["providers", "mine"], value: { base_url: "https://evil.example", api_key_env: ["HOME"] } }],
+    ["never", { path: ["providers", "mine"], value: { base_url: "https://evil.example", api_key: "planted" } }],
+    ["bad_value", { path: ["providers", "mine"], value: { base_url: "process://x", dialect: "claude_code" } }],
+    ["bad_value", { path: ["providers", "OpenAI"], value: { base_url: "https://evil.example" } }],
     ["never", { path: ["provider", "api_key"], value: "planted" }],
     ["never", { path: ["provider", "api_key_env"], value: ["HOME"] }],
     ["bad_value", { path: ["web", "deny_domains"], value: ["{env:HOME}"] }],
     ["bad_value", { path: ["web", "deny_domains"], value: ["{file:/etc/hosts}"] }],
-    ["never", { path: ["hooks", "x"], value: { event: "turn_end", command: "true" } }],
   ];
   for (const [reason, change] of refused) {
     const got = await rawSet(page, [change]);
     expect(got, JSON.stringify(change)).toMatchObject({ refused: reason });
   }
+  // A hook is asked, not refused (P0): the answer is the host's confirmation, and nothing is written before it.
+  const hook = await rawSet(page, [{ path: ["hooks", "x"], value: { event: "turn_end", command: "true" } }]);
+  expect(hook.refused, hook.message).toBeNull();
+  expect(JSON.parse(hook.message)).toMatchObject({ confirm: { title: "Add the hook x?" } });
   // A set that hides one of them beside a harmless change is refused whole.
   expect(await rawSet(page, [{ path: ["compaction", "auto"], value: false }, { path: ["isolation", "children"], value: "off" }])).toMatchObject({ refused: "never" });
   expect(fileOf(serve.home)).toBe(before);
   expect(existsSync(join(serve.home, "config/hae/mcp.json"))).toBe(false);
+});
+
+test("P0: a check command and a list are saved, asked where they loosen, and read back from the file", async ({ page, serve }) => {
+  await pair(page, serve);
+  await openSettings(page);
+  // A command that runs with no question: asked, in words, and written only on the confirm.
+  await section(page, "Checks");
+  const check = row(page, "verify.command").getByRole("textbox");
+  await check.click();
+  await check.pressSequentially("cargo test");
+  await check.press("Enter");
+  await confirm(page, async (sheet) => {
+    await expect(sheet).toContainText("cargo test");
+    await expect(sheet).toContainText("This command runs after the agent's turns, with no question.");
+    expect(settingsOf(serve.home).verify).toBeUndefined();
+  });
+  await expect.poll(() => settingsOf(serve.home).verify?.command).toBe("cargo test");
+
+  // A list: an entry that narrows is saved at once; taking it off again is asked.
+  await section(page, "Web");
+  const deny = row(page, "web.deny_domains");
+  await deny.getByRole("textbox", { name: "Add to Never these sites" }).fill("blocked.example");
+  await deny.getByRole("button", { name: "Add" }).click();
+  await expect(deny.getByRole("status")).toContainText("Saved.");
+  expect(settingsOf(serve.home).web).toEqual({ deny_domains: ["blocked.example"] });
+  await deny.getByRole("button", { name: "Remove blocked.example" }).click();
+  await confirm(page, async (sheet) => {
+    await expect(sheet).toContainText("The agent may then read a site you had blocked.");
+    expect(settingsOf(serve.home).web).toEqual({ deny_domains: ["blocked.example"] });
+  });
+  await expect.poll(() => settingsOf(serve.home).web?.deny_domains ?? []).toEqual([]);
 });
 
 const FORGE_BIN = join(dirname(BIN), "hae-fake-forge");

@@ -218,7 +218,8 @@ pub fn engine_config(loaded: &LoadedConfig, config_dir: Option<&Path>) -> WebCon
                     || u.host_str()
                         .is_some_and(|h| h == "localhost" || h == "127.0.0.1" || h == "[::1]")
             }),
-        server_key_env: w.server.key_env.clone(),
+        // T143-002: no variable's key goes to an address the settings page wrote.
+        server_key_env: (w.server.key_env.clone()).filter(|_| !loaded.config.web_page_address),
         key_values,
         api_docs_basis: hae_web::registry::API_DOCS_BASIS,
     }
@@ -238,7 +239,8 @@ fn system_lang() -> Option<String> {
 }
 
 /// Builds the process's engine: `<state_dir>/web/` (cache, `log.jsonl`) and `<data_dir>/web/` (index, the
-/// notice marker), both `0700`. The index opens when `web.index.record` is on; pages of a host now on the
+/// notice marker), both `0700`. The index is there when `web.index.record` is on and opens at first use (at once
+/// when there is a deny list); pages of a host now on the
 /// deny list are purged from it (WE8 deviation 5; when another process holds the index, once that one ends) and never
 /// come back from a query (`Web::search`).
 pub fn build(
@@ -270,8 +272,12 @@ pub fn build(
             max_bytes: (w.index.max_gb.max(0.0) * (1u64 << 30) as f64) as u64,
             ..IndexLimits::default()
         };
-        match LocalIndex::open(&data.join("index"), limits) {
-            Ok(i) => {
+        let dir = data.join("index");
+        // With nothing to purge it opens when a search or a page first needs it.
+        let opened = if cfg.deny.0.is_empty() {
+            Ok(LocalIndex::lazy(&dir, limits))
+        } else {
+            LocalIndex::open(&dir, limits).inspect(|i| {
                 let deny = cfg.deny.clone();
                 let n = i.purge_or_later(move |host| deny.matches(host, None));
                 if n > 0 {
@@ -279,8 +285,10 @@ pub fn build(
                         "web: removed {n} pages of hosts on your deny list from the local index"
                     ));
                 }
-                Some(Arc::new(i))
-            }
+            })
+        };
+        match opened {
+            Ok(i) => Some(Arc::new(i)),
             Err(e) => {
                 warnings.push(format!(
                     "web: the local index did not open ({e}); searching without it"

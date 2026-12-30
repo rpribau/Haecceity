@@ -35,6 +35,8 @@ Un chat en espera se queda en `/team` hasta que lo publicas. No lo puedes descar
 
 **Settings › Team and forges › At the end of a session** tiene tres opciones: preguntar, publicar sin preguntar y nunca. Con la segunda no ves el registro antes de que salga, y git lo conserva. Solo tú puedes cambiar este ajuste. Un líder no puede.
 
+En **More**, en la misma sección, están cada cuánto Haecceity busca novedades, cuándo termina una sesión o se estanca una tarjeta, cuánto se guardan los detalles, y los límites de las directivas y del repositorio del equipo.
+
 ## El tablero
 
 **Board** muestra los issues y pull requests de los repositorios del equipo en cinco columnas. `/kanban` muestra los del proyecto en el que estás, y `/kanban --all` todos.

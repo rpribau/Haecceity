@@ -9,15 +9,17 @@ import { useEffect, useRef, useState, type ReactNode } from "react";
 import type { PermissionMode, PermissionReply, PermissionRequest } from "../gen";
 import { Diff } from "../render/Diff";
 import { Icon } from "../icons/Icon";
-import { app, cardWords, MODE_WORDS, modeCycle, toast } from "../state/app";
+import { app, cardWords, MODE_WORDS, toast } from "../state/app";
 import { askKind, askRuns, markMine, metaText, pages, questionOptions, refusalText } from "../state/dialogs";
 import { fillEditor } from "../state/attach";
+import { commandPlace, folderWords, home, HOME_WORDS, notKept } from "../state/home";
+import { places } from "../state/places";
 import { SERVER_PROMPT, type CardProposed } from "../state/slot";
 import { slot, useStore } from "../state/store";
 import { controller } from "../start";
 import { visible, visibleLines } from "../text/visible";
 import type { AskSlotProps } from "../views/places";
-import { MODE_NAMES } from "../views/Composer";
+import { MODE_NAMES, modesHere } from "../views/Composer";
 import { trustedOk } from "./gesture";
 import { More, useBox, useWhole } from "./whole";
 
@@ -276,7 +278,10 @@ function PermissionAsk({ request, total, reason, offline }: { request: Permissio
   const [denying, setDenying] = useState(false);
   const diff = metaText(request, "diff");
   const permission = visible(request.permission);
-  const patterns = request.patterns.map((p) => visible(p));
+  useStore(places, (s) => s.noFolder);
+  useStore(home, (s) => s.path);
+  const asked = folderWords(request);
+  const patterns = asked?.folder ? [visible(asked.folder)] : request.patterns.map((p) => visible(p));
   // T44-001: everything that runs is on the card, whole. A bash command its patterns do not cover (a heredoc, code
   // fed to an interpreter) replaces them in the box; any other ask draws the command or arguments under its own.
   const runs = askRuns(request);
@@ -291,7 +296,9 @@ function PermissionAsk({ request, total, reason, offline }: { request: Permissio
   // WE12 (WEB-ENGINE.md §1.5): the hosts a web search plan contacts, as the TUI's `contacts:` line.
   const listed = request.metadata && typeof request.metadata === "object" && !Array.isArray(request.metadata) ? request.metadata.hosts : null;
   const hosts = request.permission === "web_search" && Array.isArray(listed) ? listed.filter((h): h is string => typeof h === "string") : [];
+  const place = commandPlace(request);
   const facts = [
+    asked?.file && `For ${visible(asked.file)}`,
     cwd && `In ${visible(cwd)}`,
     hosts.length > 0 && `contacts: ${hosts.map(visible).join(", ")}`,
     ...(["url", "server", "source"] as const).map((k) => metaText(request, k)).filter((v): v is string => !!v).map(visible),
@@ -312,7 +319,7 @@ function PermissionAsk({ request, total, reason, offline }: { request: Permissio
   return (
     <Frame request={request}>
       <FromChild request={request} />
-      <Head id={id} title={TITLE[request.permission] ?? `Allow ${permission}?`} note={waitingNote(0, total)} />
+      <Head id={id} title={asked?.title ?? TITLE[request.permission] ?? `Allow ${permission}?`} note={waitingNote(0, total)} />
       {/* T45-023: the agent's words are quoted (a ruled blockquote), so they cannot pass for the card's own lines. */}
       {reason && <blockquote className="ask-ctx ask-quote">{visible(reason)}</blockquote>}
       {shown.length > 0 && (
@@ -337,6 +344,9 @@ function PermissionAsk({ request, total, reason, offline }: { request: Permissio
       {more("runs", runsBox)}
       {diff && <Diff diff={diff} path={patterns[0]} full box={diffBox} />}
       {more("diff", diffBox)}
+      {notKept(request) && <p className="ask-meta">{HOME_WORDS.edit}</p>}
+      {place && <p className="ask-meta">{visible(place)}</p>}
+      {asked?.once && <p className="ask-meta">{asked.once}</p>}
       {because && <p className="ask-meta ask-because">{visibleLines(because)}</p>}
       {written && <p className="ask-meta ask-written">{visibleLines(written)}</p>}
       {facts.length > 0 && <p className="ask-meta">{facts.join(" · ")}</p>}
@@ -357,7 +367,7 @@ function PermissionAsk({ request, total, reason, offline }: { request: Permissio
         )}
         {request.always.length > 0 && (
           <Act className="btn ask-btn secondary" disabled={busy || !whole.whole} offline={offline} {...held} onAct={() => send({ reply: { type: "always" } })}>
-            Allow <code>{request.always.map((a) => visible(a)).join(", ")}</code> {request.child ? "for this subagent" : "for this chat"}
+            Allow <code>{asked?.folder ? visible(asked.folder) : request.always.map((a) => visible(a)).join(", ")}</code> {request.child ? "for this subagent" : "for this chat"}
           </Act>
         )}
         <Act className="btn ask-btn primary" disabled={busy || !whole.whole} offline={offline} aria-busy={busy} {...held} onAct={() => send({ reply: { type: "once" } })}>
@@ -482,11 +492,13 @@ const THEN: Partial<Record<PermissionMode, string>> = { manual: "Ask each time",
 function PlanAsk({ request, total, offline }: { request: PermissionRequest; total: number; offline: boolean }) {
   const { send, busy, error } = useAnswer(request);
   const yolo = useStore(app, (s) => s.yoloAllowed);
-  const [then, setThen] = useState<PermissionMode>("accept-edits");
+  const noFolder = useStore(places, (s) => s.noFolder);
+  const [picked, setThen] = useState<PermissionMode>("accept-edits");
   const [feedback, setFeedback] = useState(false);
   const plan = metaText(request, "plan") ?? "";
   const steps = planSteps(plan);
-  const modes = modeCycle(yolo).filter((m) => THEN[m]);
+  const modes = modesHere(yolo, noFolder).filter((m) => THEN[m]);
+  const then = modes.includes(picked) ? picked : "manual";
   const id = `ask-${request.id}`;
   // T44-011: the step list only when it holds every word; otherwise the plan's own text, so nothing the model will
   // read is hidden (markdown renders comments, HTML and unused link definitions as nothing). T44-012: its box is read
@@ -534,28 +546,30 @@ function PlanAsk({ request, total, offline }: { request: PermissionRequest; tota
           {error}
         </p>
       )}
-      <div className="ask-actions">
-        <span className="ask-seg-label" id={`${id}-then`}>
-          Then
-        </span>
-        <div className="ask-seg" role="radiogroup" aria-labelledby={`${id}-then`}>
-          {modes.map((m, i) => (
-            <button
-              key={m}
-              type="button"
-              role="radio"
-              data-mode={m}
-              aria-checked={m === then}
-              tabIndex={m === then ? 0 : -1}
-              title={MODE_WORDS[m].line}
-              onClick={() => setThen(m)}
-              onKeyDown={(e) => move(e, i)}
-            >
-              {THEN[m]}
-            </button>
-          ))}
+      {modes.length > 1 && (
+        <div className="ask-actions">
+          <span className="ask-seg-label" id={`${id}-then`}>
+            Then
+          </span>
+          <div className="ask-seg" role="radiogroup" aria-labelledby={`${id}-then`}>
+            {modes.map((m, i) => (
+              <button
+                key={m}
+                type="button"
+                role="radio"
+                data-mode={m}
+                aria-checked={m === then}
+                tabIndex={m === then ? 0 : -1}
+                title={MODE_WORDS[m].line}
+                onClick={() => setThen(m)}
+                onKeyDown={(e) => move(e, i)}
+              >
+                {THEN[m]}
+              </button>
+            ))}
+          </div>
         </div>
-      </div>
+      )}
       <div className="ask-actions">
         <Act className="btn ask-btn quiet" disabled={busy} offline={offline} aria-expanded={feedback} onAct={() => setFeedback(true)}>
           Keep planning…
@@ -652,8 +666,9 @@ export function askSummary(request: PermissionRequest): string {
   if (kind === "question") return visible(metaText(request, "question") ?? "a question");
   if (kind === "plan") return "a plan to review";
   if (request.permission === SERVER_PROMPT) return serverTitle(request).replace(/^T/, "t");
-  const what = request.patterns[0] ?? request.permission;
-  return `${(TITLE[request.permission] ?? `allow ${request.permission}`).replace(/\?$/, "").replace(/^\w/, (c) => c.toLowerCase())}: ${visible(what).slice(0, 120)}`;
+  const asked = folderWords(request);
+  const what = asked?.folder ?? request.patterns[0] ?? request.permission;
+  return `${(asked?.title ?? TITLE[request.permission] ?? `allow ${request.permission}`).replace(/\?$/, "").replace(/^\w/, (c) => c.toLowerCase())}: ${visible(what).slice(0, 120)}`;
 }
 
 // Asks already announced in this page: a remount (the transcript's window moving) does not say it again.

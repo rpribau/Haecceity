@@ -157,6 +157,10 @@ impl Config {
             }
         }
         config.foreign_base_url = self.foreign_base_urls.contains(id);
+        config.page_address = self.page_addresses.contains(id);
+        config.optional_key = builtin.is_none()
+            && config.dialect != Dialect::ClaudeCode
+            && entry.is_some_and(|e| e.api_key_env.is_none());
         Some(config)
     }
 
@@ -308,6 +312,16 @@ mod tests {
             Dialect::AnthropicMessages
         );
         assert!(c.provider_config("nope").is_none());
+        // A provider of your own that names no variable takes a saved key; `[]` takes none, and a
+        // built-in keeps its own rule.
+        assert!(!acme.optional_key);
+        let own = config(serde_json::json!({"providers": {
+            "lab": {"base_url": "https://lab.test/v1"},
+            "none": {"base_url": "https://none.test/v1", "api_key_env": []},
+        }}));
+        assert!(own.provider_config("lab").unwrap().takes_key());
+        assert!(!own.provider_config("none").unwrap().takes_key());
+        assert!(!own.provider_config("ollama").unwrap().takes_key());
         let names = c.provider_key_names();
         for n in [
             "NVIDIA_API_KEY",

@@ -14,6 +14,7 @@ use hae_protocol::wire::ProjectInfo;
 use tokio::io::AsyncBufReadExt;
 
 use crate::app::Channel;
+pub use crate::mux::Parent;
 use crate::term::{self, Terminals};
 use crate::{Options, Server, bind, bind_first, serve, stdio::serve_stdio};
 
@@ -25,6 +26,8 @@ pub struct RunOptions {
     pub stdio: bool,
     /// `--app`: the desktop app's engine, on this channel.
     pub app: Option<Channel>,
+    /// `--parent`: that channel carries several pages (SIDEBAR.md §2.3).
+    pub parent: Option<Parent>,
     /// `--yolo` passed the binary's checks.
     pub yolo_allowed: bool,
     /// `--permission-mode`.
@@ -61,11 +64,14 @@ pub async fn run(host: Host, opts: RunOptions) -> u8 {
     };
     let project = ProjectInfo {
         root: root.display().to_string(),
-        name: root.file_name().map_or_else(
-            || root.display().to_string(),
-            |n| n.to_string_lossy().into_owned(),
-        ),
+        name: match root.file_name() {
+            // SIDEBAR.md §3: its folder is Haecceity's own and is not shown.
+            _ if host.is_home() => "~".to_owned(),
+            Some(name) => name.to_string_lossy().into_owned(),
+            None => root.display().to_string(),
+        },
     };
+    let gone = host.is_gone();
     let shell_settings = term::Settings::new(&host, std::env::vars_os());
     let slots = Slots::new(
         Arc::new(host),
@@ -73,6 +79,7 @@ pub async fn run(host: Host, opts: RunOptions) -> u8 {
             max_live: opts.max_sessions as usize,
             yolo_allowed: opts.yolo_allowed,
             start_mode: opts.start_mode,
+            under_parent: opts.parent.is_some(),
             ..SlotsConfig::default()
         },
     );
@@ -103,11 +110,12 @@ pub async fn run(host: Host, opts: RunOptions) -> u8 {
         if let Some(line) = &isolation {
             eprintln!("{line}");
         }
-        let terminals = terminals_for(shell_settings, None);
+        // SIDEBAR.md R17: no terminal where the project's folder is not there.
+        let terminals = terminals_for(shell_settings, None).filter(|_| !gone);
         let server = Server::with_terminals(options, notice, slots.clone(), terminals.clone());
         // The window closed or died, or Ctrl+C: the same end, every chat saved.
         let result = tokio::select! {
-            served = channel.serve(server) => served,
+            served = channel.serve(server, opts.parent) => served,
             _ = tokio::signal::ctrl_c() => Ok(()),
         };
         stop(&slots, terminals.as_deref()).await;

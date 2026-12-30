@@ -820,7 +820,7 @@ async fn t89_the_start_up_lines_name_exactly_the_outside_programs_not_found() {
     let home = p.home.path().canonicalize().unwrap();
     let bin = home.join("bin");
     std::fs::create_dir_all(&bin).unwrap();
-    std::fs::copy(mcp_fixture(), bin.join("t89-srv")).unwrap();
+    hae_testkit::copy_program(mcp_fixture(), bin.join("t89-srv")).unwrap();
     hae_testkit::write_program(&bin.join("t89-fmt"), "#!/bin/sh\ntrue\n").unwrap();
     let own_path = format!("{}:/usr/bin:/bin", bin.display());
     let server = MockNvidia::start(vec![answer("done"), answer("done")]).await;

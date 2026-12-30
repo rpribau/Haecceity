@@ -113,6 +113,13 @@ pub trait PermissionGate: Send + Sync {
         hae_config::child::EnvReads::Allowed(Vec::new())
     }
 
+    /// Whether [`Self::ask`] would put this request to the person as the rules are now; `Err` where
+    /// they deny it. Nothing is asked. A gate without rules says no, so nothing is left unasked for
+    /// its sake.
+    fn would_ask(&self, _request: &PermissionAsk) -> Result<bool, ToolError> {
+        Ok(false)
+    }
+
     /// Asked with [`Self::ask`]'s `read` request before an error quotes a file the call opened
     /// for something else (T95-001); an ordinary file raises no question. The engine's gate judges
     /// it; a gate without rules has nothing to say.
@@ -141,6 +148,9 @@ pub struct ToolContext {
     pub project_root: PathBuf,
     /// Base for relative paths and the default `bash` workdir.
     pub cwd: PathBuf,
+    /// A chat with no folder (SIDEBAR.md §3): `project_root` is Haecceity's own empty folder, `cwd`
+    /// the home. Every folder is outside, and nothing walks the whole home.
+    pub no_project: bool,
     pub cancel: CancellationToken,
     pub permissions: Arc<dyn PermissionGate>,
     /// The session todo list (`todowrite` replaces it; core emits `TodosUpdated`).

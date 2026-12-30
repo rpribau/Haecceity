@@ -33,7 +33,7 @@ Uno bueno es una página de datos que el código no muestra:
 
 También puedes tener uno en una subcarpeta. Se lee cuando inicias Haecceity dentro de ella. Haecceity no lee `CLAUDE.md`.
 
-Para cargar otros archivos, nómbralos en tu archivo de ajustes. No acepta direcciones web:
+Para cargar otros archivos, agrégalos en **Settings › Memory and context › More instruction files**, o nómbralos en tu archivo de ajustes. Son archivos dentro del proyecto. No acepta direcciones web:
 
 ```jsonc
 { "instructions": ["docs/style.md"] }

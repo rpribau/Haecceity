@@ -28,15 +28,22 @@ export interface Running {
   terminals: number;
   /** An ask waits for the person. */
   waiting: boolean;
+  /** Where a turn runs, when the window carries several places. */
+  places?: string[];
 }
 
+/** One of the page's verbs, to the window. */
+export const say = (message: string): void => ipc?.postMessage(message);
+
 let said = "";
+/** A new engine: what runs is told again even if it is the same. */
+export const freshRunning = (): void => void (said = "");
 /** Tells the window what runs, when it changed. */
 export function sayRunning(now: Running): void {
   const message = `s${JSON.stringify(now)}`;
   if (message === said) return;
   said = message;
-  ipc?.postMessage(message);
+  say(message);
 }
 
 /** The window keeps the theme: the page's own store ends with it. */
@@ -46,10 +53,11 @@ export const keepTheme = (theme: "system" | "dark" | "light"): void => ipc?.post
  * runs is asked about first, but for the turns here that the person was `told` stop (UPDATE.md §5.4). */
 export const openAgain = (told: boolean): void => ipc?.postMessage(told ? "utold" : "u");
 
-/** The person asks for the engine again; false: the window did not start one. */
-export const startEngine = (): Promise<boolean> =>
-  fetch("/start", { method: "POST" }).then(
-    (r) => r.status === 204,
+/** The person asks for the engine again, or a place's; false: the window did not start one. A place's may run already
+ * (409): another window of the app asked first. */
+export const startEngine = (place?: string): Promise<boolean> =>
+  fetch(place ? `/start?p=${place}` : "/start", { method: "POST" }).then(
+    (r) => r.status === 204 || (!!place && r.status === 409),
     () => false,
   );
 
@@ -83,47 +91,48 @@ export interface AppSocketDeps {
   unread(): void;
 }
 
-/** What stands for the WebSocket: lines out by `ipc`, lines in by asking `/rx`, one request at a time. */
+/** Asks the window for lines, one request at a time, until they end (null: until `alive` says no). */
+export async function listen(deps: AppSocketDeps, line: (l: string) => void, alive: () => boolean): Promise<End | null> {
+  for (;;) {
+    try {
+      const answer = await fetch("/rx");
+      if (answer.headers.get("x-hae-shell") === "unread") deps.unread();
+      const body = await answer.text();
+      if (answer.status !== 200) return readEnd(body);
+      for (const l of body.split("\n")) if (l && alive()) line(l);
+      if (!alive()) return null;
+      await settled();
+      deps.after();
+    } catch {
+      return { end: "stopped", detail: "" }; // the window did not answer: the same to the person
+    }
+  }
+}
+
+/** What stands for the WebSocket: lines out by `ipc`, lines in by asking `/rx`. */
 export const appSocket =
   (deps: AppSocketDeps): SocketFactory =>
   () => {
-    said = "";
+    freshRunning();
     const socket: SocketLike & { readyState: number } = {
       readyState: 0,
-      send: (line) => ipc?.postMessage(`w${line}`),
+      send: (line) => say(`w${line}`),
       close: () => void (socket.readyState = 3),
       onopen: null,
       onmessage: null,
       onclose: null,
       onerror: null,
     };
-    const listen = async () => {
+    const run = async () => {
       socket.readyState = 1;
       socket.onopen?.({});
-      for (;;) {
-        let end: End = { end: "stopped", detail: "" };
-        try {
-          const answer = await fetch("/rx");
-          if (answer.headers.get("x-hae-shell") === "unread") deps.unread();
-          const body = await answer.text();
-          if (answer.status === 200) {
-            for (const line of body.split("\n")) if (line && socket.readyState === 1) socket.onmessage?.({ data: line });
-            if (socket.readyState !== 1) return;
-            await settled();
-            deps.after();
-            continue;
-          }
-          end = readEnd(body);
-        } catch {
-          // the window did not answer: the same to the person
-        }
-        socket.readyState = 3;
-        socket.onclose?.({ code: 1006, end });
-        deps.after();
-        return;
-      }
+      const end = await listen(deps, (l) => socket.onmessage?.({ data: l }), () => socket.readyState === 1);
+      if (!end) return;
+      socket.readyState = 3;
+      socket.onclose?.({ code: 1006, end });
+      deps.after();
     };
-    queueMicrotask(() => void listen());
+    queueMicrotask(() => void run());
     return socket;
   };
 

@@ -652,3 +652,37 @@ async fn an_engine_of_the_set_up_host_saves_the_model() {
     let written = std::fs::read_to_string(&file).unwrap();
     assert!(written.contains(model), "{text}\n{written}");
 }
+
+/// P5: the page adds and removes providers, so every one of your own is a row, with a key or not.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_provider_with_no_key_is_listed() {
+    let fx = Fx::new();
+    let host = fx.host(
+        quiet(json!({"model": "lab/m1", "providers": {
+            "lab": {"base_url": "http://127.0.0.1:9/v1"},
+            "open": {"base_url": "http://127.0.0.1:9/v1", "api_key_env": []},
+        }})),
+        &[],
+    );
+    let row = |s: &hae_protocol::wire::SetupStatusResult, id: &str| {
+        s.providers.iter().find(|p| p.id == id).unwrap().clone()
+    };
+    let s = setup::state(&host);
+    assert_eq!(row(&s, "open").key, SetupKeyState::NotNeeded);
+    // One that may hold a key and has none is used without it: no set-up is asked for.
+    let lab = row(&s, "lab");
+    assert_eq!((lab.key, lab.key_source), (SetupKeyState::NotSet, None));
+    assert!(lab.main && lab.key_vars.is_empty());
+    assert!(!s.needed && !setup::needed(&host));
+    let e = setup::save_key(&host, "open", Secret::new(PLANTED.into()), false)
+        .await
+        .unwrap_err();
+    assert_eq!(e.data.unwrap()["reason"], "no_key_needed");
+    let saved = setup::save_key(&host, "lab", Secret::new(PLANTED.into()), false)
+        .await
+        .unwrap();
+    assert!(saved.saved);
+    let s = setup::state(&host);
+    assert_eq!(row(&s, "lab").key_source, Some(SetupKeySource::File));
+    holds_no_key(&s);
+}

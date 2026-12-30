@@ -1,6 +1,6 @@
 # Tus propias reglas de permiso
 
-Las reglas deciden de una vez lo que de otro modo responderías cada vez. Ponlas en tu [archivo de ajustes](settings.md), `~/.config/hae/hae.jsonc`:
+Las reglas deciden de una vez lo que de otro modo responderías cada vez. Agrégalas en **Settings › Permissions › Your rules**, o escríbelas en tu [archivo de ajustes](settings.md), `~/.config/hae/hae.jsonc`:
 
 ```jsonc
 {
@@ -83,4 +83,6 @@ Con esta regla el agente puede leer esos archivos, y también cualquier comando.
 
 ## Dónde se cambian las reglas
 
-Solo en el archivo de ajustes, a mano. La página las muestra, pero todavía no las edita. Un agente tuyo puede llevar [sus propias reglas](subagents.md#tu-propio-agente).
+En la página, **Settings › Permissions**, o en el archivo de ajustes. En la página, agrega una regla en **Add a rule**, súbela o bájala, o quítala. Un cambio que hace que Haecceity pregunte menos espera a que lo confirmes. Un cambio ahí vuelve a escribir la lista completa, así que no se conservan las notas escritas entre tus reglas en el archivo.
+
+**Rules of an agent**, en la misma página, guarda las reglas de un agente. Un agente tuyo puede llevar [sus propias reglas](subagents.md#tu-propio-agente).

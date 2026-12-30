@@ -49,28 +49,28 @@ Un tiempo que termina en `_ms` está en milisegundos. Una raya quiere decir que 
 
 | Ajuste | Valor de fábrica | Qué hace | Proyecto |
 |---|---|---|---|
-| `provider.base_url` | `"https://integrate.api.nvidia.com/v1"` | La dirección | no |
-| `provider.dialect` | `"openai_chat"` | Cómo se comunica: `openai_chat` o `anthropic_messages` | no |
+| `provider.base_url` † | `"https://integrate.api.nvidia.com/v1"` | La dirección | no |
+| `provider.dialect` † | `"openai_chat"` | Cómo se comunica: `openai_chat` o `anthropic_messages` | no |
 | `provider.api_key` | — | La clave, como `"{env:NOMBRE}"`. Es mejor [guardarla](keys.md). | no |
 | `provider.api_key_env` | `["NVIDIA_API_KEY"]` | Las variables donde se busca la clave | no |
 | `provider.env_file` | — | Un archivo `.env` donde también se buscan esas variables | no |
-| `provider.headers` | `{}` | Encabezados que se agregan a cada solicitud | no |
-| `provider.connect_timeout_ms` | `10000` | La espera para conectar | no |
-| `provider.first_byte_timeout_ms` | `300000` | La espera para que empiece la respuesta | no |
-| `provider.stream_idle_timeout_ms` | `120000` | La pausa más larga dentro de una respuesta | no |
+| `provider.headers` † | `{}` | Encabezados que se agregan a cada solicitud | no |
+| `provider.connect_timeout_ms` † | `10000` | La espera para conectar | no |
+| `provider.first_byte_timeout_ms` † | `300000` | La espera para que empiece la respuesta | no |
+| `provider.stream_idle_timeout_ms` † | `120000` | La pausa más larga dentro de una respuesta | no |
 | `provider.max_retries` | `5` | Cuántas veces se repite una solicitud que falló | no |
-| `provider.requests_per_minute` | `30` | El máximo de solicitudes por minuto. `0` es sin límite. | no |
-| `provider.settings` | `{}` | Ajustes que solo usan algunas formas de comunicarse | no |
-| `providers.<provider>.base_url` | — | La dirección de otro proveedor, o de uno que agregas | no |
-| `providers.<provider>.dialect` | — | Como en `provider` | no |
+| `provider.requests_per_minute` † | `30` | El máximo de solicitudes por minuto. `0` es sin límite. | no |
+| `provider.settings` † | `{}` | Ajustes que solo usan algunas formas de comunicarse | no |
+| `providers.<provider>.base_url` † | — | La dirección de otro proveedor, o de uno que agregas | no |
+| `providers.<provider>.dialect` † | — | Como en `provider` | no |
 | `providers.<provider>.api_key` | — | Como en `provider` | no |
-| `providers.<provider>.api_key_env` | — | Como en `provider`. `[]` quiere decir que no necesita clave. | no |
-| `providers.<provider>.headers` | — | Como en `provider` | no |
-| `providers.<provider>.connect_timeout_ms` | — | Como en `provider` | no |
-| `providers.<provider>.first_byte_timeout_ms` | — | Como en `provider` | no |
-| `providers.<provider>.stream_idle_timeout_ms` | — | Como en `provider` | no |
-| `providers.<provider>.requests_per_minute` | — | Como en `provider`. Sin límite si no lo pones. | no |
-| `providers.<provider>.settings` | — | Como en `provider` | no |
+| `providers.<provider>.api_key_env` | — | Como en `provider`. `[]` quiere decir que no necesita clave. Si no está, un proveedor tuyo usa la clave guardada para él, cuando la hay. | no |
+| `providers.<provider>.headers` † | — | Como en `provider` | no |
+| `providers.<provider>.connect_timeout_ms` † | — | Como en `provider` | no |
+| `providers.<provider>.first_byte_timeout_ms` † | — | Como en `provider` | no |
+| `providers.<provider>.stream_idle_timeout_ms` † | — | Como en `provider` | no |
+| `providers.<provider>.requests_per_minute` † | — | Como en `provider`. Sin límite si no lo pones. | no |
+| `providers.<provider>.settings` † | — | Como en `provider` | no |
 
 ## Permisos y seguridad
 
@@ -81,6 +81,7 @@ Un tiempo que termina en `_ms` está en milisegundos. Una raya quiere decir que 
 | `isolation.children` † | `"on"` | `"off"` apaga el [aislamiento](isolation.md) | no |
 | `isolation.outside` † | `[]` | Programas que corren fuera de él, como `"mcp:github"` | no |
 | `terminal.enabled` | `true` | Las [terminales](terminals.md) de la página | no |
+| `folders.browse` | `true` | El selector de carpetas de la página en un navegador: muestra los nombres de tus carpetas y abre una como proyecto | no |
 | `update.check` | `true` | Le pregunta a GitHub una vez al día si hay [una versión nueva](updating.md) | no |
 | `extensions.project` | `true` | `false` ignora todos los comandos, agentes, skills, hooks y plugins de los proyectos | no |
 

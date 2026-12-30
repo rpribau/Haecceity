@@ -217,7 +217,7 @@ pub(super) fn providers(ctx: &CommandCtx) -> Vec<ProviderView> {
                     }
                     _ => k,
                 }),
-                keyless: p.api_key.is_none() && p.api_key_env.is_empty() && p.env_file.is_none(),
+                keyless: p.api_key.is_none() && (!p.takes_key() || p.optional_key),
                 key_names: p.api_key_env.clone(),
                 id,
             })
@@ -320,8 +320,8 @@ pub(super) fn key_source(provider: &ProviderConfig, root: &Path) -> Option<Strin
     if provider.api_key.as_deref().is_some_and(|k| !k.is_empty()) {
         return Some("provider.api_key".to_owned());
     }
-    if let Some(name) =
-        (provider.api_key_env.iter()).find(|n| std::env::var(n).is_ok_and(|v| !v.is_empty()))
+    if let Some(name) = (provider.api_key_env.iter())
+        .find(|n| !provider.page_address && std::env::var(n).is_ok_and(|v| !v.is_empty()))
     {
         return Some(name.clone());
     }
@@ -341,10 +341,9 @@ pub(super) fn loaded_key_source(
     provider: &ProviderConfig,
 ) -> Option<String> {
     key_source(provider, &loaded.project_root).or_else(|| {
-        let takes_key = !(provider.api_key_env.is_empty() && provider.env_file.is_none());
         let (host, saved) = loaded.stored_keys.get(id)?;
         let origin = hae_config::keys::origin(&provider.base_url)?;
-        (takes_key
+        (provider.takes_key()
             && !provider.foreign_base_url
             && *host == origin
             && hae_config::keys::secure(&origin))
@@ -720,6 +719,7 @@ const PROJECT_RESTRICTED: &[&str] = &[
     "mcp_catalog",
     "subagents",
     "terminal",
+    "folders",
     "update",
     "verify.trace",
     "verify.report",
@@ -787,6 +787,7 @@ const SCALARS: &[(&str, Get)] = &[
     ("learn.ledger", |c, _| json!(c.learn.ledger)),
     ("extensions.project", |c, _| json!(c.extensions.project)),
     ("terminal.enabled", |c, _| json!(c.terminal.enabled)),
+    ("folders.browse", |c, _| json!(c.folders.browse)),
     ("update.check", |c, _| json!(c.update.check)),
     ("skills.paths", |c, _| json!(c.skills.paths)),
     ("plugins.paths", |c, _| json!(c.plugins.paths)),
@@ -1438,6 +1439,7 @@ mod tests {
                 "knowledge.chats" => fields_of::<ChatsConfig>(),
                 "subagents" => fields_of::<SubagentsConfig>(),
                 "terminal" => fields_of::<TerminalConfig>(),
+                "folders" => fields_of::<hae_config::FoldersConfig>(),
                 "update" => fields_of::<UpdateConfig>(),
                 "providers.*" => fields_of::<ProviderEntry>(),
                 "models.*" => fields_of::<ModelOverride>(),

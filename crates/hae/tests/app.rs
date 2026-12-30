@@ -52,8 +52,13 @@ struct Window {
 impl Window {
     /// Starts the engine as the window does and says `initialize` as the page does.
     async fn open(p: &Project, config: &Value) -> Self {
+        Self::open_with(p, config, &["serve", "--app"]).await.0
+    }
+
+    /// And what `initialize` answered.
+    async fn open_with(p: &Project, config: &Value, args: &[&str]) -> (Self, Value) {
         let (ours, theirs) = std::os::unix::net::UnixStream::pair().unwrap();
-        let engine = command(Path::new(BIN), p, config, &["serve", "--app"])
+        let engine = command(Path::new(BIN), p, config, args)
             .stdin(OwnedFd::from(theirs.try_clone().unwrap()))
             .stdout(OwnedFd::from(theirs))
             .spawn()
@@ -80,7 +85,7 @@ impl Window {
         assert_eq!(hello["result"]["settings"], true, "{hello}");
         assert_eq!(hello["result"]["setup_needed"], false, "{hello}");
         assert!(hello["result"]["attach"].is_object(), "{hello}");
-        window
+        (window, hello)
     }
 
     async fn until(&mut self, pred: impl Fn(&Value) -> bool) -> Value {
@@ -325,7 +330,7 @@ async fn hae_app_opens_this_folder_and_gives_the_prompt_back() {
     std::fs::create_dir_all(&bin).unwrap();
     let hae = bin.join("hae");
     if std::fs::hard_link(BIN, &hae).is_err() {
-        std::fs::copy(BIN, &hae).unwrap();
+        hae_testkit::copy_program(BIN, &hae).unwrap();
     }
     let app = async || {
         let out = command(&hae, &p, &json!({}), &["app"])
@@ -380,4 +385,218 @@ async fn hae_app_opens_this_folder_and_gives_the_prompt_back() {
         tokio::time::sleep(Duration::from_millis(20)).await;
     }
     assert_eq!(got(), want, "and it still runs");
+}
+
+/// SB1 (SIDEBAR.md §3.1): the engine of the chats with no folder, on a home that would be a project.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_engine_with_no_project_works_in_the_home() {
+    let p = Project::new();
+    let home = p.home.path().canonicalize().unwrap();
+    std::fs::create_dir_all(home.join(".git")).unwrap();
+    std::fs::write(home.join("AGENTS.md"), "SPOKEN\n").unwrap();
+    let server = MockNvidia::start(vec![
+        calls(&[("b", "bash", json!({"command": "touch by-command"}))]),
+        answer("done"),
+    ])
+    .await;
+    // As given at the start: said in the chat, never a refusal to start.
+    let args = [
+        "--permission-mode",
+        "accept-edits",
+        "serve",
+        "--app",
+        "--no-project",
+    ];
+    let cfg = config(&server, json!({"knowledge": {"enabled": true}}));
+    let (mut window, hello) = Window::open_with(&p, &cfg, &args).await;
+    let hello = &hello["result"];
+    assert_eq!(hello["no_project"], true, "{hello}");
+    assert_eq!(hello["project"]["name"], "~", "{hello}");
+    let named = hello["terminal"]["folder"].as_str().unwrap();
+    assert_eq!(Path::new(named).canonicalize().unwrap(), home, "{hello}");
+
+    // The page may not ask for more.
+    let refused = window.call("session/open", json!({"mode": "auto"})).await;
+    assert_eq!(refused["error"]["code"], -32009, "{refused}");
+    let slot = window.chat("go").await;
+    let said = window
+        .until(|v| {
+            let event = &v["params"]["event"];
+            assert_ne!(event["type"], "turn_finished", "{v}");
+            event["type"] == "permission_requested"
+        })
+        .await;
+    let request = &said["params"]["event"]["request"];
+    assert_eq!(request["permission"], "bash", "{said}");
+    let workdir = request["metadata"]["workdir"].as_str().unwrap();
+    assert_eq!(Path::new(workdir), home);
+    let op =
+        json!({"type": "permission_reply", "request_id": request["id"], "reply": {"type": "once"}});
+    let sent = (window.call("session/op", json!({"slot": slot, "op": op}))).await;
+    assert!(sent["error"].is_null(), "{sent}");
+    window
+        .until(|v| v["params"]["event"]["type"] == "turn_finished")
+        .await;
+    assert!(home.join("by-command").exists());
+    let op = json!({"type": "set_mode", "mode": "auto"});
+    let refused = (window.call("session/op", json!({"slot": slot, "op": op}))).await;
+    let why = refused["error"]["message"].as_str().unwrap_or_default();
+    assert!(why.contains("only Manual and Plan"), "{refused}");
+    // A terminal opens in the home, though it is a repository, whatever the page names.
+    for (n, folder) in [json!(null), json!("project"), json!("home")]
+        .into_iter()
+        .enumerate()
+    {
+        let mut params = json!({"cols": 80, "rows": 24});
+        if !folder.is_null() {
+            params["folder"] = folder;
+        }
+        let opened = window.call("terminal/open", params).await;
+        let id = opened["result"]["terminal"]["id"].clone();
+        assert!(id.is_string(), "{opened}");
+        let data = format!("pwd -P > t.part; mv t.part t{n}\n");
+        window
+            .call("terminal/write", json!({"id": id, "data": data}))
+            .await;
+        let file = home.join(format!("t{n}"));
+        let start = Instant::now();
+        while !file.exists() {
+            assert!(start.elapsed() < Duration::from_secs(60), "no {file:?}");
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        let pwd = std::fs::read_to_string(file).unwrap();
+        assert_eq!(Path::new(pwd.trim_end()), home);
+    }
+    assert_eq!(window.close().await, Some(0));
+
+    let request = server.requests()[0].to_string();
+    assert!(!request.contains("SPOKEN") && !request.contains("no-project"));
+    let data = p.home.path().join("data/hae");
+    assert!(!data.join("knowledge").exists(), "no store");
+    let left: Vec<_> = (std::fs::read_dir(data.join("no-project")).unwrap())
+        .map(|e| e.unwrap().file_name())
+        .collect();
+    assert_eq!(left, [".git"]);
+    // The chat is this place's: its file names the empty folder.
+    let saved = p.sessions().remove(0);
+    let project = saved["project"].as_str().unwrap();
+    assert!(project.ends_with("/no-project"), "{project}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_engine_with_no_project_refuses_a_folder_that_is_not_empty() {
+    let p = Project::new();
+    let folder = p.home.path().join("data/hae/no-project");
+    std::fs::create_dir_all(&folder).unwrap();
+    std::fs::write(folder.join("AGENTS.md"), "SPOKEN\n").unwrap();
+    let (_ours, theirs) = std::os::unix::net::UnixStream::pair().unwrap();
+    let out = command(
+        Path::new(BIN),
+        &p,
+        &json!({}),
+        &["serve", "--app", "--no-project"],
+    )
+    .stdin(OwnedFd::from(theirs.try_clone().unwrap()))
+    .stdout(OwnedFd::from(theirs))
+    .spawn()
+    .unwrap()
+    .wait_with_output()
+    .await
+    .unwrap();
+    let said = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(out.status.code(), Some(2), "{said}");
+    assert!(said.contains("is not empty"), "{said}");
+    // Nor from a shell, with or without the app's flag.
+    std::fs::remove_file(folder.join("AGENTS.md")).unwrap();
+    for (args, why) in [
+        (&["serve", "--app", "--no-project"][..], "use `hae app`"),
+        (&["serve", "--no-project"], "--app"),
+    ] {
+        let run = hae(&p, &json!({}), args).await;
+        assert_eq!(run.code, Some(2), "{args:?}: {}", run.stderr);
+        assert!(run.stderr.contains(why), "{args:?}: {}", run.stderr);
+    }
+    // Empty again it starts; the home holds the key folder, and is no project that would keep a key
+    // out of it.
+    let server = MockNvidia::start(Vec::new()).await;
+    let args = ["serve", "--app", "--no-project"];
+    let (mut window, _) = Window::open_with(&p, &config(&server, json!({})), &args).await;
+    let key = json!({"provider": "openai", "key": "sk-test-0123456789abcdef", "check": false});
+    let set = window.call("setup/key_set", key).await;
+    assert!(set["error"].is_null(), "{set}");
+    assert_eq!(window.close().await, Some(0));
+}
+
+/// SB3 (SIDEBAR.md §5.4, R17): the chats of a project whose folder is not there are read, and that is
+/// all.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_engine_of_a_gone_folder_takes_no_message() {
+    let p = Project::new();
+    let server = MockNvidia::start(vec![answer("hello")]).await;
+    let cfg = config(&server, json!({}));
+    let mut window = Window::open(&p, &cfg).await;
+    window.chat("remember me").await;
+    window
+        .until(|v| v["params"]["event"]["type"] == "turn_finished")
+        .await;
+    assert_eq!(window.close().await, Some(0));
+    let before = p.sessions().remove(0);
+    let (id, folder) = (
+        before["id"].as_str().unwrap(),
+        before["project"].as_str().unwrap(),
+    );
+
+    // The folder itself is still there in this test (`Project` needs it): the engine only names it.
+    let lost = format!("{folder}-lost");
+    let mut moved = before.clone();
+    moved["project"] = lost.as_str().into();
+    let file = p.sessions_dir().join(format!("{id}.json"));
+    std::fs::write(&file, moved.to_string()).unwrap();
+    let args = [
+        "--permission-mode",
+        "accept-edits",
+        "serve",
+        "--app",
+        "--gone",
+        &lost,
+    ];
+    let (mut window, hello) = Window::open_with(&p, &cfg, &args).await;
+    let hello = &hello["result"];
+    assert!(hello.get("no_project").is_none(), "{hello}");
+    assert_eq!(hello["project"]["root"], lost.as_str(), "{hello}");
+    assert!(hello.get("terminal").is_none(), "{hello}");
+    let listed = window.call("session/list", json!({})).await;
+    assert_eq!(listed["result"]["sessions"][0]["id"], id, "{listed}");
+
+    let opened = window.call("session/open", json!({"resume": id})).await;
+    let snapshot = &opened["result"]["snapshot"];
+    assert_eq!(snapshot["history"].as_array().unwrap().len(), 2, "{opened}");
+    let slot = opened["result"]["slot"].as_str().unwrap();
+    for op in [
+        json!({"type": "user_input", "text": "go on"}),
+        json!({"type": "steer", "text": "go on"}),
+        json!({"type": "command", "name": "status", "args": ""}),
+        json!({"type": "run_command", "name": "review", "arguments": ""}),
+        json!({"type": "compact"}),
+        json!({"type": "new_session"}),
+        json!({"type": "set_mode", "mode": "plan"}),
+    ] {
+        let answer = (window.call("session/op", json!({"slot": slot, "op": op}))).await;
+        assert_eq!(answer["error"]["data"]["reason"], "gone", "{op}: {answer}");
+    }
+    let new = window.call("session/open", json!({})).await;
+    assert_eq!(new["error"]["data"]["reason"], "gone", "{new}");
+    for (method, params) in [
+        ("terminal/open", json!({"cols": 80, "rows": 24})),
+        ("places/list", json!({})),
+    ] {
+        let answer = window.call(method, params).await;
+        assert!(answer["error"].is_object(), "{method}: {answer}");
+    }
+    assert_eq!(window.close().await, Some(0));
+    // Read and no more: it is still the lost folder's, and nothing was made there.
+    let after: Value = serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
+    assert_eq!(after["project"], lost.as_str());
+    assert_eq!(after["messages"], before["messages"]);
+    assert!(!Path::new(&lost).exists());
 }

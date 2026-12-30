@@ -1,0 +1,134 @@
+/* The place of a chat (SIDEBAR.md §8.2, §8.3), from the approved mock (ui-mock-3/sidebar.css). */
+.sb-place {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  max-width: 190px;
+  height: 28px;
+  padding: 0 8px;
+  color: var(--ink-2);
+  font-size: var(--t-ui);
+}
+
+.sb-place .icon {
+  flex: none;
+  width: 14px;
+  height: 14px;
+  color: var(--ink-3);
+}
+
+.sb-place > span:not(.visually-hidden) {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.sb-hero-home {
+  font-family: var(--font-mono);
+  font-weight: 500;
+}
+
+.sb-limit {
+  max-width: 60ch;
+  margin: 8px 0 0;
+  color: var(--ink-3);
+  font-size: var(--t-meta);
+  line-height: var(--lh-ui);
+}
+
+.sb-gone .grow {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.sb-moved {
+  display: flex;
+  align-items: baseline;
+  gap: var(--space-2);
+  overflow-wrap: anywhere;
+}
+
+.sb-moved .icon {
+  flex: none;
+  align-self: center;
+  width: 14px;
+  height: 14px;
+}
+
+/* A mode that needs a project stays in the list, off; its reason stays readable */
+.mode-menu .picker-row > button:disabled {
+  opacity: 1;
+  cursor: not-allowed;
+}
+
+.mode-menu .picker-row > button:disabled:hover {
+  background: none;
+}
+
+.mode-menu .picker-row > button:disabled .picker-name {
+  color: var(--ink-3);
+}
+
+/* The sheet that moves a chat */
+.sb-move .sb-pick {
+  margin: 8px -8px 0;
+  padding: 0;
+  max-height: 40vh;
+  overflow-y: auto;
+  list-style: none;
+}
+
+.sb-move .sb-pick button {
+  display: flex;
+  align-items: baseline;
+  gap: 12px;
+  width: 100%;
+  min-height: 36px;
+  padding: 7px 8px;
+  border-radius: var(--r-s);
+  font-size: var(--t-ui);
+  text-align: left;
+}
+
+.sb-move .sb-pick button:hover {
+  background: var(--hover);
+}
+
+.sb-move .sb-pick button[aria-checked="true"] {
+  background: var(--press);
+}
+
+.sb-move .sb-pick b {
+  min-width: 0;
+  overflow: hidden;
+  font-weight: var(--weight-medium);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.sb-move .sb-of {
+  flex: none;
+  max-width: 60%;
+  margin-left: auto;
+  overflow: hidden;
+  color: var(--ink-3);
+  font-size: var(--t-meta);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* --ink-3 falls under 4.5:1 on the pressed fill */
+.sb-move .sb-pick button[aria-checked="true"] .sb-of {
+  color: var(--ink-2);
+}
+
+.sb-move .sb-other {
+  margin: 10px 0 0;
+}
+
+@media (max-width: 560px) {
+  .sb-place {
+    max-width: 110px;
+  }
+}

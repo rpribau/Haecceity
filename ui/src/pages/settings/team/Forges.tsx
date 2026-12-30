@@ -11,7 +11,7 @@ import type { JsonValue, SettingKind, SettingRow } from "../../../gen";
 import { openPage } from "../../../state/dialogs";
 import { createStore, useStore } from "../../../state/store";
 import { visible } from "../../../text/visible";
-import { hostRow, settingsData, type SettingsData } from "../data";
+import { blankRow, hostRow, settingsData, shownKey, type SettingsData } from "../data";
 import { Row, wordsFor } from "../Row";
 import { change, notes } from "../save";
 import type { RowControlProps, RowDef } from "../sections";
@@ -92,8 +92,7 @@ export const certificatesIn = (text: string) => (text.match(/-----BEGIN CERTIFIC
 /** A row the host will serve once the entry exists: the shape `change` needs for a new entry (P6: `h` is absent). */
 function fresh(data: SettingsData, host: string, field: string): SettingRow {
   const kind = data.host?.maps.find((m) => m.key === "forge")?.fields.find((f) => f.name === field)?.kind ?? ({ kind: field === "allow_private" ? "bool" : field === "ca_file" ? "path" : "text", max: 256 } as SettingKind);
-  const served = forgeRow(data, host, field);
-  return served ?? { key: `forge."${host}".${field}`, path: ["forge", host, field], pattern: `forge.*.${field}`, kind, class: "confirmed", applies: "next_chat", value: null, default: null, h: "absent", origin: "default", project: "no", page: true };
+  return forgeRow(data, host, field) ?? blankRow(["forge", host, field], `forge.*.${field}`, kind);
 }
 
 /** The certificate file the person chose, read by the browser. */
@@ -215,7 +214,7 @@ function AddGitea() {
   const blocked = blockedBy(data.host?.file);
   const parsed = hostOfAddress(typed);
   const host = "host" in parsed ? parsed.host : "";
-  const refused = useStore(notes, (n) => (host ? n[`forge."${host}".kind`] : undefined));
+  const refused = useStore(notes, (n) => (host ? n[shownKey(["forge", host, "kind"])] : undefined));
   const next = () => {
     if ("problem" in parsed) return setProblem(parsed.problem);
     if (forgesOf(data).some((f) => f.host === host)) return setProblem(`${host} is in your forges already: open it from the list.`);
@@ -354,6 +353,12 @@ const APP: RowDef = {
   none: "None yet",
 };
 
+/** Named in the settings only, and drawn only when set: the host says why (map-SETTINGS §5). */
+const FIXED: [field: string, row: RowDef][] = [
+  ["token_env", { id: "forge-token-env", label: "Its token variable", meaning: "A variable of this computer.", key: "forge.*.token_env" }],
+  ["tenant", { id: "forge-tenant", label: "Tenant", meaning: "", key: "forge.*.tenant" }],
+];
+
 /** One forge's sheet ([A11]): signing in (ST7c); signed in, a note in place of its controls; else its sign-in app, its
  * network and its certificate. */
 function HostSheet({ host }: { host: string }) {
@@ -387,6 +392,11 @@ function HostSheet({ host }: { host: string }) {
           <Row id={`set-team-forge-certificate`} section="team" row={CERTIFICATE} host={forgeRow(data, host, "ca_file")} env={env} blocked={blocked} />
         </>
       )}
+      {f &&
+        FIXED.map(([field, def]) => {
+          const r = forgeRow(data, host, field);
+          return r && r.value !== null && r.value !== undefined && <Row key={field} id={`set-team-${def.id}`} section="team" row={def} host={r} env={env} blocked={blocked} />;
+        })}
     </>
   );
 }

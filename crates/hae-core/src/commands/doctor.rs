@@ -207,7 +207,11 @@ fn run(ctx: &CommandCtx, _: &str) -> Result<Reply, String> {
         checks.push(check(
             Ok,
             "lsp",
-            "off (the web page turns it on: Settings › Code helpers)",
+            if ctx.loaded.no_project {
+                "off: this chat has no folder"
+            } else {
+                "off (the web page turns it on: Settings › Code helpers)"
+            },
             None,
         ));
     }

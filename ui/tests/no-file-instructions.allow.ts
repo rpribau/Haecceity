@@ -61,6 +61,12 @@ export const ALLOWED: Allowed[] = [
     },
   },
   {
+    why: "T141-004, T141-005: which Claude login is used, and whether messages go through the claude program, are never changed from the page.",
+    in: {
+      "crates/hae-host/src/settings.rs": ["The folder the Claude login is read from is changed in your settings file, by hand.", "Claude Code is a different program, started on this computer with your Claude login, that sends your messages to Anthropic. It is chosen in your settings file, by hand."],
+    },
+  },
+  {
     why: "[A5], [A15]: a variable that holds a key, and the address of a provider this computer gives a key, are never changed from the page.",
     in: {
       "crates/hae-config/src/settings.rs": [
@@ -71,13 +77,14 @@ export const ALLOWED: Allowed[] = [
         "A forge's token variable is named in your settings file, by hand.",
       ],
       "crates/hae-host/src/settings.rs": [
-        "so its address is changed in the settings file.",
         "The variables read for a key are changed in your settings file, by hand.",
         "A file read for a key is changed in your settings file, by hand.",
         "A forge's token variable is named in your settings file, by hand.",
+        "This forge's token comes from a variable, so how it is reached is changed in your settings file, by hand.",
         "A search server's key is a variable of this computer, named in your settings file by hand.",
         "A source's key is a variable of this computer, named in your settings file by hand.",
       ],
+      "ui/src/pages/settings/providers/Sheet.tsx": ["A file read for a key is changed in your settings file, by hand."],
       "crates/hae-web/src/registry.rs": ["web.sources.{id}.key_env: {env:?} is not an environment variable name", "needs a key: set web.sources.{id}.key_env"],
       "crates/hae/src/forge_cmd.rs": ['set forge."{}".token_env = "{}" in your own config', 'set forge.{}.token_env = "{}" in your own config'],
     },

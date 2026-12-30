@@ -1,0 +1,15 @@
+{
+  "s1": {
+    "seq": 2,
+    "busy": false,
+    "blocks": [
+      "user: fix the parser",
+      "assistant: Done.",
+      "line: Moved to field-notes. From here on the agent works in ~/Documents/field-notes."
+    ],
+    "pending": [],
+    "todos": 1,
+    "trust_waiting": 0,
+    "waiting": []
+  }
+}

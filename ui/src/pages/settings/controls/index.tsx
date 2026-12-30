@@ -1,14 +1,15 @@
 // One control per kind of setting (SETTINGS-UI.md §8.2 `SettingKind`, §19.4), drawn from the host's row: a switch, a
 // choice, a number with its unit and range (and its 0 word, [A9]), text, long text, a model, a list of models, an
-// agent, a list. A kind the page does not edit yet (a map, names with secret values, a program, rules, a nested value)
-// shows its value in words; its own sheet comes with the section's package. Each control reports a change with the
+// agent, a list, yes-no-or-automatic, names and values, a program. A kind with no control here (rules, a nested value) shows its value in words; names with secret values are listed, never edited. Each control reports a change with the
 // event that caused it; `save.ts` checks that the event is a person's. Every value from the host is shown as text.
 import { useCallback, useRef, useState, type FocusEvent, type KeyboardEvent, type ReactNode } from "react";
 import type { AgentInfo, JsonValue, ModelChoice, SettingKind, SettingRow } from "../../../gen";
 import { findModel, modelName, nameOf, providerName } from "../../../state/models";
 import { visible } from "../../../text/visible";
 import type { RowDef } from "../sections";
+import { ORIGIN_WORDS } from "../origins";
 import { SCALE, unitWord, valueWords } from "../words";
+import { Pairs, Words } from "./maps";
 
 export interface ControlEnv {
   models: ModelChoice[];
@@ -32,7 +33,7 @@ type Of<K extends SettingKind["kind"]> = Extract<SettingKind, { kind: K }>;
 const n = (v: number) => v.toLocaleString("en-US");
 
 /** Arrow keys move along a radio group (WAI-ARIA radio pattern); the choice is made by Enter, Space or a click. */
-function arrows(e: KeyboardEvent<HTMLButtonElement>) {
+export function arrows(e: KeyboardEvent<HTMLButtonElement>) {
   if (!["ArrowRight", "ArrowLeft", "ArrowDown", "ArrowUp"].includes(e.key)) return;
   e.preventDefault();
   const all = [...(e.currentTarget.parentElement?.querySelectorAll<HTMLButtonElement>("[role=radio]") ?? [])];
@@ -85,12 +86,41 @@ function Switch({ row, def, blocked, onChange }: ControlProps) {
   );
 }
 
+/** The yes-or-no rows that may also be unset, "Automatic": the model's own or the agent's (§3 N1). */
+const TRI = new Set(["models.*.parallel_tool_calls", "models.*.preserve_reasoning_in_history", "models.*.think_tags", "models.*.images", "agent.*.enable_thinking", "agent.*.parallel_tool_calls", "agent.*.instructions"]);
+
+function Tri({ row, def, blocked, onChange }: ControlProps) {
+  const current = row.value === true ? "on" : row.value === false ? "off" : "auto";
+  const words = { auto: def.none ?? "Automatic", on: "On", off: "Off" };
+  return (
+    <div className="seg st-seg" role="radiogroup" aria-label={def.label}>
+      {(["auto", "on", "off"] as const).map((v) => (
+        <button key={v} type="button" role="radio" aria-checked={v === current} tabIndex={v === current ? 0 : -1} disabled={!!blocked} title={blocked ?? undefined} onKeyDown={arrows} onClick={(e) => v !== current && onChange(v === "auto" ? undefined : v === "on", e.nativeEvent)}>
+          {words[v]}
+        </button>
+      ))}
+    </div>
+  );
+}
+
 function Choice({ row, def, blocked, onChange }: ControlProps) {
   const values = (row.kind as Of<"choice">).values;
   const current = typeof row.value === "string" ? row.value : (values.find((v) => valueWords(row, v, def) === def.none) ?? values[0]);
   const word = (v: string) => valueWords(row, v, def);
   const line = (v: string) => (Array.isArray(def.choices?.[v]) ? (def.choices![v] as [string, string])[1] : null);
   const lines = values.some((v) => line(v));
+  if (row.pattern === "models.*.reasoning") {
+    return (
+      <select className="select" aria-label={def.label} value={typeof row.value === "string" ? row.value : ""} disabled={!!blocked} title={blocked ?? undefined} onChange={(e) => onChange(e.target.value || undefined, e.nativeEvent)}>
+        <option value="">{def.none ?? "Automatic"}</option>
+        {values.map((v) => (
+          <option key={v} value={v}>
+            {word(v)}
+          </option>
+        ))}
+      </select>
+    );
+  }
   if (values.length > 6) {
     return (
       <select className="select" aria-label={def.label} value={current} disabled={!!blocked} title={blocked ?? undefined} onChange={(e) => onChange(e.target.value, e.nativeEvent)}>
@@ -220,7 +250,7 @@ function TextControl({ row, def, blocked, onChange, onRefuse }: ControlProps) {
       className="field st-text"
       value={text}
       maxLength={max}
-      placeholder={def.none ?? ""}
+      placeholder={def.none ?? def.example ?? ""}
       spellCheck={false}
       autoComplete="off"
       disabled={!!blocked}
@@ -288,7 +318,10 @@ const swap = (l: string[], a: number, b: number) => {
 
 /** A list of names or patterns with Remove and Add; a list of models is ordered (↑ ↓) and adds from the models. */
 function ListControl({ row, def, env, blocked, onChange, onRefuse }: ControlProps) {
-  const list = Array.isArray(row.value) ? row.value.filter((v): v is string => typeof v === "string") : [];
+  const strings = (v: JsonValue | null | undefined) => (Array.isArray(v) ? v.filter((x): x is string => typeof x === "string") : []);
+  // The person's own entries are edited; what a project (or a launch) adds is shown and stays theirs (F3).
+  const list = strings(row.mine ?? row.default);
+  const others = strings(row.value).filter((x) => !list.includes(x));
   const models = row.kind.kind === "models";
   const max = (row.kind as Of<"list"> | Of<"models">).max;
   const itemMax = row.kind.kind === "list" ? row.kind.item_max : 512;
@@ -297,12 +330,12 @@ function ListControl({ row, def, env, blocked, onChange, onRefuse }: ControlProp
   const add = (v: string, e: { isTrusted: boolean }) => {
     const x = v.trim();
     if (!x) return;
-    if (list.includes(x)) return onRefuse(`${word(x)} is in the list already.`);
+    if (list.includes(x) || others.includes(x)) return onRefuse(`${word(x)} is in the list already.`);
     if (x.length > itemMax) return onRefuse(`${def.label} takes entries of at most ${n(itemMax)} characters. Nothing was saved.`);
     setText("");
     onChange([...list, x], e);
   };
-  const rest = models ? env.models.filter((m) => !list.some((id) => findModel([m], id))) : [];
+  const rest = models ? env.models.filter((m) => ![...list, ...others].some((id) => findModel([m], id))) : [];
   return (
     <div className="st-list">
       {list.length ? (
@@ -330,7 +363,19 @@ function ListControl({ row, def, env, blocked, onChange, onRefuse }: ControlProp
           ))}
         </ol>
       ) : (
-        <p className="st-none">{def.none ?? "None"}</p>
+        !others.length && <p className="st-none">{def.none ?? "None"}</p>
+      )}
+      {others.length > 0 && (
+        <ul className="st-items" aria-label={`${def.label}, not yours`}>
+          {others.map((x) => (
+            <li key={x} className="st-item">
+              <span className={`st-item-v${models ? "" : " mono"}`} title={visible(x)}>
+                {word(x)}
+              </span>
+              <span className="origin project">{ORIGIN_WORDS[row.origin]}</span>
+            </li>
+          ))}
+        </ul>
       )}
       {list.length < max &&
         (models ? (
@@ -342,7 +387,7 @@ function ListControl({ row, def, env, blocked, onChange, onRefuse }: ControlProp
           )
         ) : (
           <span className="st-add">
-            <input className="field st-text mono" value={text} spellCheck={false} autoComplete="off" aria-label={`Add to ${def.label}`} disabled={!!blocked} onChange={(e) => setText(e.target.value)} onKeyDown={(e) => e.key === "Enter" && add(text, e.nativeEvent)} />
+            <input className="field st-text mono" value={text} placeholder={def.example} spellCheck={false} autoComplete="off" aria-label={`Add to ${def.label}`} disabled={!!blocked} onChange={(e) => setText(e.target.value)} onKeyDown={(e) => e.key === "Enter" && add(text, e.nativeEvent)} />
             <button type="button" className="btn btn-secondary btn-sm" disabled={!!blocked || !text.trim()} onClick={(e) => add(text, e.nativeEvent)}>
               Add
             </button>
@@ -356,14 +401,40 @@ function ListControl({ row, def, env, blocked, onChange, onRefuse }: ControlProp
 export function Fact({ row, def, env }: Pick<ControlProps, "row" | "def" | "env">): ReactNode {
   const v = row.value;
   const nested = row.kind.kind === "opaque" && v !== null && typeof v === "object";
+  if (row.kind.kind === "secret_map" && Array.isArray(v) && v.length) {
+    const unset = "unset" in row ? (row.unset ?? []) : [];
+    return (
+      <ul className="st-items" aria-label={def.label}>
+        {v.map((name) => (
+          <li key={String(name)} className="st-item">
+            <span className="st-item-v mono">{visible(String(name))}</span>
+            <span className="origin">{unset.includes(String(name)) ? "Not set" : "Set"}</span>
+          </li>
+        ))}
+      </ul>
+    );
+  }
   return <span className="sval">{nested ? "This value has parts this page does not edit." : valueWords(row, v, def, env.models)}</span>;
 }
 
-/** The control of a row by its kind. */
-export function Control(props: ControlProps): ReactNode {
+/** Origins whose value is not the person's: editing what is drawn from them would copy it into their file. */
+const NOT_YOURS = new Set(["project", "hae_config", "hae_config_content", "command_line"]);
+
+/** The row a field starts from: the person's own value, else the built-in one where someone else sets it (F3). What
+ * is used is said under the row. */
+export function yours(row: SettingRow): SettingRow {
+  const value = row.mine !== undefined ? row.mine : NOT_YOURS.has(row.origin) ? row.default : row.value;
+  return { ...row, value };
+}
+
+/** The control of a row by its kind. A list and a map read the person's own entries themselves; a program already set
+ * is only shown. */
+export function Control(given: ControlProps): ReactNode {
+  const whole = ["list", "models", "map", "words"].includes(given.row.kind.kind);
+  const props = whole ? given : { ...given, row: yours(given.row) };
   switch (props.row.kind.kind) {
     case "bool":
-      return <Switch {...props} />;
+      return TRI.has(props.row.pattern) ? <Tri {...props} /> : <Switch {...props} />;
     case "choice": {
       const v = props.row.kind.values;
       return v.length === 2 && v.includes("off") && (v.includes("on") || v.includes("turn_end")) ? <Switch {...props} /> : <Choice {...props} />;
@@ -382,6 +453,10 @@ export function Control(props: ControlProps): ReactNode {
     case "models":
     case "list":
       return <ListControl {...props} />;
+    case "map":
+      return <Pairs {...props} />;
+    case "words":
+      return <Words {...props} />;
     default:
       return <Fact {...props} />;
   }

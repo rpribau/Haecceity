@@ -52,6 +52,8 @@ A hook cannot approve a call and cannot change it. Hooks run inside the [isolati
 
 A project's hooks [wait for your approval](project-code.md).
 
+You can also add, change and turn off your own hooks in **Settings › Code helpers › Hooks**, in the page. It shows you the command before it saves it. A hook from a project or a plugin is only shown there.
+
 ## Plugins
 
 A plugin is a folder with commands, agents, skills, hooks and servers together, so that you can copy one folder to share them.
@@ -89,7 +91,7 @@ hook     syntax         ~/.config/hae/plugins/acme-python/plugin.jsonc      trus
 plugin   acme-python    ~/.config/hae/plugins/acme-python                   ok
 ```
 
-There is no list of plugins and no command to install or update one. To turn one off: `"plugins": { "disabled": ["acme-python"] }`.
+There is no list of plugins and no command to install or update one. To turn one off: its switch in **Settings › Skills and plugins**, or `"plugins": { "disabled": ["acme-python"] }`.
 
 A plugin in your home runs with your account, as if you had written it. Read it before you copy it. A plugin cannot change your permissions, your model or your keys.
 
@@ -97,4 +99,4 @@ Of a Claude Code plugin, Haecceity reads the agents, commands and skills. It doe
 
 ## Errors from your compiler
 
-Haecceity can ask a language server for errors after each edit and give them to the model. Turn it on in **Settings › Code helpers › Check the code after each edit**. It uses `rust-analyzer`, `clangd`, `pyright`, `typescript-language-server` or `gopls` if you have them installed, and downloads nothing. In our tests with C and C++ it made no measurable difference.
+Haecceity can ask a language server for errors after each edit and give them to the model. Turn it on in **Settings › Code helpers › Check the code after each edit**. In the same section you can turn one server off or add your own. It uses `rust-analyzer`, `clangd`, `pyright`, `typescript-language-server` or `gopls` if you have them installed, and downloads nothing. In our tests with C and C++ it made no measurable difference.

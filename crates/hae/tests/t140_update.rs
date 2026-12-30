@@ -95,7 +95,7 @@ impl Home {
         let folder = (self.p.home.path().canonicalize().unwrap()).join(name);
         std::fs::create_dir_all(&folder).unwrap();
         let program = folder.join("hae");
-        spawned(|| std::fs::copy(BIN, &program)).unwrap();
+        spawned(|| hae_testkit::copy_program(BIN, &program)).unwrap();
         assert!(
             output_of(&mut self.command(&program, &["-V"]))
                 .unwrap()
@@ -534,8 +534,7 @@ fn t140_an_update_whose_terminal_closes_stops_with_it() {
     let home = github.home();
     let program = home.installed("bin");
     let app = program.with_file_name("hae-app");
-    std::fs::write(&app, format!("#!/bin/sh\necho \"hae-app {RUNNING}\"\n")).unwrap();
-    std::fs::set_permissions(&app, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+    hae_testkit::write_program(&app, format!("#!/bin/sh\necho \"hae-app {RUNNING}\"\n")).unwrap();
     let mut cmd = home.command(&program, &["update"]);
     cmd.stdout(Stdio::piped()).stderr(Stdio::null());
     let mut child = spawned(|| cmd.spawn()).unwrap();
@@ -574,8 +573,7 @@ fn t140_002_hae_update_finishes_or_names_a_desktop_app_left_behind() {
     let home = github.home();
     let program = home.installed("bin");
     let app = program.with_file_name("hae-app");
-    std::fs::write(&app, "#!/bin/sh\necho \"hae-app 0.0.0\"\n").unwrap();
-    std::fs::set_permissions(&app, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+    hae_testkit::write_program(&app, "#!/bin/sh\necho \"hae-app 0.0.0\"\n").unwrap();
     let (code, out, err) = home.run_as(&program, &["update"]);
     let renewed = home.run_as(&app, &["--version"]).1 == format!("hae-app {RUNNING}\n");
     let said = format!("{out}{err}");
@@ -594,8 +592,7 @@ fn t140_002_hae_update_finishes_the_desktop_app_left_behind() {
     let home = github.home();
     let program = home.installed("bin");
     let app = program.with_file_name("hae-app");
-    std::fs::write(&app, "#!/bin/sh\necho \"hae-app 0.0.0\"\n").unwrap();
-    std::fs::set_permissions(&app, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+    hae_testkit::write_program(&app, "#!/bin/sh\necho \"hae-app 0.0.0\"\n").unwrap();
     let (code, out, err) = home.run_as(&program, &["update", "--check"]);
     assert_eq!(code, Some(1), "{out}{err}");
     assert!(err.contains("desktop app beside hae is 0.0.0"), "{err}");

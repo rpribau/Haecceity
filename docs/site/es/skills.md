@@ -46,6 +46,8 @@ hae skills search calendar
 hae skills install owner/repo/path/to/skill
 ```
 
+En la página, **Settings › Skills and plugins › Install a skill** hace lo mismo. Muestra los archivos y lo que encontró la revisión antes de instalar, y pide la ruta completa de una carpeta, no `./carpeta`.
+
 Puedes instalar desde:
 
 | Forma | De dónde |

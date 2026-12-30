@@ -150,7 +150,7 @@ impl StandIn {
         std::fs::create_dir_all(program.parent().unwrap()).unwrap();
         let this = std::env::current_exe().unwrap();
         if std::fs::hard_link(&this, &program).is_err() {
-            std::fs::copy(&this, &program).unwrap();
+            hae_testkit::copy_program(&this, &program).unwrap();
         }
         let mut command = Command::new(&program);
         command
@@ -698,7 +698,7 @@ fn t134_007_hae_app_hands_on_the_mode_it_was_given() {
     std::fs::create_dir_all(&dir).unwrap();
     let hae = dir.join("hae");
     if std::fs::hard_link(BIN, &hae).is_err() {
-        std::fs::copy(BIN, &hae).unwrap();
+        hae_testkit::copy_program(BIN, &hae).unwrap();
     }
     let record = base.join("app-started-with");
     executable(

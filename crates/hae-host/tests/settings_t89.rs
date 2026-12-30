@@ -252,7 +252,8 @@ async fn t89_a_plugin_or_markdown_of_the_persons_folder_hides_no_write() {
             }
             let w = World::new(user.clone(), &[(file, text)]);
             let got = class_of(&w, change.clone()).await;
-            if got != bare {
+            // F9 (0.3.2): an agent made as a file is not written at all, so it hides no write.
+            if got != bare && !(layer == "markdown" && got == "never") {
                 open.push(format!(
                     "{key} under the person's {layer}: {got}, not {bare}"
                 ));

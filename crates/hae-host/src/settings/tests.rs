@@ -317,3 +317,36 @@ fn every_row_that_moves_is_decided() {
     // The isolation turned off through any path is never.
     assert!(class(json!({}), json!({"isolation": {"children": "off"}})).is_err());
 }
+
+/// A confirmation says words for every row the page can change, and for every entry it removes.
+#[test]
+fn every_confirmed_row_has_words_in_the_confirmation() {
+    let mut unsaid = Vec::new();
+    for row in ROWS
+        .iter()
+        .filter(|r| r.page && r.class != SettingClass::Never)
+    {
+        let path: Vec<String> = row
+            .segments()
+            .map(|s| if s == "*" { "x".into() } else { s.into() })
+            .collect();
+        if label(&path) == table::shown_key(&path) {
+            unsaid.push(row.pattern);
+        }
+    }
+    assert!(unsaid.is_empty(), "no words: {unsaid:?}");
+    for map in MAPS.iter().filter(|m| m.page) {
+        let mut path: Vec<String> = map.key.split('.').map(str::to_owned).collect();
+        path.push("x".into());
+        assert_ne!(label(&path), table::shown_key(&path), "{}", map.key);
+    }
+}
+
+#[test]
+fn a_rule_is_said_in_words() {
+    assert_eq!(
+        rules_words(&json!({"bash": {"git push *": "ask"}, "webfetch": "deny", "*": "allow"})),
+        "Run a command: git push * → Ask first; Read a page → Never allow; Any tool → Allow without asking"
+    );
+    assert_eq!(rules_words(&json!({})), "None");
+}

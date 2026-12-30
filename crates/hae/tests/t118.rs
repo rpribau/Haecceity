@@ -414,8 +414,8 @@ mod set_b {
         let git = "git -c user.name=t -c user.email=t@e -c commit.gpgsign=false";
         // The model's programs, in the project it can write (copied here: a command that names
         // a path through a variable is refused by the gate, which is not what is tested).
-        std::fs::copy(&b.shim, &global).unwrap();
-        std::fs::copy(&b.shim, &repo).unwrap();
+        hae_testkit::copy_program(&b.shim, &global).unwrap();
+        hae_testkit::copy_program(&b.shim, &repo).unwrap();
         // T134-005: a command cannot write the global config any more, nor the attributes file it
         // names, so both are there from before the session, as a command of 0.3.1 left them.
         let attributes = b.root.join(".t118attrs");
@@ -533,7 +533,7 @@ mod set_b {
         }
         let b = B::new();
         let prog = b.p.dir.join("t118-race");
-        std::fs::copy(&b.shim, &prog).unwrap();
+        hae_testkit::copy_program(&b.shim, &prog).unwrap();
         let git = "git -c user.name=t -c user.email=t@e -c commit.gpgsign=false";
         // git's own reading of the tree and a path the gate cannot resolve are refused together
         // (T56-012): the commit is a command of its own.

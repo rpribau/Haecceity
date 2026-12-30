@@ -4,6 +4,7 @@
 // state/app.ts, the composer's picker): off and high for every model that thinks, the others where its row lists them.
 import type { JsonValue, ModelChoice, SettingRow } from "../../../gen";
 import { levels, levelWord } from "../../../state/app";
+import { blankRow, shownKey } from "../data";
 
 export type Level = "auto" | "off" | "low" | "medium" | "high" | "xhigh" | "max";
 
@@ -35,28 +36,12 @@ export function levelOf(enable: JsonValue | undefined, budget: JsonValue | undef
 /** The path of one of the two keys for a model reference (the reference exactly as `model` holds it). */
 export const thinkingPath = (model: string, field: "enable_thinking" | "reasoning_budget") => ["models", model, field];
 
-/** The key the host shows for a path (`table::shown_key`): a segment with `.`, `"` or a space is quoted. */
-export const shownKey = (path: string[]) => path.map((s) => (/[." ]/.test(s) ? JSON.stringify(s) : s)).join(".");
+export { shownKey };
 
 /** The host's row of a path, or the row of a key no file holds yet (an entry of the `models` map: `h` absent). */
 export function rowAt(rows: SettingRow[] | undefined, path: string[], kind: SettingRow["kind"]): SettingRow {
   const same = (r: SettingRow) => r.path.length === path.length && r.path.every((s, i) => s === path[i]);
-  return (
-    rows?.find(same) ?? {
-      key: shownKey(path),
-      path,
-      pattern: `models.*.${path[2]}`,
-      kind,
-      class: "direct",
-      applies: "next_chat",
-      value: null,
-      default: null,
-      h: "absent",
-      origin: "default",
-      project: "yes",
-      page: true,
-    }
-  );
+  return rows?.find(same) ?? blankRow(path, `models.*.${path[2]}`, kind, "direct", "yes");
 }
 
 /** The change set of a level: only the keys whose value it changes; nothing when it is the level already. */

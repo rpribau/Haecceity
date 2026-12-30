@@ -118,12 +118,16 @@ fn sources(host: &Host) -> (BTreeMap<String, String>, Option<PathBuf>) {
 }
 
 /// The project root and the working directory: a key folder inside either is refused (`[P2]`).
-fn project(host: &Host) -> [PathBuf; 2] {
+/// With no project the root alone: the working directory is the home, which holds every key folder
+/// (SIDEBAR.md [S103]).
+pub(crate) fn project(host: &Host) -> [PathBuf; 2] {
+    if host.loaded().no_project {
+        return [
+            host.project_root().to_owned(),
+            host.project_root().to_owned(),
+        ];
+    }
     [host.project_root().to_owned(), host.cwd().to_owned()]
-}
-
-fn takes_key(p: &ProviderConfig) -> bool {
-    !(p.api_key_env.is_empty() && p.env_file.is_none())
 }
 
 fn label(id: &str) -> String {
@@ -150,6 +154,7 @@ fn address(
         .iter()
         .find(|b| b.id == id)
         .and_then(|b| keys::origin(b.base_url));
+    let held = p.page_address && !p.api_key_env.is_empty() && p.api_key.is_none();
     let note = match (&origin, builtin) {
         (Some(now), Some(own)) if *now != own => {
             let key = if id == hae_config::DEFAULT_PROVIDER {
@@ -169,6 +174,13 @@ fn address(
         }
         _ => None,
     };
+    // T143-002: why a key variable does not count for this address.
+    let why = "the key variable is not sent to an address set from the settings page: save a key";
+    let note = match note {
+        Some(n) if held => Some(format!("{n}; {why}")),
+        None if held => Some(why.to_owned()),
+        note => note,
+    };
     (origin, note)
 }
 
@@ -183,10 +195,12 @@ fn key_source(
     if p.api_key.as_deref().is_some_and(|k| !k.is_empty()) {
         return Some(SetupKeySource::Config);
     }
-    if !takes_key(p) {
+    if !p.takes_key() {
         return None;
     }
-    if ApiKey::resolve(p, env, root).is_ok() {
+    // With no variable and no file, `resolve` answers "no key needed", not a key of the computer.
+    let named = !p.api_key_env.is_empty() || p.env_file.is_some();
+    if named && ApiKey::resolve(p, env, root).is_ok() {
         return Some(SetupKeySource::Env);
     }
     let stored = stored?;
@@ -212,7 +226,7 @@ fn provider_row(
         .0
         == id;
     let source = key_source(&p, env, host.project_root(), stored.get(id));
-    let key = match (source, takes_key(&p)) {
+    let key = match (source, p.takes_key()) {
         (Some(_), _) => SetupKeyState::Set,
         (None, true) => SetupKeyState::NotSet,
         (None, false) => SetupKeyState::NotNeeded,
@@ -266,14 +280,27 @@ fn loopback(origin: &str) -> bool {
             .is_ok_and(|ip| ip.is_loopback())
 }
 
-/// The ids of the rows, in the order of §5.1, then every other provider that takes a key.
+/// The ids of the rows, in the order of §5.1, then every other provider that takes a key and
+/// every provider of your own.
 fn row_ids(loaded: &LoadedConfig) -> Vec<String> {
     let c = &loaded.config;
     let mut ids: Vec<String> = ROWS.iter().map(|s| (*s).to_owned()).collect();
     ids.extend(c.provider_ids().into_iter().filter(|id| {
-        !ROWS.contains(&id.as_str()) && c.provider_config(id).is_some_and(|p| takes_key(&p))
+        // Every provider of your own, with a key or without: the page shows and removes it.
+        !ROWS.contains(&id.as_str())
+            && (!hae_config::BUILTIN_PROVIDERS.iter().any(|b| b.id == id)
+                || c.provider_config(id).is_some_and(|p| p.takes_key()))
     }));
     ids
+}
+
+/// A key is missing: not of a provider of your own with no variable, which is used without one.
+fn lacks_key(loaded: &LoadedConfig, p: &SetupProvider) -> bool {
+    p.key == SetupKeyState::NotSet
+        && !loaded
+            .config
+            .provider_config(&p.id)
+            .is_some_and(|c| c.optional_key)
 }
 
 /// FR4: the main model's provider takes a key and has none (`InitializeResult.setup_needed`).
@@ -291,7 +318,7 @@ pub fn needed(host: &Host) -> bool {
     let id = c
         .parse_model_ref(c.model.as_deref().unwrap_or(hae_config::DEFAULT_MODEL))
         .0;
-    provider_row(host, &loaded, &env, &stored, &id).is_some_and(|p| p.key == SetupKeyState::NotSet)
+    provider_row(host, &loaded, &env, &stored, &id).is_some_and(|p| lacks_key(&loaded, &p))
 }
 
 /// `setup/status` (§5.4): every row's state, the reading, the checks that make no request, the
@@ -310,9 +337,7 @@ pub fn state(host: &Host) -> SetupStatusResult {
         .iter()
         .filter_map(|id| provider_row(host, &loaded, &env, &stored, id))
         .collect();
-    let needed = providers
-        .iter()
-        .any(|p| p.main && p.key == SetupKeyState::NotSet);
+    let needed = providers.iter().any(|p| p.main && lacks_key(&loaded, p));
     let mut checks = crate::doctor::config_rows(&loaded);
     checks.extend(crate::doctor::folder_rows(
         Some(host.data_dir().to_owned()),
@@ -610,7 +635,7 @@ pub async fn check(
     } else {
         host_part(&origin).to_owned()
     };
-    let takes = takes_key(&p);
+    let takes = p.takes_key();
     if takes && key.is_some() && !keys::secure(&origin) {
         return Err(refused(Refused::InsecureAddress));
     }
@@ -739,7 +764,7 @@ pub async fn save_key(
         .then(|| loaded.config.provider_config(provider))
         .flatten()
         .ok_or_else(|| setup_error(SetupRefusal::UnknownProvider, "not a configured provider"))?;
-    if !takes_key(&p) {
+    if !p.takes_key() {
         return Err(setup_error(
             SetupRefusal::NoKeyNeeded,
             "this provider takes no key",

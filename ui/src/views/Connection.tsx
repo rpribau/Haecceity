@@ -84,4 +84,11 @@ function Reconnecting() {
   );
 }
 
-export const Connection = inApp ? Engine : Reconnecting;
+export const Connection = inApp
+  ? Engine
+  : () => (
+      <>
+        <Engine />
+        <Reconnecting />
+      </>
+    );

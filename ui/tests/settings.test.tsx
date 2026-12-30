@@ -29,8 +29,9 @@ import { mount } from "./render-helpers";
 // The table of settings, read from its source (crates/hae-config/src/settings.rs, ST0): every pattern and its page flag.
 const table = readFileSync(join(process.cwd(), "..", "crates/hae-config/src/settings.rs"), "utf8");
 const body = table.slice(table.indexOf("pub const ROWS"), table.indexOf("#[cfg(test)]"));
+// A long row is wrapped by rustfmt: `row(` then the pattern on its own line.
 const patterns = body
-  .split('row("')
+  .split(/\brow\(\s*"/)
   .slice(1)
   .map((c) => ({ pattern: c.slice(0, c.indexOf('"')), page: c.includes(".page()") }));
 // ST0's recorded transcript of the wire: a real `settings/get` answer.
@@ -47,7 +48,8 @@ describe("the rows of the page (ST5: labels on the host's table)", () => {
   it("reads the whole table from its source", () => {
     expect(patterns.length).toBeGreaterThan(180);
     expect(patterns.find((p) => p.pattern === "compaction.auto")?.page).toBe(true);
-    expect(patterns.find((p) => p.pattern === "hooks.*.command")?.page).toBe(false);
+    expect(patterns.find((p) => p.pattern === "hooks.*.command")?.page).toBe(true);
+    expect(patterns.find((p) => p.pattern === "mcp.*.headers")?.page).toBe(false);
   });
 
   it("every_row_of_the_host_has_a_label: each pattern of the table is a row's key or covered by one", () => {
@@ -185,9 +187,9 @@ describe("Settings against the mock wire", () => {
     expect(row("compaction.reserved_tokens").textContent).toContain("tokens");
     expect(row("tool_output.max_lines").querySelector<HTMLInputElement>("input")!.value).toBe("2000");
     expect(row("tool_output.max_lines").textContent).toContain("100 to 20,000");
-    // A row not in the page yet: its value and the tag, no control.
-    expect(row("instructions").querySelector(".soon-tag")?.textContent).toBe("Not in this page yet");
-    expect(row("instructions").querySelector("input, [role=switch]")).toBeNull();
+    // A list: its field and Add.
+    expect(row("instructions").querySelector(".soon-tag")).toBeNull();
+    expect(row("instructions").querySelector("input")).not.toBeNull();
     act(() => openPage("settings", "permissions"));
     await settle(2);
     const modes = row("tui.permission_mode").querySelectorAll('[role="radio"]');

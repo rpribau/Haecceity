@@ -14,24 +14,14 @@ import { visible } from "../../text/visible";
 import { inApp } from "../../wire/app";
 import { Control, Fact, type ControlEnv } from "./controls";
 import type { Origin, Setting } from "./data";
+import { ORIGIN_WORDS } from "./origins";
 import { change, notes, undo, type Labeller, type Worder } from "./save";
 import { defFor, labelOf, type RowDef } from "./sections";
 import { valueWords } from "./words";
 
 export type { ControlEnv } from "./controls";
 
-/** §10.1, with the mock's words: the chip's word for each origin (none for the default). */
-export const ORIGIN_WORDS: Record<Origin, string> = {
-  default: "Default",
-  user: "Yours",
-  mcp_list: "Yours",
-  hae_config: "Fixed when Haecceity started",
-  hae_config_content: "Fixed when Haecceity started",
-  command_line: "Fixed when Haecceity started",
-  plugin: "From a plugin",
-  imported: "From another tool's file in this project",
-  project: "Set by this project",
-};
+export { ORIGIN_WORDS };
 const PAGE_ORIGIN = { chat: "This chat", browser: inApp ? "This computer" : "This browser", profile: "The model's own", command_line: "Fixed when Haecceity started" } as const;
 export type PageOrigin = keyof typeof PAGE_ORIGIN;
 const TONE: Partial<Record<Origin, string>> = { user: "mine", mcp_list: "mine", project: "project", imported: "project" };
@@ -111,10 +101,11 @@ export function Row({ section, row, host, legacy, env, blocked, value, extra, im
   const [open, setOpen] = useState(false);
   const note = useStore(notes, (n) => (host ? n[host.key] : undefined));
   useStore(connection, (s) => s.status); // a reconnect redraws the controls
-  const { label, words } = wordsFor(env);
+  const { words } = wordsFor(env);
+  const label = () => row.label; // also a sheet's row, whose pattern no section row names
   const w = (v: JsonValue | undefined) => (host ? valueWords(host, v, row, env.models) : "");
   const ctx = { from: section, label, words };
-  const later = !!host && !host.page;
+  const later = !!host && (!host.page || !!row.later);
   const never = !!host && host.class === "never";
   const readOnly = !!host && (host.origin === "imported" || host.origin === "plugin");
   const outside = host && host.kind.kind === "int" && typeof host.value === "number" && !(host.value === 0 && host.kind.zero) && (host.value < host.kind.min || host.value > host.kind.max);
@@ -125,7 +116,9 @@ export function Row({ section, row, host, legacy, env, blocked, value, extra, im
   };
   const refuse = (text: string) => host && notes.setState((n) => ({ ...n, [host.key]: { kind: "refused", text } }));
   const Own = row.control;
-  const right = value ?? (Own && !later ? <Own section={section} row={row} host={host} env={env} blocked={blocked} /> : host ? (later || never || readOnly ? <Fact row={host} def={row} env={env} /> : <Control row={host} def={row} env={env} blocked={blocked} onChange={(v, e) => set(v, e)} onRefuse={refuse} />) : legacy ? <span className="sval">{visible(show(legacy.key, legacy.value))}</span> : row.key ? <span className="sval">Not shown by this version of Haecceity.</span> : null);
+  const Below = row.below;
+  // A row's own control wins over what the section computed for it (F12).
+  const right = Own && !later ? <Own section={section} row={row} host={host} env={env} blocked={blocked} /> : value ?? (host ? (later || never || readOnly ? <Fact row={host} def={row} env={env} /> : <Control row={host} def={row} env={env} blocked={blocked} onChange={(v, e) => set(v, e)} onRefuse={refuse} />) : legacy ? <span className="sval">{visible(show(legacy.key, legacy.value))}</span> : row.key ? <span className="sval">Not shown by this version of Haecceity.</span> : null);
   const origin = host?.origin ?? legacy?.origin;
   const over = host && overSentence(host, w, row.id);
   const why = host && (never || later) ? (later ? null : host.why) : null;
@@ -207,6 +200,7 @@ export function Row({ section, row, host, legacy, env, blocked, value, extra, im
         </dl>
       )}
       {extra}
+      {Below && <Below section={section} row={row} host={host} env={env} blocked={blocked} />}
     </div>
   );
 }

@@ -38,6 +38,8 @@ In **Settings › Web**:
 | **Never these sites** | These are not read |
 | **Remember the pages it read** | Keeps a copy of pages on this computer, to find them again |
 
+Under **More** are the longest wait for a page, the space for remembered pages, the background reader, a search server of your own and the list of web requests.
+
 A change applies when Haecceity starts again. `/web off` turns the web off at once, for this chat.
 
 `/web index clear` deletes the pages it kept.

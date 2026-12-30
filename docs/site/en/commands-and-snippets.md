@@ -34,7 +34,9 @@ Snippets are files in `~/.config/hae/snippets/`.
 
 ## Write a command
 
-Put a file in `.hae/commands/test.md` to share it with the project, or in `~/.config/hae/commands/test.md` for yourself:
+In the page: **Settings › Agents and commands › Add a command**. It is yours, in every project. The next chat runs it; the list of commands shows it after a restart.
+
+A command can also be a file. Put it in `.hae/commands/test.md` to share it with the project, or in `~/.config/hae/commands/test.md` for yourself:
 
 ```markdown
 ---
@@ -57,6 +59,8 @@ It works in scripts too: `hae run "/test only the export"`.
 | `$1` to `$9` | One word of it |
 | `` !`git diff --stat` `` | The output of that command |
 | `@docs/style.md` | The contents of that file |
+
+Only a `` !`…` `` that the text itself writes runs; what you type after the name is never run. Inside one, `$ARGUMENTS` and `$1` are each passed as one word.
 
 A project's command that runs something with `` !`…` `` [waits for your approval](project-code.md).
 

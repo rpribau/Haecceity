@@ -13,6 +13,18 @@ export function Toasts() {
         <div key={t.id} className={`toast toast-${t.tone}`}>
           {t.tone === "error" && <Icon name="circle-exclamation-point" />}
           <span className="grow">{visible(t.text)}</span>
+          {t.undo && (
+            <button
+              type="button"
+              className="toast-undo"
+              onClick={() => {
+                dismiss(t.id);
+                t.undo!();
+              }}
+            >
+              Undo
+            </button>
+          )}
           <button type="button" className="toast-dismiss" aria-label="Dismiss" title="Dismiss" onClick={() => dismiss(t.id)}>
             <Icon name="x" className="icon-sm" />
           </button>

@@ -54,7 +54,9 @@ export function stateWords(p: SetupProvider): { text: string; code?: string; aft
     case "file":
       return { text: p.saved_at_ms ? `Key saved ${savedOn(p.saved_at_ms)}` : "Key saved" };
   }
-  return { text: p.key === "set" ? "Key set" : "Needs a key" };
+  if (p.key === "set") return { text: "Key set" };
+  // A provider of your own that names no variable is used without a key.
+  return { text: p.key_vars.length ? "Needs a key" : "No key saved" };
 }
 
 /** The host a check or a saved key's requests go to, as a person reads it (`api.openai.com`; a plain `http` origin

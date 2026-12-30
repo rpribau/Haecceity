@@ -1,18 +1,20 @@
-//! T139-001: the one way the tests write a program and start it. Dev-only.
+//! T139-001 (fix-LNX7, fix-LNX9): the one way the tests write a program and start it. Dev-only.
 //!
 //! Linux refuses to start a file that any process holds open for writing (`ETXTBSY`, "Text file
 //! busy"; macOS does the same). A test thread that forks while another thread still has the new
-//! program open for writing hands its child that descriptor until the child execs, so the first
-//! start of a fresh program can fail for a moment. [`write_program`] writes, syncs and closes the
-//! file before it is named. [`start`] retries that one error. A successful start proves that no
-//! writer is left, so no later start of that file can fail this way.
+//! program open for writing hands its child that descriptor until the child execs, so the start
+//! fails for a moment. That start can be `Command::spawn` in the test, or a shell or a script that
+//! starts the program (its exit code is then 126 and the words are on stderr, not an error here).
 //!
-//! Compiles everywhere: only the mode bits are Unix-specific, and the start retry is a no-op elsewhere.
+//! [`write_program_mode`] therefore never opens the program in this process: a `/bin/sh` child
+//! writes it and exits before the call returns. The test process holds no descriptor of the file,
+//! so no fork of its threads can inherit one, and once the call returns no process has it open.
+//! [`start`] keeps its retry for a spawn that still reports `ETXTBSY`; nothing else is retried.
+//!
+//! Compiles everywhere: the child is Unix-only, and elsewhere the file is written in place.
 
-use std::ffi::OsString;
-use std::io::{self, Write};
+use std::io;
 use std::path::Path;
-use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
 /// `ETXTBSY` on Linux and macOS.
@@ -20,52 +22,81 @@ const ETXTBSY: i32 = 26;
 
 /// 100 tries, 10 ms apart: about 1 s. A stale descriptor lasts until its child execs, which takes
 /// microseconds, and well under a second under load. An error that outlasts the bound is a real
-/// fault (a writer that never closed), and the last error is returned as it is.
+/// fault, and the last error is returned as it is.
 const TRIES: u32 = 100;
-
-static NEXT: AtomicU64 = AtomicU64::new(0);
 
 /// Writes `body` to `path` as a program with mode 0755.
 pub fn write_program(path: &Path, body: impl AsRef<[u8]>) -> io::Result<()> {
     write_program_mode(path, body, 0o755)
 }
 
-/// Writes `body` to `path` with `mode`: into a temporary name beside it, synced and closed, then
-/// renamed over `path`, so no reader sees a part-written file. (The rename does not stop the
-/// stale-descriptor race by itself; [`start`] does.)
+/// Writes `body` to `path` with `mode`, through a shell child that closes the file before it exits
+/// (see the module doc). The body is an argument: no pipe, which a sibling spawn could keep open
+/// (T115-004); `printf` is a shell builtin, so no program is looked up on `PATH`. A body over the
+/// system's argument limit (128 KiB on Linux) is refused by the system, and the error is returned.
+#[cfg(unix)]
 pub fn write_program_mode(path: &Path, body: impl AsRef<[u8]>, mode: u32) -> io::Result<()> {
-    let name = path
-        .file_name()
-        .ok_or_else(|| io::Error::other("a program needs a file name"))?;
-    let mut tmp = OsString::from(".");
-    tmp.push(name);
-    tmp.push(format!(
-        ".{}-{}.tmp",
-        std::process::id(),
-        NEXT.fetch_add(1, Ordering::Relaxed)
-    ));
-    let tmp = path.with_file_name(tmp);
-    let written =
-        write_synced(&tmp, body.as_ref(), mode).and_then(|()| std::fs::rename(&tmp, path));
-    if written.is_err() {
-        let _ = std::fs::remove_file(&tmp);
+    use std::ffi::OsStr;
+    use std::os::unix::ffi::OsStrExt;
+    use std::os::unix::fs::PermissionsExt;
+    use std::process::{Command, Stdio};
+    // Replaces a file that is there, read-only or not, as the rename it replaces did.
+    let _ = std::fs::remove_file(path);
+    let status = Command::new("/bin/sh")
+        .arg("-c")
+        .arg(r#"printf '%s' "$2" > "$1""#)
+        .arg("sh")
+        .arg(path)
+        .arg(OsStr::from_bytes(body.as_ref()))
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .status()?;
+    if !status.success() {
+        return Err(io::Error::other(format!(
+            "{}: the shell did not write the program ({status})",
+            path.display()
+        )));
     }
-    written
+    // A mode change takes no descriptor, so it cannot race a start.
+    std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode))
 }
 
-/// `body` in a new file at `tmp` with `mode`, synced; the file is closed when this returns.
-fn write_synced(tmp: &Path, body: &[u8], mode: u32) -> io::Result<()> {
-    let mut file = std::fs::File::create(tmp)?;
-    file.write_all(body)?;
-    file.sync_all()?;
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(tmp, std::fs::Permissions::from_mode(mode))?;
+/// Copies the program `from` to `to` (a copy of `hae`, or of a fake program, which a test then
+/// starts). `cp` writes the copy in its own process, which exits before this returns, as
+/// [`write_program_mode`] does for its file. Replaces a file that is there, as `fs::copy` does.
+#[cfg(unix)]
+pub fn copy_program(from: impl AsRef<Path>, to: impl AsRef<Path>) -> io::Result<()> {
+    use std::process::{Command, Stdio};
+    let (from, to) = (from.as_ref(), to.as_ref());
+    let _ = std::fs::remove_file(to);
+    let status = Command::new("/bin/cp")
+        .arg(from)
+        .arg(to)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .status()?;
+    if status.success() {
+        Ok(())
+    } else {
+        Err(io::Error::other(format!(
+            "{} -> {}: cp did not copy the program ({status})",
+            from.display(),
+            to.display()
+        )))
     }
-    #[cfg(not(unix))]
+}
+
+/// Copies `from` to `to` (elsewhere there is no `ETXTBSY` to avoid by a child).
+#[cfg(not(unix))]
+pub fn copy_program(from: impl AsRef<Path>, to: impl AsRef<Path>) -> io::Result<()> {
+    std::fs::copy(from, to).map(drop)
+}
+
+/// Writes `body` to `path` with `mode` (elsewhere there is no `ETXTBSY` to avoid by a child).
+#[cfg(not(unix))]
+pub fn write_program_mode(path: &Path, body: impl AsRef<[u8]>, mode: u32) -> io::Result<()> {
     let _ = mode;
-    Ok(())
+    std::fs::write(path, body)
 }
 
 /// Runs `attempt` (a `spawn` or an `output` of a [`write_program`] file) and runs it again, for
@@ -85,6 +116,7 @@ pub fn start<T>(mut attempt: impl FnMut() -> io::Result<T>) -> io::Result<T> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::ffi::OsString;
 
     #[test]
     fn a_program_is_written_whole_under_its_name_and_started() {
@@ -97,11 +129,16 @@ mod tests {
             .unwrap()
             .map(|e| e.unwrap().file_name())
             .collect();
-        assert_eq!(
-            names,
-            vec![OsString::from("prog")],
-            "no temporary name is left"
-        );
+        assert_eq!(names, vec![OsString::from("prog")]);
+    }
+
+    #[test]
+    fn a_body_with_shell_metacharacters_is_written_as_it_is() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("prog");
+        let body = "#!/bin/sh\necho '$HOME \\n %s \"x\" `y` $(z)'\n";
+        write_program(&path, body).unwrap();
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), body);
     }
 
     #[test]

@@ -40,7 +40,7 @@ La última línea muestra el [modo](permission-modes.md), el modelo, el nivel de
 
 Algunas terminales no distinguen Shift+Enter. Ctrl+J funciona en todas.
 
-Puedes cambiar casi todas las teclas en tu [archivo de ajustes](config.md#tui). Esto le quita a Tab el cambio de agente y pasa steer a F5:
+Puedes cambiar casi todas las teclas en la página, en **Settings › Terminal**, o en tu [archivo de ajustes](config.md#tui). Esto le quita a Tab el cambio de agente y pasa steer a F5:
 
 ```jsonc
 {

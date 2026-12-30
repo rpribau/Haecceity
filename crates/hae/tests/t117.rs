@@ -563,7 +563,7 @@ impl StandIn {
         std::fs::create_dir_all(program.parent().unwrap()).unwrap();
         let this = std::env::current_exe().unwrap();
         if std::fs::hard_link(&this, &program).is_err() {
-            std::fs::copy(&this, &program).unwrap();
+            hae_testkit::copy_program(&this, &program).unwrap();
         }
         let child = Command::new(&program)
             .args(["--exact", "a_stand_in_for_the_multiplexers"])

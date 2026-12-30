@@ -39,6 +39,7 @@ mod learn;
 pub mod mcp;
 mod memory;
 mod mode;
+pub use mode::{NEEDS_A_PROJECT, with_no_folder};
 mod new;
 mod note;
 mod ontology;
@@ -470,6 +471,9 @@ pub(crate) fn prompt_agent(name: &str) -> Option<&'static str> {
 
 /// What a command that reads the saved chat says in one with nothing in it yet.
 pub(crate) const NO_TURN_YET: &str = "this chat has no message yet";
+
+/// What a command for a project says in a chat with no folder (SIDEBAR.md [S104], [S105]).
+pub(crate) const NO_FOLDER: &str = "this chat has no folder";
 
 /// The saved session (`None` before the engine saved it, or in unit tests without a store).
 pub(crate) fn saved_session(ctx: &CommandCtx) -> Result<Session, String> {

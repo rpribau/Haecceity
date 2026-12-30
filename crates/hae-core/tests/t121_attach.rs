@@ -560,7 +560,7 @@ fn t121_004_a_servers_instructions_cannot_leave_their_block() {
     let agent = hae_core::builtin_agents().remove(0);
     let env = hae_core::EnvInfo {
         cwd: "/p".into(),
-        project_root: "/p".into(),
+        project_root: Some("/p".into()),
         is_git_repo: false,
         platform: "macos".into(),
         date: "2026-12-28".into(),

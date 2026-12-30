@@ -2,6 +2,7 @@
 import type { McpOffer } from "./McpOffer";
 import type { McpStatus } from "./McpStatus";
 import type { Message } from "./Message";
+import type { Moved } from "./Moved";
 import type { PermissionMode } from "./PermissionMode";
 import type { PermissionRequest } from "./PermissionRequest";
 import type { PromptEcho } from "./PromptEcho";
@@ -48,4 +49,8 @@ prompts?: Array<PromptEcho>,
 /**
  * 0.3.2: the last `McpOffers` of each server that offers something, by its name.
  */
-offers?: { [key in string]: McpOffer }, };
+offers?: { [key in string]: McpOffer }, 
+/**
+ * 0.3.2: a chat that began with no folder and went to this project. Absent: it never moved.
+ */
+moved?: Moved | null, };

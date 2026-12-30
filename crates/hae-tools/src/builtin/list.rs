@@ -7,6 +7,7 @@ use schemars::JsonSchema;
 use serde::Deserialize;
 use serde_json::json;
 
+use super::opened::Opened;
 use super::search::{self, LIMIT};
 use crate::{Tool, ToolContext, ToolError, ToolOutput};
 
@@ -79,7 +80,10 @@ impl Tool for ListTool {
                 )));
             }
             // T89-002: judged and walked where the root was when it was opened.
-            let real = search::real_root(&root).await?;
+            let opened = Opened::open_object(&root)
+                .await?
+                .map_err(|e| super::io_error(&root, e))?;
+            let real = opened.real.clone();
             super::check_external(&ctx, &real, true).await?;
             let rel = super::relative(&ctx, &root);
             super::ask(
@@ -91,6 +95,9 @@ impl Tool for ListTool {
             )
             .await?;
 
+            if super::not_searched(&ctx, &real) {
+                return one_level(&root, rel, &opened, &args.ignore);
+            }
             let globs: Vec<String> = DEFAULT_IGNORES
                 .iter()
                 .map(|g| (*g).to_string())
@@ -127,6 +134,50 @@ impl Tool for ListTool {
             })
         })
     }
+}
+
+/// R24 ([S101]): the names in the folder that was asked about, through its descriptor, and nothing
+/// of what is inside its folders. No ignore file counts: a home that is a repository often ignores
+/// everything.
+fn one_level(
+    root: &Path,
+    title: String,
+    opened: &Opened,
+    ignore: &[String],
+) -> Result<ToolOutput, ToolError> {
+    let mut skip = ignore::overrides::OverrideBuilder::new(&opened.real);
+    for glob in ignore {
+        skip.add(&format!("!{glob}"))
+            .map_err(|e| ToolError::Failed(format!("invalid glob `{glob}`: {e}")))?;
+    }
+    let skip = (skip.build()).map_err(|e| ToolError::Failed(e.to_string()))?;
+    let entries = opened.entries().map_err(|e| super::io_error(root, e))?;
+    let mut names: Vec<(bool, String)> = entries
+        .into_iter()
+        .filter(|(name, is_dir)| {
+            !name.as_encoded_bytes().starts_with(b".") && !skip.matched(name, *is_dir).is_ignore()
+        })
+        // Folders first, as in the tree.
+        .map(|(name, is_dir)| (!is_dir, name.to_string_lossy().into_owned()))
+        .collect();
+    names.sort();
+    let truncated = names.len() > LIMIT;
+    names.truncate(LIMIT);
+    let mut out = format!("{}/\n", root.display());
+    for (file, name) in &names {
+        out.push_str(&format!("  {name}{}\n", if *file { "" } else { "/" }));
+    }
+    out.push_str("\n(Only the names in this folder: list one of its folders to see inside it.)");
+    if truncated {
+        out.push_str(&format!(
+            "\n(Results are truncated: showing first {LIMIT} names.)"
+        ));
+    }
+    Ok(ToolOutput {
+        title,
+        output: out,
+        metadata: json!({ "count": names.len(), "truncated": truncated }),
+    })
 }
 
 /// Keeps `limit` files nearest the root: by depth, then the n-th file of every directory before any

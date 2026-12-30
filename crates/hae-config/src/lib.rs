@@ -14,10 +14,13 @@ pub mod import;
 pub mod keys;
 pub mod legacy;
 mod load;
+pub mod marks;
 pub mod mcp_write;
 pub mod opened;
 mod paths;
+pub mod places;
 mod plugins;
+pub mod projects;
 mod providers;
 mod readiness;
 mod schema;
@@ -48,12 +51,12 @@ pub use readiness::{BUILTIN_TOOLS, HERMES_TOOLS, readiness};
 pub use schema::{
     AgentConfig, AgentMode, CONFIG_FILES, CONFIG_SCHEMA_VERSION, ChatsConfig, CommandConfig,
     CompactionConfig, Config, DEFAULT_BASE_URL, DEFAULT_MODEL, Dialect, ExtensionsConfig,
-    ForgeConfig, HookConfig, HookEvent, IsolationConfig, KnowledgeConfig, KnowledgeModelConfig,
-    LearnConfig, LspConfig, LspServerConfig, McpCatalogConfig, McpOAuthConfig, McpServerConfig,
-    McpServerOptions, ModelOverride, Offer, OnOff, PermissionConfig, PluginsConfig, ProviderConfig,
-    ProviderEntry, SkillsConfig, SubagentsConfig, TeamChatsConfig, TeamConfig, TerminalConfig,
-    ToolOutputConfig, TuiConfig, UiConfig, UpdateConfig, VerifyConfig, default_rules, guarded_read,
-    read_rules, wildcard_match,
+    FoldersConfig, ForgeConfig, HookConfig, HookEvent, IsolationConfig, KnowledgeConfig,
+    KnowledgeModelConfig, LearnConfig, LspConfig, LspServerConfig, McpCatalogConfig,
+    McpOAuthConfig, McpServerConfig, McpServerOptions, ModelOverride, Offer, OnOff,
+    PermissionConfig, PluginsConfig, ProviderConfig, ProviderEntry, SkillsConfig, SubagentsConfig,
+    TeamChatsConfig, TeamConfig, TerminalConfig, ToolOutputConfig, TuiConfig, UiConfig,
+    UpdateConfig, VerifyConfig, default_rules, guarded_read, read_rules, wildcard_match,
 };
 pub use skills::{
     INSTALLED_STATUS, InstalledSkill, MAX_SKILLS, SkillInfo, discover_skills, read_skill_dir,

@@ -2,9 +2,9 @@
 // line per provider: its name, its state in words (Ready · No key yet · Needs no key), where requests go, where its
 // key comes from in words (never the key, never a variable's name: that is in the provider's Details only), and Add a
 // key / Replace / Remove, which open the set-up's key step (the one place the page takes a key). A provider's name
-// opens its sheet in place: the key, the address and what it talks like, as facts in the first step. The timeouts
+// opens its sheet in place (providers/Sheet.tsx). The timeouts
 // below the table are rows of rows/providers.ts. The set-up's `setup/status` gives presence only (S1, FR2).
-import { useCallback, useEffect, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import type { SetupProvider, SetupStatusResult } from "../../gen";
 import { trustedOk } from "../../dialogs/gesture";
 import { refusalText } from "../../state/dialogs";
@@ -14,6 +14,8 @@ import { setupKeyRemove, setupStatus } from "../../wire/client";
 import { openSetup } from "../setup/Setup";
 import { hostOf, savedOn } from "../setup/model";
 import type { ConfigData, KeyState, SettingsData } from "./data";
+import { openAddProvider } from "./providers/Add";
+import { openProvider } from "./providers/Sheet";
 
 export interface ProviderRow {
   id: string;
@@ -64,9 +66,10 @@ export function usesOf(data: SettingsData): Map<string, string[]> {
 }
 
 /** The state in words, and its tone (the mock's: ok, attention, quiet). */
-function stateOf(p: SetupProvider): [string, string] {
+export function stateOf(p: SetupProvider): [string, string] {
   if (p.cli != null) return p.cli === "found" ? ["Ready", "ok"] : ["Needs Claude Code on this computer", "muted"];
-  if (p.key === "not_set") return ["No key yet", "attnc"];
+  // A provider of your own that names no variable is used without a key until one is saved.
+  if (p.key === "not_set") return p.key_vars.length ? ["No key yet", "attnc"] : ["No key saved", "muted"];
   if (p.key === "not_needed") return ["Needs no key", "muted"];
   return ["Ready", "ok"];
 }
@@ -82,10 +85,11 @@ export function keyWords(p: SetupProvider): string {
     case "config":
       return "A key is written in your settings. It is used first.";
   }
+  if (p.key === "not_set" && !p.key_vars.length) return "Used with no key until you save one here.";
   return "";
 }
 
-const where = (p: SetupProvider) => (p.cli != null ? "Claude Code on this computer" : visible(hostOf(p)));
+export const where = (p: SetupProvider) => (p.cli != null ? "Claude Code on this computer" : visible(hostOf(p)));
 
 /** Remove asks once, in place (§5.6). */
 function RemoveKey({ p, done }: { p: SetupProvider; done: (error: string | null) => void }) {
@@ -110,7 +114,7 @@ function RemoveKey({ p, done }: { p: SetupProvider; done: (error: string | null)
 }
 
 /** Add a key, or Replace and Remove for a saved one; a key from this computer or the settings has none here. */
-function KeyActions({ p, reload }: { p: SetupProvider; reload: (error: string | null) => void }) {
+export function KeyActions({ p, reload }: { p: SetupProvider; reload: (error: string | null) => void }) {
   if (p.cli == null && p.key === "not_set")
     return (
       <button type="button" className="btn btn-primary btn-sm" aria-label={`Add a key for ${visible(p.label)}`} onClick={() => openSetup(p.id)}>
@@ -128,86 +132,27 @@ function KeyActions({ p, reload }: { p: SetupProvider; reload: (error: string | 
   );
 }
 
-const DIALECTS: Record<string, string> = { openai_chat: "OpenAI-compatible", openai: "OpenAI-compatible", anthropic: "Anthropic", claude_code: "Claude Code" };
-
-/** One fact of a provider's sheet, drawn as a row: the label and its line, the value, and Details in place. */
-function Fact({ label, meaning, value, why, details }: { label: string; meaning?: string; value: ReactNode; why?: string | null; details: [string, string][] }) {
-  const [open, setOpen] = useState(false);
-  return (
-    <div className="srow">
-      <div className="sl">
-        <b>{label}</b>
-        {meaning && <p>{meaning}</p>}
-        {why && <p className="st-over">{why}</p>}
-      </div>
-      <div className="sc">{value}</div>
-      <div className="sm">
-        <button type="button" className="btn btn-ghost btn-sm st-quiet" aria-expanded={open} onClick={() => setOpen(!open)}>
-          Details
-        </button>
-      </div>
-      {open && (
-        <dl className="facts st-details">
-          {details.map(([t, d]) => (
-            <div key={t}>
-              <dt>{t}</dt>
-              <dd>{d}</dd>
-            </div>
-          ))}
-        </dl>
-      )}
-    </div>
-  );
-}
-
-/** A provider's sheet, in place of the table ([A5]: in the first step every part of it is a fact). */
-function ProviderSheet({ p, dialect, back, reload }: { p: SetupProvider; dialect: string; back: () => void; reload: (error: string | null) => void }) {
-  const name = visible(p.label);
-  const fromHere = p.key_source === "env" ? "This computer provides this provider's key, so its address is not changed from this page." : p.key_source === "config" ? "Your settings hold this provider's key, so its address is not changed from this page." : "Its address is not changed from this page yet.";
-  return (
-    <div className="st-provsheet">
-      <button type="button" className="btn btn-ghost btn-sm cat-back" onClick={back}>
-        ‹ Providers and keys
-      </button>
-      <h3 id="st-prov-h" tabIndex={-1}>
-        {name}
-      </h3>
-      <p className="lede">{stateOf(p)[0]}</p>
-      <Fact
-        label="Key"
-        value={
-          <span className="st-stack-r">
-            <span className="st-keyw">{keyWords(p) || stateOf(p)[0]}</span>
-            <KeyActions p={p} reload={reload} />
-          </span>
-        }
-        details={p.key_source === "env" ? [["Read from", visible(p.key_vars.join(" or "))]] : [["Kept", p.key_source === "file" ? "On this computer, sent only to the provider's address" : p.key === "not_needed" ? "This provider takes no key" : "Nowhere yet"]]}
-      />
-      <Fact label="Where requests go" meaning={`Every message to a ${name} model goes to this address.`} value={<code className="sval">{where(p)}</code>} why={p.cli != null ? null : fromHere} details={[["Name in the settings", `providers.${visible(p.id)}.base_url`]]} />
-      <Fact label="Talks like" meaning="The kind of service this is. Haecceity knows it for the providers it has built in." value={<span className="sval">{DIALECTS[dialect] ?? visible(dialect || "OpenAI-compatible")}</span>} details={[["Name in the settings", `providers.${visible(p.id)}.dialect`]]} />
-    </div>
-  );
-}
-
-export function Providers({ data }: { data: SettingsData }) {
+/** `setup/status`, read on mount and again after a key is removed. */
+export function useProviders() {
   const [status, setStatus] = useState<SetupStatusResult | null>(null);
   const [unread, setUnread] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [open, setOpen] = useState<string | null>(null);
+  const asked = useRef(0);
   const load = useCallback((why: string | null = null) => {
     setError(why);
+    const at = ++asked.current; // an older answer never lands over a newer one (T128-001)
     if (controller)
       setupStatus(controller).then(
-        (s) => (setStatus(s), setUnread(false)),
-        () => (setStatus(null), setUnread(true)),
+        (s) => at === asked.current && (setStatus(s), setUnread(false)),
+        () => at === asked.current && (setStatus(null), setUnread(true)),
       );
   }, []);
   useEffect(() => load(), [load]);
-  useEffect(() => {
-    if (open) document.getElementById("st-prov-h")?.focus({ preventScroll: true });
-  }, [open]);
-  const dialects = new Map(providerRows(data).map((r) => [r.id, r.dialect]));
-  const shown = status?.providers.find((p) => p.id === open);
+  return { status, unread, error, load };
+}
+
+export function Providers() {
+  const { status, unread, error, load } = useProviders();
   return (
     <>
       {error && (
@@ -215,9 +160,7 @@ export function Providers({ data }: { data: SettingsData }) {
           {visible(error)}
         </p>
       )}
-      {shown ? (
-        <ProviderSheet p={shown} dialect={dialects.get(shown.id) ?? ""} back={() => setOpen(null)} reload={load} />
-      ) : !status ? (
+      {!status ? (
         <p className="empty-line">{unread ? "This version of Haecceity does not list its providers here." : "Reading the providers…"}</p>
       ) : (
         <table className="prov-t st-prov-t" aria-label="Providers">
@@ -238,7 +181,7 @@ export function Providers({ data }: { data: SettingsData }) {
               return (
                 <tr key={p.id}>
                   <td>
-                    <button type="button" className="st-link" onClick={() => setOpen(p.id)}>
+                    <button type="button" className="st-link" onClick={() => openProvider(p.id)}>
                       <b>{visible(p.label)}</b>
                     </button>
                   </td>
@@ -246,6 +189,8 @@ export function Providers({ data }: { data: SettingsData }) {
                   <td>{p.cli != null ? where(p) : <code>{where(p)}</code>}</td>
                   <td>
                     <span className="st-keyw">{keyWords(p)}</span>
+                    {/* T143-002: why it has no key, when the address is the reason */}
+                    {p.key === "not_set" && p.host_note && <small className="muted"> {visible(p.host_note)}.</small>}
                   </td>
                   <td className="st-acts">
                     <KeyActions p={p} reload={load} />
@@ -256,13 +201,14 @@ export function Providers({ data }: { data: SettingsData }) {
           </tbody>
         </table>
       )}
-      {!shown && (
-        <div className="detail-actions">
-          <button type="button" className="btn btn-secondary btn-sm" onClick={() => openSetup()}>
-            Set up a model
-          </button>
-        </div>
-      )}
+      <div className="detail-actions">
+        <button type="button" className="btn btn-secondary btn-sm" onClick={() => openSetup()}>
+          Set up a model
+        </button>
+        <button type="button" className="btn btn-secondary btn-sm" onClick={openAddProvider}>
+          Add a provider
+        </button>
+      </div>
       <h3 className="sub3">For every provider</h3>
     </>
   );

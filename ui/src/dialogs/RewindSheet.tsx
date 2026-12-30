@@ -4,7 +4,7 @@
 // which judges every file again; a person's own click or key sends it (`trustedOk`).
 import { useEffect, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
 import type { FileBack, RewindPlan, RewindTurn, RewindWhat } from "../gen";
-import { Files, leftRows } from "../render/Rewind";
+import { Files, leftRows, NoCopies } from "../render/Rewind";
 import { errorText } from "../state/app";
 import { many, SAY, totals } from "../state/rewind";
 import { visible } from "../text/visible";
@@ -267,6 +267,7 @@ export function RewindSheet({ s }: { s: RewindSheetProps }) {
         <>
           {changed > 0 && !force && <p className="rw-says">{SAY.left}</p>}
           <Some key={`left${plan.turn.is}`} rows={leftRows(plan.left)} more={plan.more[2]} few={6} />
+          <NoCopies />
         </>
       )}
       <Stays plan={plan} />

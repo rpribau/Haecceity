@@ -35,6 +35,7 @@ fn ctx() -> ToolContext {
         call_id: "c".into(),
         project_root: PathBuf::from("/tmp"),
         cwd: PathBuf::from("/tmp"),
+        no_project: false,
         cancel: CancellationToken::new(),
         permissions: Arc::new(Allow),
         todos: Arc::default(),

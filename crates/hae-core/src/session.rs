@@ -1,5 +1,6 @@
 //! Session state and JSON persistence.
 
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
 use base64::Engine as _;
@@ -57,6 +58,10 @@ pub struct Session {
     /// goes down. Above 0 the file is format 3 ([`SESSION_FORMAT_WENT_BACK`]). Absent when 0.
     #[serde(default, skip_serializing_if = "is_zero")]
     pub went_back: u32,
+    /// The chat began with no folder and went to `project` (0.3.2, SIDEBAR.md §4). Absent when it
+    /// never moved; an older `hae` reads the file and does not show the line.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub moved: Option<hae_protocol::wire::Moved>,
     pub todos: Vec<Todo>,
     /// Usage of the last step (drives overflow detection).
     pub last_usage: Usage,
@@ -148,6 +153,130 @@ pub struct SessionSummary {
     pub project: Option<PathBuf>,
     /// Whether the session has a user message; `--continue` skips the rest.
     pub prompted: bool,
+}
+
+/// What a list of every project's chats needs of one file (SIDEBAR.md §5.2, R27): never a word of an
+/// answer, a tool, an attachment or an expanded command.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ChatHead {
+    pub id: String,
+    /// The one the person set, else the first of what they typed; through `visible()`, at most
+    /// [`TITLE_CHARS`]. `None`: neither.
+    pub title: Option<String>,
+    /// Unix seconds.
+    pub created_at: u64,
+    pub updated_at: u64,
+    pub project: Option<PathBuf>,
+}
+
+/// The longest title and first prompt of a list.
+const TITLE_CHARS: usize = 120;
+
+/// The top of a session file. The messages after the first of the person are passed over, not built.
+#[derive(Deserialize)]
+struct Head {
+    #[serde(default = "version_1")]
+    format_version: u64,
+    id: String,
+    title: Option<String>,
+    project: Option<PathBuf>,
+    created_at: u64,
+    updated_at: u64,
+    #[serde(rename = "messages", deserialize_with = "first_typed")]
+    typed: Option<String>,
+}
+
+fn version_1() -> u64 {
+    1
+}
+
+fn listed(text: &str) -> Option<String> {
+    let text: String = (hae_protocol::visible(text).chars())
+        .take(TITLE_CHARS)
+        .collect();
+    (!text.trim().is_empty()).then_some(text)
+}
+
+fn first_typed<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<String>, D::Error> {
+    struct First;
+    impl<'de> serde::de::Visitor<'de> for First {
+        type Value = Option<String>;
+
+        fn expecting(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+            f.write_str("the messages of a chat")
+        }
+
+        fn visit_seq<A: serde::de::SeqAccess<'de>>(
+            self,
+            mut seq: A,
+        ) -> Result<Self::Value, A::Error> {
+            let mut typed = None;
+            while let Some(message) = seq.next_element::<Message>()? {
+                if matches!(message, Message::User { .. }) {
+                    typed = listed(crate::knowledge::said(&message));
+                    break;
+                }
+            }
+            while seq.next_element::<serde::de::IgnoredAny>()?.is_some() {}
+            Ok(typed)
+        }
+    }
+    d.deserialize_seq(First)
+}
+
+/// Every chat of the sessions folder, each file read once: what was read is kept by the file's time,
+/// size and number, so the next list reads only what changed. A file that cannot be read is left out.
+#[derive(Debug, Default)]
+pub struct ChatHeads {
+    seen: std::sync::Mutex<HashMap<String, (Stamp, Option<ChatHead>)>>,
+}
+
+impl ChatHeads {
+    /// Most recently updated first.
+    pub fn list(&self, store: &SessionStore) -> std::io::Result<Vec<ChatHead>> {
+        let entries = match std::fs::read_dir(&store.dir) {
+            Ok(entries) => entries,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+            Err(e) => return Err(e),
+        };
+        let mut seen = self.seen.lock().unwrap_or_else(|e| e.into_inner());
+        let mut now = HashMap::new();
+        for entry in entries.flatten() {
+            let Ok(name) = entry.file_name().into_string() else {
+                continue;
+            };
+            let Some(id) = name.strip_suffix(".json").filter(|id| valid_id(id)) else {
+                continue;
+            };
+            // Of the name itself, never of what a link leads to.
+            let Ok(meta) = entry.metadata() else { continue };
+            let kept = match seen.remove(id) {
+                Some(kept) if kept.0 == stamp(&meta) => kept,
+                _ => match read_own(&entry.path()) {
+                    Ok((stamp, text)) => (stamp, head(id, &text)),
+                    Err(_) => (stamp(&meta), None),
+                },
+            };
+            now.insert(id.to_owned(), kept);
+        }
+        *seen = now;
+        let mut heads: Vec<ChatHead> = seen.values().filter_map(|(_, h)| h.clone()).collect();
+        heads.sort_by(|a, b| b.updated_at.cmp(&a.updated_at).then(b.id.cmp(&a.id)));
+        Ok(heads)
+    }
+}
+
+/// The same files as [`SessionStore::load`] takes: a known format, the id its name.
+fn head(id: &str, text: &str) -> Option<ChatHead> {
+    let head: Head = serde_json::from_str(text).ok()?;
+    let ours = head.id == id && head.format_version <= u64::from(SESSION_FORMAT_WENT_BACK);
+    ours.then(|| ChatHead {
+        id: head.id,
+        title: head.title.as_deref().and_then(listed).or(head.typed),
+        created_at: head.created_at,
+        updated_at: head.updated_at,
+        project: head.project,
+    })
 }
 
 /// T45-005: an id is a file name and a field shown to the model: letters, digits, `_`, `-`, `.`
@@ -387,7 +516,49 @@ impl SessionStore {
         project: &Path,
         id: &str,
         title: &str,
+        read: impl FnMut(),
+    ) -> Result<(), CoreError> {
+        self.rewrite(id, read, |session, value| {
+            let here = session.project.as_deref() == Some(project);
+            value["title"] = (!title.is_empty()).then_some(title).into();
+            here
+        })
+    }
+
+    /// SIDEBAR.md §4, R10: the closed chat `id`, whose project is one of `from`, goes to the folder
+    /// `to`; with `moved` (the project's name and its folder as shown) the file says where its line
+    /// stands. Nothing else in it changes. As [`SessionStore::retitle`] for the rest.
+    pub fn refile(
+        &self,
+        id: &str,
+        from: &[PathBuf],
+        to: &Path,
+        moved: Option<(&str, &str)>,
+    ) -> Result<(), CoreError> {
+        self.rewrite(
+            id,
+            || {},
+            |session, value| {
+                value["project"] = serde_json::json!(to);
+                if let Some((name, path)) = moved {
+                    value["moved"] = serde_json::json!(hae_protocol::wire::Moved {
+                        after: session.messages.len() as u32,
+                        name: name.to_owned(),
+                        path: path.to_owned(),
+                    });
+                }
+                (session.project.as_ref()).is_some_and(|p| from.contains(p))
+                    && (moved.is_none() || session.moved.is_none())
+            },
+        )
+    }
+
+    /// `change` on the file of the closed chat `id`; `false` from it: the chat is not the one meant.
+    fn rewrite(
+        &self,
+        id: &str,
         mut read: impl FnMut(),
+        change: impl Fn(&Session, &mut serde_json::Value) -> bool,
     ) -> Result<(), CoreError> {
         let path = self.path(id)?;
         let io = |source: std::io::Error| match source.kind() {
@@ -402,13 +573,12 @@ impl SessionStore {
         for _ in 0..3 {
             let (seen, text) = read_own(&path).map_err(io)?;
             let session = Self::parse(path.clone(), id, &text)?;
-            if session.project.as_deref() != Some(project) {
-                return Err(CoreError::SessionNotFound(id.to_owned()));
-            }
             // The value and not the `Session`: what this build does not know stays.
             let mut value: serde_json::Value =
                 serde_json::from_str(&text).map_err(|e| io(e.into()))?;
-            value["title"] = (!title.is_empty()).then_some(title).into();
+            if !change(&session, &mut value) {
+                return Err(CoreError::SessionNotFound(id.to_owned()));
+            }
             let json = serde_json::to_vec(&value).map_err(|e| io(e.into()))?;
             read();
             let _ = std::fs::remove_file(&tmp);

@@ -3,7 +3,6 @@
 #![cfg(any(target_os = "macos", all(target_os = "linux", feature = "window")))]
 
 use std::io::{BufRead, Write};
-use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
 use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
@@ -69,11 +68,10 @@ fn after_an_update_every_folder_opens_as_the_new_version() {
     let at = |name: &str| folder.path().join(name);
     // In place by a rename, as the installer does it.
     let put = |name: &str, text: &str| {
-        std::fs::write(at("new"), text).unwrap();
-        std::fs::set_permissions(at("new"), std::fs::Permissions::from_mode(0o755)).unwrap();
+        hae_testkit::write_program(&at("new"), text).unwrap();
         std::fs::rename(at("new"), at(name)).unwrap();
     };
-    std::fs::copy(env!("CARGO_BIN_EXE_hae-app"), at("hae-app")).unwrap();
+    hae_testkit::copy_program(env!("CARGO_BIN_EXE_hae-app"), at("hae-app")).unwrap();
     put("hae", &ENGINE.replace("VERSION", hae_app::VERSION));
     let real = |name: &str| at(name).canonicalize().unwrap();
     for name in ["tamarind", "walnut", "h"] {

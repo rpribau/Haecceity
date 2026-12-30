@@ -195,7 +195,8 @@ describe("ST6r's rows against the mock wire", () => {
       { key: "tui.ascii", value: true, confirmed: false },
       { key: "tui.ascii", value: undefined, confirmed: false },
     ]);
-    expect(row("tui.keybinds").querySelector(".soon-tag")?.textContent).toBe("Not in this page yet");
+    expect(row("tui.keybinds").querySelector(".soon-tag")).toBeNull();
+    expect(row("tui.keybinds").querySelector("table")).not.toBeNull();
     expect(row("tui.mouse").textContent).toContain("Applies the next time the terminal UI starts.");
   });
 });

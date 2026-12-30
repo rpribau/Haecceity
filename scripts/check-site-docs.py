@@ -166,7 +166,8 @@ def defaults():
         "TeamChatsConfig": "team.chats", "LspConfig": "lsp", "LspServerConfig": "lsp.servers.*",
         "WebConfig": "web", "WebLimits": "web.limits", "WebFetchConfig": "web.fetch",
         "WebCacheConfig": "web.cache", "WebIndexConfig": "web.index", "WebCrawlConfig": "web.crawl",
-        "ExtensionsConfig": "extensions", "TerminalConfig": "terminal", "UpdateConfig": "update",
+        "ExtensionsConfig": "extensions", "TerminalConfig": "terminal", "FoldersConfig": "folders",
+        "UpdateConfig": "update",
     }  # fmt: skip
     out = {}
     for name in ("schema.rs", "web.rs"):

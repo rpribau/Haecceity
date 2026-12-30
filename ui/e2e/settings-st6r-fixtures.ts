@@ -25,7 +25,7 @@ export const st6rRows: HostRowFixture[] = [
   { key: "tui.screen_reader", kind: bool, value: false, default: false, ...next, project: "yes" },
   { key: "tui.show_thinking", kind: bool, value: false, default: false, ...next, project: "yes" },
   { key: "tui.mouse", kind: bool, value: true, default: true, ...next, project: "yes" },
-  { key: "tui.keybinds", kind: { kind: "map", max: 128 }, value: {}, default: {}, ...next, page: false, why: "Not in this page yet." },
+  { key: "tui.keybinds", kind: { kind: "map", max: 128 }, value: {}, default: {}, ...next },
 ];
 
 export const st6rOptions: MockWireOptions = {

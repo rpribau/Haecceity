@@ -7,13 +7,15 @@ use std::sync::{Arc, Mutex};
 
 use futures::future::BoxFuture;
 pub(crate) use hae_config::guarded_read;
+pub(crate) use hae_config::places::browsers_in;
+use hae_config::places::same_file;
 pub use hae_config::wildcard_match;
 use hae_protocol::WEBFETCH_UNSEEN;
 use hae_protocol::{
     AgentEvent, ChildRef, LeftWhy, PermissionAction, PermissionMode, PermissionReply,
     PermissionRequest, PermissionRule, Ruleset, keys,
 };
-use hae_tools::builtin::{BASH_INTERPRETER_INPUT, BASH_UNPARSED};
+use hae_tools::builtin::{BASH_INTERPRETER_INPUT, BASH_UNPARSED, FOLDER_ASKED};
 use hae_tools::{PermissionAsk, PermissionGate, ToolError};
 use tokio::sync::{mpsc, oneshot};
 
@@ -248,118 +250,6 @@ pub(crate) fn credentials() -> Vec<Credential> {
 
 /// The label of a [`browsers_in`] row.
 pub(crate) const BROWSER: &str = "a web browser's own folder";
-
-/// DESKTOP-APP.md §7, question 5 (the owner: yes): the folders where the person's browsers keep their
-/// sign-ins and history. `config`: Haecceity's config folder, whose parent is the person's
-/// `XDG_CONFIG_HOME`. A folder that is not there yet counts when the one above it is: a missing row
-/// also keeps commands from making what is above it, which here belongs to other programs (`~/snap`).
-/// A cache counts only when it is there.
-// shortcut: the browsers and places known here; one started with `--user-data-dir`, or a browser not
-// listed, is not covered.
-pub(crate) fn browsers_in(home: &Path, config: Option<&Path>, macos: bool) -> Vec<PathBuf> {
-    // Under `Application Support` or the config folder, and under the same name in the caches.
-    let (bases, names, caches): (Vec<PathBuf>, &[&str], PathBuf) = if macos {
-        (
-            vec![home.join("Library/Application Support")],
-            &[
-                "Google/Chrome",
-                "Google/Chrome Beta",
-                "Google/Chrome Dev",
-                "Google/Chrome Canary",
-                "Chromium",
-                "Firefox",
-                "BraveSoftware",
-                "Microsoft Edge",
-                "Microsoft Edge Beta",
-                "Microsoft Edge Dev",
-                "Microsoft Edge Canary",
-                "Arc",
-                "Dia",
-                "Comet",
-                "com.openai.atlas",
-                "Vivaldi",
-                "com.operasoftware.Opera",
-                "com.operasoftware.OperaGX",
-                "Naver/Whale",
-                "Orion",
-                "zen",
-                "librewolf",
-                "Waterfox",
-                "TorBrowser-Data",
-                "com.apple.Safari",
-            ],
-            home.join("Library/Caches"),
-        )
-    } else {
-        let mut bases = vec![home.join(".config")];
-        bases.extend(config.and_then(Path::parent).map(Path::to_owned));
-        (
-            bases,
-            &[
-                "google-chrome",
-                "google-chrome-beta",
-                "google-chrome-unstable",
-                "chromium",
-                "mozilla",
-                "BraveSoftware",
-                "microsoft-edge",
-                "microsoft-edge-beta",
-                "microsoft-edge-dev",
-                "vivaldi",
-                "opera",
-                "naver-whale",
-                "zen",
-                "librewolf",
-                "epiphany",
-            ],
-            home.join(".cache"),
-        )
-    };
-    let own: &[&str] = if macos {
-        &[
-            "Library/Safari",
-            "Library/Cookies",
-            "Library/Containers/com.apple.Safari",
-            // T131-006: Orion's cookies, sites' data and cache, where every WebKit program keeps them.
-            "Library/HTTPStorages/com.kagi.kagimacOS",
-            "Library/HTTPStorages/com.kagi.kagimacOS.binarycookies",
-            "Library/WebKit/com.kagi.kagimacOS",
-            "Library/Caches/com.kagi.kagimacOS",
-        ]
-    } else {
-        &[
-            ".mozilla",
-            ".zen",
-            ".librewolf",
-            ".waterfox",
-            ".local/share/epiphany",
-            "snap/firefox",
-            "snap/chromium",
-            "snap/brave",
-            "snap/opera",
-            "snap/vivaldi",
-            ".var/app/org.mozilla.firefox",
-            ".var/app/com.google.Chrome",
-            ".var/app/org.chromium.Chromium",
-            ".var/app/com.brave.Browser",
-            ".var/app/com.microsoft.Edge",
-            ".var/app/com.vivaldi.Vivaldi",
-            ".var/app/com.opera.Opera",
-            ".var/app/io.gitlab.librewolf-community",
-            ".var/app/app.zen_browser.zen",
-            ".var/app/org.gnome.Epiphany",
-        ]
-    };
-    let mut folders: Vec<PathBuf> = (bases.iter())
-        .flat_map(|base| names.iter().map(move |name| base.join(name)))
-        .chain(own.iter().map(|name| home.join(name)))
-        .filter(|dir| dir.exists() || dir.parent().is_some_and(Path::is_dir))
-        .chain((names.iter().map(|name| caches.join(name))).filter(|dir| dir.exists()))
-        .collect();
-    folders.sort();
-    folders.dedup();
-    folders
-}
 
 /// [`credentials`] for the data folder `data` (the engine's own, which a test moves).
 pub(crate) fn credentials_in(data: &Path) -> Vec<Credential> {
@@ -850,20 +740,6 @@ fn ignores_case(dir: &Path) -> bool {
         }
     }
     true
-}
-
-#[cfg(unix)]
-fn same_file(a: &Path, b: &Path) -> bool {
-    use std::os::unix::fs::MetadataExt;
-    match (std::fs::metadata(a), std::fs::metadata(b)) {
-        (Ok(a), Ok(b)) => (a.dev(), a.ino()) == (b.dev(), b.ino()),
-        _ => false,
-    }
-}
-
-#[cfg(not(unix))]
-fn same_file(_: &Path, b: &Path) -> bool {
-    b.exists()
 }
 
 /// Upper size of a trust ask's identity and content ([`trust_key`]); a larger one is refused.
@@ -2584,7 +2460,11 @@ impl PermissionManager {
         // A bash command the check cannot parse, or code fed to an interpreter, may run anything:
         // no allow rule (`* allow` included) vouches for it, so it asks. `exit_plan` always asks.
         // A deny above still denies.
-        if is_marked(permission, patterns) || protected_edit(permission, patterns, metadata) {
+        // Nor for a command whose folder was not asked about apart (SIDEBAR.md R9).
+        if is_marked(permission, patterns)
+            || protected_edit(permission, patterns, metadata)
+            || metadata[FOLDER_ASKED] == false
+        {
             all_allowed = false;
         }
         if mode == PermissionMode::Yolo && !yolo_keeps(permission, patterns) {
@@ -2880,6 +2760,10 @@ impl Drop for PendingGuard<'_> {
 impl PermissionGate for PermissionManager {
     fn ask(&self, request: PermissionAsk) -> BoxFuture<'_, Result<(), ToolError>> {
         Box::pin(self.ask_for(None, request))
+    }
+
+    fn would_ask(&self, request: &PermissionAsk) -> Result<bool, ToolError> {
+        self.rules_allow(request).map(|allowed| !allowed)
     }
 
     fn ask_quote(&self, read: PermissionAsk) -> BoxFuture<'_, Result<(), ToolError>> {
@@ -4508,6 +4392,41 @@ mod mode_tests {
 
     /// The base layer is in the floor: a project `bash: allow` (also an agent's) cannot lift
     /// manual's ask, while the user's own agent rule can.
+    /// SIDEBAR.md R9: a command asked about with its folder waits for its own answer, though the same
+    /// command is allowed for the chat meanwhile.
+    #[tokio::test]
+    async fn a_command_that_waits_with_its_folder_is_answered_by_nothing_else() {
+        let (manager, _, mut rx) = manager(PermissionMode::Manual, &[], &[]);
+        let command = |folder: bool| {
+            let mut ask = PermissionAsk {
+                always: vec!["ls *".into()],
+                ..ask(keys::BASH, &["ls ."])
+            };
+            if folder {
+                ask.metadata = serde_json::json!({ FOLDER_ASKED: false });
+            }
+            ask
+        };
+        let gate = |ask: PermissionAsk| {
+            let manager = manager.clone();
+            tokio::spawn(async move { manager.ask(ask).await })
+        };
+        let (with, plain) = (gate(command(true)), gate(command(false)));
+        let mut ids = Vec::new();
+        for _ in 0..2 {
+            let request = requested(&mut rx).await;
+            ids.push((request.metadata[FOLDER_ASKED].is_null(), request.id));
+        }
+        ids.sort();
+        assert!(manager.reply(&ids[1].1, PermissionReply::Always));
+        plain.await.unwrap().unwrap();
+        assert!(manager.waiting(), "the one with its folder still waits");
+        assert_eq!(manager.would_ask(&command(false)).ok(), Some(false));
+        assert_eq!(manager.would_ask(&command(true)).ok(), Some(true));
+        assert!(manager.reply(&ids[0].1, PermissionReply::Once));
+        with.await.unwrap().unwrap();
+    }
+
     #[test]
     fn permission_matrix_project_rules_never_lift_the_base() {
         for project in [rule("bash", "*", Allow), rule("*", "*", Allow)] {

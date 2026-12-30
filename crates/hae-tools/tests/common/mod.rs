@@ -92,6 +92,7 @@ impl Fixture {
             call_id: "call_1".into(),
             project_root: root.clone(),
             cwd: root.clone(),
+            no_project: false,
             cancel: CancellationToken::new(),
             permissions: gate.clone(),
             todos: Arc::default(),

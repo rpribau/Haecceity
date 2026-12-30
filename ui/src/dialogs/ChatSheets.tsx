@@ -5,7 +5,7 @@
 // first, then the confirm with the hash of what was shown where the engine asks for one. Nothing here decides what
 // may leave: the engine refuses, and its refusal is shown as it said it.
 import "../pages/chats.css";
-import { useEffect, useRef, useState, type ReactNode } from "react";
+import { useEffect, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
 import { openPage, refusalText } from "../state/dialogs";
 import { createStore, useStore } from "../state/store";
 import { toast, type CommandReplyEvent } from "../state/app";
@@ -35,14 +35,17 @@ export type Sheet =
   | { kind: "again"; plan: RewindPlan; first: boolean }
   // UP2: the question before an update.
   | { kind: "update"; version: string }
-  | { kind: "forget"; session: string; run: (args: string) => Promise<CommandReplyEvent>; done: (said: string) => void };
+  // `title`, `back`: from the menu of a chat (SIDEBAR.md §8.3), until the engine says it; it closed and nothing went.
+  | { kind: "forget"; session: string; title?: string; back?: () => void; run: (args: string) => Promise<CommandReplyEvent>; done: (said: string) => void };
 
 export const chatSheet = createStore<{ sheet: Sheet | null }>({ sheet: null });
 export const openSheet = (sheet: Sheet) => chatSheet.setState({ sheet });
 /** Closes the sheet; what the engine said it did is a toast (the shell's one status region). */
 export const closeSheet = (said = "") => {
+  const { sheet } = chatSheet.getState();
   chatSheet.setState({ sheet: null });
   if (said) toast(said);
+  else if (sheet?.kind === "forget") sheet.back?.();
 };
 
 /** Mounted once by the App: the open sheet. */
@@ -66,14 +69,28 @@ export function ChatSheetHost() {
   );
 }
 
-export function Frame({ title, danger, className, children, actions }: { title: ReactNode; danger?: boolean; className?: string; children: ReactNode; actions: ReactNode }) {
+/** `close`: of a sheet that is not one of `chatSheet`'s. */
+export function Frame({ title, danger, className, close = closeSheet, children, actions }: { title: ReactNode; danger?: boolean; className?: string; close?: () => void; children: ReactNode; actions: ReactNode }) {
   const panel = useRef<HTMLDivElement>(null);
   useEffect(() => {
     const el = panel.current;
     (el?.querySelector<HTMLElement>("textarea, input:not([type=checkbox])") ?? el?.querySelector<HTMLElement>("h2"))?.focus();
   }, []);
+  const onKey = (e: KeyboardEvent) => {
+    if (e.key === "Escape") {
+      e.stopPropagation();
+      close();
+    } else if (e.key === "Tab" && !e.defaultPrevented) {
+      // The focus stays in the sheet: from its last stop to its first, and back.
+      const stops = [...panel.current!.querySelectorAll<HTMLElement>("a[href], button:not(:disabled), input:not(:disabled), textarea:not(:disabled), select:not(:disabled), summary, [tabindex='0']")];
+      const at = stops.indexOf(document.activeElement as HTMLElement);
+      if (!stops.length || (e.shiftKey ? at > 0 : at < stops.length - 1)) return;
+      e.preventDefault();
+      stops.at(e.shiftKey ? -1 : 0)!.focus();
+    }
+  };
   return (
-    <div className="ch-sheet" onMouseDown={(e) => e.target === e.currentTarget && closeSheet()} onKeyDown={(e) => e.key === "Escape" && (e.stopPropagation(), closeSheet())}>
+    <div className="ch-sheet" onMouseDown={(e) => e.target === e.currentTarget && close()} onKeyDown={onKey}>
       <div ref={panel} className={`ch-dlg${danger ? " ch-dlg-danger" : ""}${className ? ` ${className}` : ""}`} role="dialog" aria-modal="true" aria-labelledby="ch-dlg-h">
         <h2 id="ch-dlg-h" className="ch-dlg-h" tabIndex={-1}>
           {title}
@@ -481,7 +498,7 @@ function ForgetSheet({ s }: { s: Extract<Sheet, { kind: "forget" }> }) {
   const goes = ask?.lines.filter((l) => l !== reach) ?? [];
   return (
     <Frame
-      title={ask ? `${W.forgetTitle} “${visible(ask.data.title)}”` : W.forgetTitle}
+      title={ask || s.title ? `${W.forgetTitle} “${visible(ask?.data.title || s.title || "")}”` : W.forgetTitle}
       danger
       actions={
         <>

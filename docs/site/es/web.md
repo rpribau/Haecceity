@@ -38,6 +38,8 @@ En **Settings › Web**:
 | **Never these sites** | Estos no se leen |
 | **Remember the pages it read** | Guarda una copia de las páginas en esta computadora, para volver a encontrarlas |
 
+En **More** están la espera máxima por una página, el espacio para las páginas guardadas, el lector en segundo plano, un servidor de búsqueda propio y la lista de peticiones web.
+
 Un cambio se aplica cuando Haecceity arranca de nuevo. `/web off` apaga la web de inmediato, en este chat.
 
 `/web index clear` borra las páginas guardadas.

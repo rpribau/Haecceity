@@ -26,7 +26,7 @@ Every turn ends with a line that Haecceity writes, not the model:
 
 ## Declare your own check
 
-A check is one command that must pass when a turn ends. Haecceity runs it itself. Put it in your [settings file](settings.md):
+A check is one command that must pass when a turn ends. Haecceity runs it itself. Set it in **Settings › Checks**, or in your [settings file](settings.md):
 
 ```jsonc
 {

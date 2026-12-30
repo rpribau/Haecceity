@@ -1,6 +1,6 @@
 //! The host's settings verbs (SETTINGS-UI.md §6, §8, ST2): `settings/get`, `set`, `confirm`,
 //! `undo`, `seen` and `file`, and (ST7a) `secrets/set` and `secrets/remove`; [`signin`] has
-//! ST7b's and ST7c's sign-ins. The skill verb stays a stub (`not_yet`) until ST7d.
+//! ST7b's and ST7c's sign-ins; [`skill`] has `skills/install` (ST7d).
 //!
 //! **Who is a person.** Every verb that writes passes [`gate::settings_write`]: a paired
 //! WebSocket a person reads with the trust screen, never stdio (so never ACP, `--stdio` or a
@@ -46,7 +46,6 @@ use hae_config::settings::{self as table, Guard, Kind, MAPS, MapDef, NOT_IN_PAGE
 use hae_config::settings_log::{self as log, Viewer, url_shown};
 use hae_config::write::{self, ABSENT, Change, Snapshot, WriteError};
 use hae_config::{ConfigError, ConfigOrigin, LoadOptions, LoadedConfig, mcp_write, secrets};
-use hae_protocol::visible;
 use hae_protocol::wire::{
     Empty, RpcError, SecretRemoveParams, SecretSetParams, SecretSetResult, SettingClass,
     SettingMap, SettingOrigin, SettingRow, SettingsChangedParams, SettingsConfirmLine,
@@ -54,6 +53,7 @@ use hae_protocol::wire::{
     SettingsFileState, SettingsGetParams, SettingsGetResult, SettingsRefusal, SettingsSaved,
     SettingsSeenParams, SettingsSetParams, SettingsSetResult, SettingsUndoParams, codes,
 };
+use hae_protocol::{PermissionAction, visible};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
@@ -63,7 +63,9 @@ use crate::Slots;
 use crate::gate::{self, ConfirmCheck};
 
 mod signin;
+mod skill;
 pub use signin::{signin_cancel, signin_out, signin_start, signin_status};
+pub use skill::skill_install;
 
 #[cfg(test)]
 mod tests;
@@ -78,7 +80,43 @@ const MAX_CHANGES: usize = 16;
 
 /// The guard's sentence when a provider's key would come from this computer (`[A5]`).
 const ENV_KEY: &str =
-    "This computer provides this provider's key, so its address is changed in the settings file.";
+    "This computer provides this provider's key, so its address is not changed from this page.";
+/// The same, for a key (or a header) the settings themselves hold.
+const HELD_KEY: &str =
+    "Your settings hold this provider's key, so its address is not changed from this page.";
+/// T143-002: said on the confirmation of an address whose key would be a variable's.
+const NO_VARIABLE_KEY: &str = "A key from this computer's variables is never sent to an address set \
+    from this page. If it needs a key, save one for this address.";
+/// T143-004: the confirmation of a key that changes the mode or sends.
+const KEY_TAKEN: &str = "A key now changes the permission mode or sends your message. If you also press it for \
+    something else, such as scrolling or Enter, it then does that without asking.";
+/// F5: the agent new chats start in stays one a chat can start in.
+const STARTS_IN: &str =
+    "New chats start in this agent. Choose another one in How new chats work first.";
+/// F9: a file of the person's own folder wins over the settings, so a save would change nothing.
+const AGENT_FILE: &str =
+    "Made as a file in your agents folder. This page shows it and does not change it.";
+const COMMAND_FILE: &str =
+    "Made as a file in your commands folder. This page shows it and does not change it.";
+const SNIPPET: &str = "A saved prompt snippet. This page shows it and does not change it.";
+/// The settings of the Claude plan that say where its login is sent (`setup::resolve_upstream`).
+const CLAUDE_ROUTE: [&str; 3] = ["upstream_url", "upstream_proxy", "upstream_ca_file"];
+const LOGIN_STAYS: &str = "Where the Claude login is sent is not changed from this page.";
+/// `claude_config_dir` chooses which Claude login every chat on the plan uses (T141-004).
+const LOGIN_DIR: &str = "claude_config_dir";
+const LOGIN_DIR_STAYS: &str =
+    "The folder the Claude login is read from is changed in your settings file, by hand.";
+/// `claude_code` is no form of messages to the provider's address (T141-005).
+const CLAUDE_PROGRAM: &str = "Claude Code is a different program, started on this computer with your Claude login, \
+     that sends your messages to Anthropic. It is chosen in your settings file, by hand.";
+/// A command's text may hold shell commands: the confirmation says so.
+const SHELL_IN_TEXT: &str =
+    "A part written as !`…` runs on this computer each time the command is run, with no question.";
+/// A template that writes `` !$1`…` `` is refused when run (T141-003).
+const SHELL_REFUSED: &str = "A shell part built out of an argument, such as !$1`…`, is refused: \
+     the command is not run, so no part of it runs on this computer.";
+/// What turning a hook back on does (the row's own sentence is about turning it off).
+const HOOK_ON: &str = "This hook's command then runs on this computer again, with no question.";
 /// `[A11]`: a host of kind GitHub.
 const GITHUB: &str =
     "A GitHub host's kind, network and certificate are not changed from this page.";
@@ -111,6 +149,8 @@ pub struct Served {
     confirms: VecDeque<Instant>,
     /// ST7b, ST7c: its sign-in, running or just over.
     signin: Option<signin::Flow>,
+    /// ST7d: the skill plan it was shown, not yet installed (one: a newer one replaces it).
+    skill: Option<skill::Planned>,
 }
 
 /// A confirmation drawn and not yet used.
@@ -147,6 +187,8 @@ pub struct Memory {
     /// Sign-ins started in the last minute, by any connection.
     signins: Mutex<VecDeque<Instant>>,
     signin_wait: Mutex<Option<std::time::Duration>>,
+    /// The store's lock file is read and written whole: one install at a time.
+    installing: Mutex<()>,
 }
 
 impl std::fmt::Debug for Memory {
@@ -177,7 +219,7 @@ impl Memory {
         *self.terminal.lock().unwrap_or_else(|e| e.into_inner()) = Some(terminal);
     }
 
-    fn say(&self, line: String) {
+    pub(crate) fn say(&self, line: String) {
         let terminal = self
             .terminal
             .lock()
@@ -606,19 +648,46 @@ fn shown(ctx: &Ctx, row: &Row, value: &Value, effective: bool) -> Value {
     if is_url(row) {
         v = replace_all(&v, &|s: &str| url_shown(s));
     }
+    // A map of free names: a part under a secret's name, or an address with a login, leaves as
+    // the log would keep it, and the page then does not edit the map.
+    if matches!(row.kind, Kind::Map(_)) {
+        v = log::redact(&row.segments().collect::<Vec<_>>(), Some(&v), secrets).0;
+    }
     v
+}
+
+/// A value with no row of its own, such as a whole entry being removed (T141-001): each part is
+/// shown by its row, and a secret's place without one only as set.
+fn scrubbed(ctx: &Ctx, path: &[String], value: &Value) -> Value {
+    if let Some(row) = table::row_for(path) {
+        return shown(ctx, row, value, false);
+    }
+    match value {
+        Value::Object(o) if !log::secret_path(path) => Value::Object(
+            o.iter()
+                .map(|(k, v)| {
+                    let path: Vec<String> = path.iter().chain([k]).cloned().collect();
+                    (k.clone(), scrubbed(ctx, &path, v))
+                })
+                .collect(),
+        ),
+        v => log::redact(path, Some(v), &ctx.secrets).0,
+    }
 }
 
 /// The value as one line of a confirmation: words, never JSON. Never cut (T81-003): the confirm
 /// approves what was drawn, and each row's own check bounds its value.
-fn words(ctx: &Ctx, row: Option<&Row>, value: Option<&Value>) -> String {
+fn words(ctx: &Ctx, path: &[String], row: Option<&Row>, value: Option<&Value>) -> String {
     let Some(value) = value.filter(|v| !v.is_null()) else {
         return "The default".into();
     };
     let v = match row {
         Some(row) => shown(ctx, row, value, false),
-        None => value.clone(),
+        None => scrubbed(ctx, path, value),
     };
+    if row.is_some_and(|r| r.kind == Kind::Rules) {
+        return visible(&rules_words(&v));
+    }
     let text = match &v {
         Value::Bool(true) => "On".into(),
         Value::Bool(false) => "Off".into(),
@@ -642,6 +711,39 @@ fn words(ctx: &Ctx, row: Option<&Row>, value: Option<&Value>) -> String {
         Value::Null => "The default".into(),
     };
     visible(&text)
+}
+
+/// Permission rules as a person reads them: "Run a command: git push * → Ask first".
+fn rules_words(value: &Value) -> String {
+    let Ok(rules) = <hae_config::PermissionConfig as serde::Deserialize>::deserialize(value) else {
+        return "Rules this page cannot say".into();
+    };
+    let lines: Vec<String> = (rules.0.0.iter())
+        .map(|r| {
+            let tool = match r.permission.as_str() {
+                "bash" => "Run a command",
+                "edit" => "Edit a file",
+                "read" => "Read a file",
+                "webfetch" => "Read a page",
+                "*" => "Any tool",
+                other => other,
+            };
+            let does = match r.action {
+                PermissionAction::Allow => "Allow without asking",
+                PermissionAction::Ask => "Ask first",
+                PermissionAction::Deny => "Never allow",
+            };
+            match r.pattern.as_str() {
+                "*" => format!("{tool} → {does}"),
+                pattern => format!("{tool}: {pattern} → {does}"),
+            }
+        })
+        .collect();
+    if lines.is_empty() {
+        "None".into()
+    } else {
+        lines.join("; ")
+    }
 }
 
 /// One item of a list, quoted when the space between items would not tell where it ends.
@@ -676,6 +778,22 @@ fn address_to_confirm(ctx: &Ctx, address: &str) -> String {
     visible(&text)
 }
 
+/// A provider's confirmation shows the port also when an `@` follows the host, which
+/// [`url_shown`] leaves out (T85-002, for what is stored and listed): this line is drawn to the
+/// connection that typed the address.
+fn with_port(shown: String, address: &str) -> String {
+    let port = url::Url::parse(address).ok().and_then(|u| u.port());
+    let after_at = address
+        .split_once("://")
+        .is_some_and(|(_, a)| a.contains('@'));
+    match (port, shown.strip_suffix("/…")) {
+        (Some(p), Some(host)) if after_at && !host.ends_with(&format!(":{p}")) => {
+            format!("{host}:{p}/…")
+        }
+        _ => shown,
+    }
+}
+
 /// A command, an address or a path is drawn in mono (§8.3).
 fn mono(row: Option<&Row>) -> bool {
     row.is_some_and(|r| {
@@ -687,7 +805,19 @@ fn mono(row: Option<&Row>) -> bool {
 /// confirm; the setting's name for any other.
 fn label(path: &[String]) -> String {
     let Some(row) = table::row_for(path) else {
-        return visible(&table::shown_key(path));
+        let name = |what: &str| format!("The {what} {}", visible(&path[path.len() - 1]));
+        return match table::map_for(path).map(|m| m.key) {
+            Some("hooks") => name("hook"),
+            Some("agent") => name("agent"),
+            Some("command") => name("command"),
+            Some("lsp.servers") => name("language server"),
+            Some("mcp") => name("server"),
+            Some("forge") => name("forge"),
+            Some("models") => name("model"),
+            Some("providers") => name("provider"),
+            Some("web.sources") => name("search source"),
+            _ => visible(&table::shown_key(path)),
+        };
     };
     let text = match row.pattern {
         "tui.permission_mode" => "How a new chat starts",
@@ -725,6 +855,7 @@ fn label(path: &[String]) -> String {
         "team.redact_labels" => "Words never published",
         "extensions.project" => "Read this project's agents, commands and hooks",
         "terminal.enabled" => "Terminals in the page",
+        "folders.browse" => "Folders in the page",
         "update.check" => "Tell me when a new version is out",
         "verify.report" => "Say what was proved after each turn",
         "verify.trace" => "Keep a record of each chat's work",
@@ -745,6 +876,122 @@ fn label(path: &[String]) -> String {
         "web.crawl.background" => "Read more pages in the background",
         "web.log" => "Keep a list of web requests",
         "mcp_catalog.url" => "The registry",
+        "mcp_catalog.enabled" => "Look for servers in the registry",
+        "model" => "Model for new chats",
+        "fallback_models" => "If the model is not available",
+        "ui.favorite_models" => "Favourite models",
+        "default_agent" => "How new chats work",
+        "models.*.context_window" => "Its window",
+        "models.*.max_output_tokens" => "Its longest answer",
+        "models.*.temperature" | "agent.*.temperature" => "Temperature",
+        "models.*.top_p" | "agent.*.top_p" => "Top P",
+        "models.*.top_k" => "Top K",
+        "models.*.enable_thinking" | "agent.*.enable_thinking" => "Thinking",
+        "models.*.reasoning_budget" => "Room for thinking",
+        "models.*.parallel_tool_calls" | "agent.*.parallel_tool_calls" => "Several tools at once",
+        "models.*.preserve_reasoning_in_history" => "Keep its thinking in the chat",
+        "models.*.options" => "Extra fields of each request to this model",
+        "models.*.prompt_addendum" => "Text added to the instructions on this model",
+        "models.*.reasoning" => "How its thinking is asked for",
+        "models.*.think_tags" => "Its thinking comes in think tags",
+        "models.*.images" => "It reads pictures",
+        "provider.dialect" | "providers.*.dialect" => "The form of the messages",
+        "provider.base_url" | "providers.*.base_url" => "The provider's address",
+        "providers.*.api_key_env" => "Keys it needs",
+        "provider.connect_timeout_ms" | "providers.*.connect_timeout_ms" => "Wait to connect",
+        "provider.first_byte_timeout_ms" | "providers.*.first_byte_timeout_ms" => {
+            "Wait for the answer to start"
+        }
+        "provider.stream_idle_timeout_ms" | "providers.*.stream_idle_timeout_ms" => {
+            "Longest pause inside an answer"
+        }
+        "provider.max_retries" => "Tries after a failure",
+        "provider.requests_per_minute" | "providers.*.requests_per_minute" => "Requests a minute",
+        "provider.settings" | "providers.*.settings" => "Settings of each request to this provider",
+        "permission" => "Your rules",
+        "agent.*.permission" => "The agent's rules",
+        "verify.remind" => "Remind the model to check",
+        "verify.deliverables" => "Files that must exist at the end",
+        "verify.timeout_ms" => "How long the check may run",
+        "isolation.children" => "Keep the agent's commands away from your keys",
+        "isolation.outside" => "Started outside the isolation",
+        "lsp.enabled" => "Check the code after each edit",
+        "lsp.wait_ms" => "Longest wait for the check",
+        "lsp.servers.*.enabled" => "The language server is on",
+        "lsp.servers.*.command" => "The language server's program",
+        "lsp.servers.*.extensions" => "Files it checks",
+        "hooks.*.tools" => "The hook's tools",
+        "hooks.*.timeout_ms" => "Longest the hook may run",
+        "skills.paths" => "More skill folders",
+        "plugins.paths" => "More plugin folders",
+        "plugins.disabled" => "Plugins turned off",
+        "agent.*.description" => "What the agent is for",
+        "agent.*.mode" => "Where the agent can be used",
+        "agent.*.model" => "The agent's model",
+        "agent.*.prompt" => "The agent's instructions",
+        "agent.*.steps" => "Most steps in one turn",
+        "agent.*.hidden" => "Hidden from the lists",
+        "agent.*.disable" => "Turned off",
+        "agent.*.instructions" => "Reads your instruction files",
+        "command.*.template" => "The command's text",
+        "command.*.description" => "What the command is for",
+        "command.*.agent" => "The command's agent",
+        "command.*.model" => "The command's model",
+        "subagents.parallel_by_provider" => "Helpers at once, per provider",
+        "web.fetch.timeout_s" => "Longest wait for a page",
+        "web.cache.max_mb" => "Space for the cache",
+        "web.index.record" => "Remember the pages it read",
+        "web.index.max_gb" => "Space for remembered pages",
+        "web.limits.searches_per_turn" => "Searches in one turn",
+        "web.limits.searches_per_session" => "Searches in one chat",
+        "web.limits.fetches_per_turn" => "Pages read in one turn",
+        "web.crawl.pages_per_day" => "Pages read in the background in a day",
+        "web.crawl.pages_per_host_per_day" => "Pages of one site in a day",
+        "web.server.url" => "Your own search server",
+        "web.lang" => "Language asked for",
+        "web.sources.*.enabled" => "The search source is on",
+        "instructions" => "More instruction files",
+        "compaction.auto" => "Shorten long chats by itself",
+        "compaction.prune" => "Drop old tool results first",
+        "compaction.reserved_tokens" => "Room kept for the answer",
+        "tool_output.max_lines" => "Longest tool result kept in the chat",
+        "tool_output.max_bytes" => "Largest tool result kept in the chat",
+        "learn.ledger" => "Learn from calls that failed",
+        "knowledge.enabled" => "The map of this project",
+        "knowledge.map_tokens" => "Map at the start of a chat",
+        "knowledge.max_files" => "Most files read",
+        "knowledge.max_file_bytes" => "Largest file read",
+        "knowledge.max_nodes" => "Most things on the map",
+        "knowledge.languages" => "Languages read",
+        "knowledge.exclude" => "Folders left out",
+        "knowledge.git" => "Read the history of changes",
+        "knowledge.hint" => "Point the model to the map",
+        "knowledge.tool_max_chars" => "Longest answer of the knowledge tool",
+        "knowledge.retrieve_tokens" => "Map hits on your message",
+        "knowledge.model.mode" => "Describe each turn on the map",
+        "knowledge.model.model" => "The model that describes them",
+        "knowledge.model.max_tokens_per_turn" => "What describing may spend in one turn",
+        "knowledge.model.max_tokens_per_session" => "What describing may spend in one chat",
+        "knowledge.chats.enabled" => "Chats on the map",
+        "knowledge.chats.turn_chars" => "Text of a chat kept on the map",
+        "knowledge.chats.long_chats" => "Chats that keep the longer text",
+        "knowledge.chats.retrieve" => "Say when a chat changed it",
+        "knowledge.chats.retain_days" => "Empty the text of older chats",
+        "team.sync_minutes" => "Look for news every",
+        "team.idle_minutes" => "A session ends after",
+        "team.directives_tokens" => "Room for the team's directions",
+        "team.directives_unattended" => "The team's directions in runs without a person",
+        "team.stalled_days" => "A card is stalled after",
+        "team.detail_days" => "Details are kept for",
+        "team.max_clone_mib" => "Largest team repository",
+        "team.max_packets_per_day" => "Most packets in a day",
+        "tui.theme" => "Theme of the terminal",
+        "tui.ascii" => "Plain characters",
+        "tui.motion" => "Motion",
+        "tui.screen_reader" => "Screen reader",
+        "tui.show_thinking" => "Show the model's thinking open",
+        "tui.keybinds" => "Keys of the terminal",
+        "tui.mouse" => "The mouse wheel scrolls",
         _ => return visible(&table::shown_key(path)),
     };
     text.to_owned()
@@ -825,6 +1072,18 @@ fn key_held(
         || (id == hae_config::DEFAULT_PROVIDER && c.provider.env_file.is_some())
 }
 
+/// Where a held key comes from, as the page says it: this computer's variable, else the settings.
+fn key_words(
+    loaded: &LoadedConfig,
+    env: &std::collections::BTreeMap<String, String>,
+    id: &str,
+) -> &'static str {
+    let set = |name: &String| env.get(name).is_some_and(|v| !v.trim().is_empty());
+    let computer = (loaded.config.provider_config(id))
+        .is_some_and(|p| p.api_key.is_none() && p.api_key_env.iter().any(set));
+    if computer { ENV_KEY } else { HELD_KEY }
+}
+
 /// The spellings of `host` the `[A11]` guard treats as that host (T69-001): itself in lower
 /// case, without a trailing dot, without a port.
 fn spellings(host: &str) -> Vec<String> {
@@ -868,6 +1127,30 @@ fn github(configs: &[&Value], host: &str) -> bool {
         })
 }
 
+/// F9: why the page does not change this agent or command (`path` under `agent` or `command`):
+/// it is a markdown file of the person's folder, or a saved snippet.
+fn file_made(loaded: &LoadedConfig, path: &[String]) -> Option<&'static str> {
+    let kind = path.first()?.as_str();
+    let name = path.get(1)?;
+    let why = match kind {
+        "agent" => AGENT_FILE,
+        "command" if loaded.config.command.get(name).is_some_and(|c| c.snippet) => {
+            return Some(SNIPPET);
+        }
+        "command" => COMMAND_FILE,
+        _ => return None,
+    };
+    (loaded.sources.iter())
+        .any(|s| {
+            s.kind == kind
+                && s.name == *name
+                && s.origin == ConfigOrigin::Global
+                && s.plugin.is_none()
+                && (s.path.as_deref()).is_some_and(|p| p.extension().is_some_and(|e| e == "md"))
+        })
+        .then_some(why)
+}
+
 // ---- A change set ------------------------------------------------------------------------------
 
 /// One change as asked (the page's `SettingChange`, or an undo's).
@@ -881,6 +1164,8 @@ struct Req {
 /// What a change set will do, as decided by the host.
 #[derive(Debug, Clone)]
 struct Plan {
+    /// T143-002: `(id, origin)` of each address this write brings in, marked before it is written.
+    marks: Vec<(String, String)>,
     changes: Vec<Change>,
     class: SettingClass,
     weakening: bool,
@@ -956,6 +1241,48 @@ fn rows_under(path: &[String]) -> bool {
     })
 }
 
+/// A row no change of the page is taken for, a removal included: `never`, with no direction
+/// that tightens (the isolation has one).
+fn read_only(row: &Row) -> bool {
+    row.class == SettingClass::Never && row.dir == table::Dir::None
+}
+
+/// `providers.<id>.api_key_env: []`: the provider takes no key. The one value of that row a new
+/// entry may carry, since it names no variable.
+fn no_key(path: &[String], value: &Value) -> bool {
+    path.len() == 3 && path[0] == "providers" && path[2] == "api_key_env" && *value == json!([])
+}
+
+/// What a whole new provider must be, over the rows' own checks.
+fn new_provider(known: &BTreeSet<String>, path: &[String], value: &Value) -> Result<(), RpcError> {
+    let id = &path[1];
+    // A built-in's name in another case would read as that provider in the list, and a key meant
+    // for it would be typed for this address.
+    let builtin = hae_config::BUILTIN_PROVIDERS.iter().any(|b| b.id == id);
+    if !builtin && known.iter().any(|k| k.eq_ignore_ascii_case(id)) {
+        return Err(bad_value(path, "a name no other provider uses"));
+    }
+    let field = |f: &str| value.get(f).and_then(Value::as_str);
+    if !builtin
+        && field("base_url")
+            .and_then(hae_config::keys::origin)
+            .is_none()
+    {
+        return Err(bad_value(
+            path,
+            "an http or https address with no user name or password",
+        ));
+    }
+    // The Claude plan's own form starts a program: only the built-in provider has it.
+    if !builtin && field("dialect") == Some("claude_code") {
+        return Err(bad_value(
+            path,
+            "the OpenAI-compatible or the Anthropic form",
+        ));
+    }
+    Ok(())
+}
+
 /// Checks one field (or object of fields) of an entry set whole: its row, the page, the kind.
 fn check_fields(path: &[String], value: &Value) -> Result<(), RpcError> {
     let Value::Object(fields) = value else {
@@ -967,6 +1294,9 @@ fn check_fields(path: &[String], value: &Value) -> Result<(), RpcError> {
         if let Some(row) = table::row_for(&sub) {
             if !row.page {
                 return Err(never(&sub, NOT_IN_PAGE));
+            }
+            if read_only(row) && !no_key(&sub, v) {
+                return Err(never(&sub, row.why));
             }
             if !v.is_null() {
                 row.check(v).map_err(|why| bad_value(&sub, &why))?;
@@ -1023,10 +1353,16 @@ fn target(ctx: &Ctx, req: &Req) -> Result<Target, RpcError> {
     if path[0] == "mcp" && path.len() >= 2 && ctx.doubled.contains(&path[1]) {
         return Err(never(path, MCP_TWICE));
     }
+    if let Some(why) = file_made(&ctx.loaded, path) {
+        return Err(never(path, why));
+    }
     match target {
         Target::Row(row) => {
             if !row.page {
                 return Err(never(path, NOT_IN_PAGE));
+            }
+            if read_only(row) {
+                return Err(never(path, row.why));
             }
             if let Some(v) = &req.value {
                 let sub = path.len() > row.segments().count();
@@ -1343,7 +1679,7 @@ fn plan_with(
             }
         }
     }
-    let mut changes: Vec<Change> = reqs
+    let changes: Vec<Change> = reqs
         .iter()
         .map(|r| Change {
             path: r.path.clone(),
@@ -1351,26 +1687,17 @@ fn plan_with(
             h: Some(r.h.clone()),
         })
         .collect();
-    // `[A5]` (c): a provider the page adds reads no key variable.
-    let known = ctx.loaded.config.provider_ids();
-    let mut added = BTreeSet::new();
-    for req in reqs.iter().filter(|r| r.value.is_some()) {
+    // `[A5]`: what a provider added here may be. It names no variable (none written, or `[]`).
+    let mut known = ctx.loaded.config.provider_ids();
+    for req in reqs {
         if req.path[0] == "providers"
-            && let Some(id) = req.path.get(1)
-            && !known.contains(id)
-            && snap.get(&req.path[..2]).is_none()
+            && req.path.len() == 2
+            && let Some(value) = &req.value
+            && snap.get(&req.path).is_none()
         {
-            added.insert(id.clone());
-        }
-    }
-    for id in added {
-        let path = vec!["providers".to_owned(), id, "api_key_env".to_owned()];
-        if !changes.iter().any(|c| c.path == path) {
-            changes.push(Change {
-                h: Some(snap.h(&path)),
-                path,
-                value: Some(json!([])),
-            });
+            new_provider(&known, &req.path, value)?;
+            // T143-005: the next new entry of this set is checked against this one too.
+            known.insert(req.path[1].clone());
         }
     }
     let mut after_value = snap.value.clone();
@@ -1451,6 +1778,17 @@ fn plan_with(
             return Err(file_refused("your list of servers cannot be read now"));
         }
     }
+    // F7: a field of a provider nothing defines would make one the page cannot show.
+    for req in reqs
+        .iter()
+        .filter(|r| r.path[0] == "providers" && r.path.len() > 2 && r.value.is_some())
+    {
+        if !before.config.provider_ids().contains(&req.path[1])
+            && snap.get(&req.path[..2]).is_none()
+        {
+            return Err(bad_value(&req.path, "a provider this computer has"));
+        }
+    }
     let list = match list {
         Some(name) => {
             let entry_path = ["mcp".to_owned(), name.clone()];
@@ -1493,6 +1831,22 @@ fn plan_with(
             }
         }
     }
+    let mut marks = new_addresses(&before, &after);
+    if let Some((before, after, _)) = &alone {
+        marks.extend(new_addresses(before, after));
+    }
+    marks.sort();
+    marks.dedup();
+    let takes_variable = |id: &str| {
+        if id == hae_config::marks::WEB_SERVER {
+            return after.config.web.server.key_env.is_some();
+        }
+        (after.config.provider_config(id))
+            .is_some_and(|p| !p.api_key_env.is_empty() || p.env_file.is_some())
+    };
+    if marks.iter().any(|(id, _)| takes_variable(id)) {
+        means.push(NO_VARIABLE_KEY.to_owned());
+    }
     let (title, mut lines) = view(ctx, snap, reqs);
     // ST6d: what a person compares before trusting a certificate (§9.6).
     for (_, checked) in certificates_of(user_dir, reqs) {
@@ -1519,6 +1873,7 @@ fn plan_with(
         );
     }
     Ok(Plan {
+        marks,
         changes,
         class,
         weakening,
@@ -1529,6 +1884,33 @@ fn plan_with(
         list,
         secret,
     })
+}
+
+/// T143-002: the origins a change brings to a provider or the search server, the built-in
+/// address apart: `(id, origin)`.
+fn new_addresses(before: &LoadedConfig, after: &LoadedConfig) -> Vec<(String, String)> {
+    let origin = |url: &str| hae_config::keys::origin(url);
+    let mut found = Vec::new();
+    for id in after.config.provider_ids() {
+        let Some(new) = (after.config.provider_config(&id)).and_then(|p| origin(&p.base_url))
+        else {
+            continue;
+        };
+        let old = (before.config.provider_config(&id)).and_then(|p| origin(&p.base_url));
+        let own = (hae_config::BUILTIN_PROVIDERS.iter())
+            .find(|b| b.id == id)
+            .and_then(|b| origin(b.base_url));
+        if old.as_ref() != Some(&new) && own.as_ref() != Some(&new) {
+            found.push((id, new));
+        }
+    }
+    let web = |l: &LoadedConfig| l.config.web.server.url.as_deref().and_then(origin);
+    if let Some(new) = web(after)
+        && web(before).as_ref() != Some(&new)
+    {
+        found.push((hae_config::marks::WEB_SERVER.to_owned(), new));
+    }
+    found
 }
 
 /// Takes out of `value` what a load error names (a key, or the strings of a `{file:}` that cannot
@@ -1630,6 +2012,15 @@ fn keeps_written_servers(before: &Value, after: &Value) -> Result<(), RpcError> 
     Ok(())
 }
 
+/// A built-in provider or agent is there already: its first field in a file adds nothing.
+fn is_built_in(map: &str, id: &str) -> bool {
+    match map {
+        "providers" => hae_config::BUILTIN_PROVIDERS.iter().any(|b| b.id == id),
+        "agent" => hae_core::builtin_agents().iter().any(|a| a.name == id),
+        _ => false,
+    }
+}
+
 /// Step 3: every row of the table between the two loads.
 fn classify(
     ctx: &Ctx,
@@ -1651,11 +2042,13 @@ fn classify(
         }
     };
     let mut added_entries = BTreeSet::new();
+    let agent_default =
+        serde_json::to_value(hae_config::AgentConfig::default()).unwrap_or_default();
     for row in ROWS {
         let star = row.segments().position(|s| s == "*");
         for path in expand(row.pattern, &[&b, &a]) {
             let (old, new) = (at(&b, &path), at(&a, &path));
-            if old == new {
+            if row.same(&old, &new) {
                 continue;
             }
             if let Some(i) = star {
@@ -1675,10 +2068,21 @@ fn classify(
                         added_entries.insert(entry.to_vec());
                         // ST6a: a field of a new entry that no change names and that loads empty
                         // (`options: {}`) is the entry's default, not something asked for.
+                        // A built-in agent's new entry: its other fields are what it had.
                         let empty = new.is_null()
                             || new.as_object().is_some_and(serde_json::Map::is_empty)
-                            || new.as_array().is_some_and(Vec::is_empty);
-                        if empty && !reqs.iter().any(|r| path.starts_with(&r.path)) {
+                            || new.as_array().is_some_and(Vec::is_empty)
+                            || (row.pattern.starts_with("agent.*.")
+                                && is_built_in("agent", &path[i])
+                                && at(&agent_default, &path[i + 1..]) == new);
+                        // T143-007: a whole entry names only the fields its value holds.
+                        let named = |r: &Req| {
+                            path.starts_with(&r.path)
+                                && (r.path == path
+                                    || (r.value.as_ref())
+                                        .is_some_and(|v| !at(v, &path[r.path.len()..]).is_null()))
+                        };
+                        if (empty && !reqs.iter().any(named)) || no_key(&path, &new) {
                             continue;
                         }
                     }
@@ -1686,18 +2090,34 @@ fn classify(
                 }
             }
             let asked = reqs.iter().find(|r| r.path == path);
+            // T143-003: an agent's rules come after its built-in ones and your general ones.
+            let prior: Vec<_> = if row.pattern == "agent.*.permission" {
+                let general = |l: &LoadedConfig| l.config.permission.0.0.clone();
+                let mut prior = hae_core::builtin_rules(&path[1]);
+                prior.extend(general(before));
+                prior.extend(general(after));
+                prior
+            } else {
+                Vec::new()
+            };
             let mut c = if row.kind == Kind::Rules {
                 // Rules are decided from the file's own text, in its order (the loaded value
                 // groups them by tool).
                 match asked {
-                    Some(r) => row.class_of(
-                        &snap.get(&path).cloned().unwrap_or(Value::Null),
-                        r.value.as_ref().unwrap_or(&Value::Null),
-                    ),
+                    Some(r) => {
+                        let old = snap.get(&path).cloned().unwrap_or(Value::Null);
+                        let new = r.value.as_ref().unwrap_or(&Value::Null);
+                        for why in hae_config::settings::loosened_by_order(&old, new) {
+                            if !means.contains(&why) {
+                                means.push(why);
+                            }
+                        }
+                        row.class_after(&prior, &old, new)
+                    }
                     None => SettingClass::Confirmed,
                 }
             } else {
-                row.class_of(&old, &new)
+                row.class_after(&prior, &old, &new)
             };
             let mut why = row.why.to_owned();
             match row.guard {
@@ -1705,7 +2125,7 @@ fn classify(
                     let id = provider_of(&path).unwrap_or_default();
                     if key_held(before, ctx.env(), &id) || key_held(after, ctx.env(), &id) {
                         c = SettingClass::Never;
-                        why = ENV_KEY.to_owned();
+                        why = key_words(after, ctx.env(), &id).to_owned();
                     }
                 }
                 Guard::NoSignIn if c != SettingClass::Direct => {
@@ -1724,8 +2144,27 @@ fn classify(
                     if pre_tool && new != Value::Bool(true) && !new.is_null() {
                         c = SettingClass::Confirmed;
                     }
+                    if new != Value::Bool(false) {
+                        why = HOOK_ON.to_owned();
+                    }
                 }
                 _ => {}
+            }
+            if row.pattern == "tui.keybinds" && takes_a_key(&old, &new) {
+                confirm(KEY_TAKEN, true, &mut means);
+            }
+            if row.pattern == "command.*.template"
+                && let Some(template) = new.as_str()
+            {
+                // T141-003: judged as `hae_core` expands it, from the template as written.
+                for (holds, sentence) in [
+                    (template.contains("!`"), SHELL_IN_TEXT),
+                    (hae_core::shell_made_by_argument(template), SHELL_REFUSED),
+                ] {
+                    if holds && !means.iter().any(|m| m == sentence) {
+                        means.push(sentence.to_owned());
+                    }
+                }
             }
             match c {
                 SettingClass::Direct => {}
@@ -1733,13 +2172,24 @@ fn classify(
                     let why = if why.is_empty() { NOT_IN_PAGE } else { &why };
                     return Err(never(&path, why));
                 }
-                SettingClass::Confirmed => confirm(&why, row.weakening, &mut means),
+                SettingClass::Confirmed => {
+                    confirm(&why, row.weakening, &mut means);
+                    // F11: rules are written as a whole block; a list being there may hold comments.
+                    if row.kind == Kind::Rules && snap.get(&path).is_some() {
+                        confirm(
+                            "Comments written inside your list of rules are not kept.",
+                            false,
+                            &mut means,
+                        );
+                    }
+                }
             }
         }
     }
     for entry in &added_entries {
         if let Some(map) = table::map_for(entry)
             && map.add == SettingClass::Confirmed
+            && !is_built_in(map.key, &entry[entry.len() - 1])
         {
             confirm(
                 "This adds something every later chat uses.",
@@ -1749,6 +2199,29 @@ fn classify(
         }
     }
     Ok((class, weak, means))
+}
+
+/// T143-004: whether a new `tui.keybinds` gives the mode cycle or a send a key it did not have.
+/// An ask's keys are fixed, so no binding approves one.
+fn takes_a_key(old: &Value, new: &Value) -> bool {
+    [
+        ("mode_cycle", "shift+tab"),
+        ("input_submit", "enter"),
+        ("input_steer", "ctrl+s,ctrl+enter"),
+    ]
+    .iter()
+    .any(|(action, default)| {
+        let keys = |map: &Value| -> Vec<String> {
+            let spec = map.get(action).and_then(Value::as_str).unwrap_or(default);
+            spec.split(',')
+                .map(|k| k.trim().to_ascii_lowercase())
+                .collect()
+        };
+        let had = keys(old);
+        keys(new)
+            .iter()
+            .any(|k| !k.is_empty() && k != "none" && !had.contains(k))
+    })
 }
 
 /// Step 4, R13: what no sequence of settings calls may do, checked on the loads, whatever the
@@ -1831,6 +2304,20 @@ fn invariant(
             ),
         ));
     }
+    // F5: one switch must not stop every new chat.
+    let starts = |loaded: &LoadedConfig| {
+        hae_core::resolve_agents(&loaded.config).is_ok_and(|(agents, _)| {
+            hae_core::new_chat_agent(&agents, loaded.config.default_agent.as_deref()).is_some()
+        })
+    };
+    if !starts(after) && starts(before) {
+        let path = p(&["default_agent"]);
+        return Err(if at(&a, &path) == at(&b, &path) {
+            never(&path, STARTS_IN)
+        } else {
+            bad_value(&path, "an agent a chat can start in")
+        });
+    }
     // YOLO is never a start mode (R9).
     let mode = p(&["tui", "permission_mode"]);
     if at(&a, &mode) == "yolo" {
@@ -1856,9 +2343,16 @@ fn invariant(
         let moved = pb
             .as_ref()
             .is_none_or(|pb| pb.base_url != pa.base_url || pb.dialect != pa.dialect);
+        let claude = |d| d == hae_config::Dialect::ClaudeCode;
+        if pb.as_ref().map(|pb| pb.dialect) != Some(pa.dialect)
+            && (claude(pa.dialect) || pb.as_ref().is_some_and(|pb| claude(pb.dialect)))
+        {
+            let path = [&key[..key.len() - 1], &["dialect".to_owned()]].concat();
+            return Err(never(&path, CLAUDE_PROGRAM));
+        }
         let held = key_held(after, ctx.env(), &id) || key_held(before, ctx.env(), &id);
         if moved && held {
-            return Err(never(&key, ENV_KEY));
+            return Err(never(&key, key_words(after, ctx.env(), &id)));
         }
         if let Some(pb) = pb
             && (pb.api_key != pa.api_key || pb.api_key_env != pa.api_key_env)
@@ -1871,6 +2365,17 @@ fn invariant(
                 &at.collect::<Vec<_>>(),
                 "The variables read for a key are changed in your settings file, by hand.",
             ));
+        }
+    }
+    // `[A5]`, the Claude plan's login: its gateway, proxy and certificate stay as written.
+    let routes = expand("providers.*.settings", &[&b, &a]);
+    for path in routes.into_iter().chain([p(&["provider", "settings"])]) {
+        let (old, new) = (at(&b, &path), at(&a, &path));
+        if CLAUDE_ROUTE.iter().any(|k| old.get(k) != new.get(k)) {
+            return Err(never(&path, LOGIN_STAYS));
+        }
+        if old.get(LOGIN_DIR) != new.get(LOGIN_DIR) {
+            return Err(never(&path, LOGIN_DIR_STAYS));
         }
     }
     if before.config.provider.env_file != after.config.provider.env_file {
@@ -1894,6 +2399,13 @@ fn invariant(
             || (field(&a, "allow_private") == true && field(&b, "allow_private") != true)
             || (!field(&a, "ca_file").is_null() && field(&a, "ca_file") != field(&b, "ca_file"));
         if loosened {
+            // T143-002: the token variable is set per process, so a later `hae` may hold it.
+            if !field(&b, "token_env").is_null() {
+                return Err(never(
+                    &host_path,
+                    "This forge's token comes from a variable, so how it is reached is changed in your settings file, by hand.",
+                ));
+            }
             if github(&[&b, &a], host) {
                 return Err(never(&host_path, GITHUB));
             }
@@ -1995,13 +2507,16 @@ fn view(ctx: &Ctx, snap: &Snapshot, reqs: &[Req]) -> (String, Vec<SettingsConfir
     }
     for (path, value) in &leaves {
         let row = table::row_for(path);
-        let before = snap.get(path).map(|v| words(ctx, row, Some(v)));
+        let before = snap.get(path).map(|v| words(ctx, path, row, Some(v)));
         let after = match value {
             Some(v) => match v.as_str() {
                 Some(url) if row.is_some_and(|r| r.pattern == SERVER_URL) => {
                     address_to_confirm(ctx, url)
                 }
-                _ => words(ctx, row, Some(v)),
+                Some(url) if row.is_some_and(|r| r.pattern.ends_with("base_url")) => {
+                    with_port(words(ctx, path, row, Some(v)), url)
+                }
+                _ => words(ctx, path, row, Some(v)),
             },
             None if table::map_for(path).is_some() => "Removed".into(),
             None => "The default".into(),
@@ -2030,6 +2545,23 @@ fn view(ctx: &Ctx, snap: &Snapshot, reqs: &[Req]) -> (String, Vec<SettingsConfir
         } else {
             format!("Add the server {name}?")
         };
+        return (title, lines);
+    }
+    // F10: a new entry added whole, by what it is.
+    let new_entry = reqs.iter().find_map(|r| {
+        let map = table::map_for(&r.path)?;
+        let name = r.path.last()?;
+        let title = match map.key {
+            "providers" => format!("Add the provider {}?", visible(name)),
+            "hooks" => format!("Add the hook {}?", visible(name)),
+            "agent" => format!("Add the agent {}?", visible(name)),
+            "command" => format!("Add the command /{}?", visible(name)),
+            "lsp.servers" => format!("Add the language server {}?", visible(name)),
+            _ => return None,
+        };
+        (r.value.is_some() && snap.get(&r.path).is_none()).then_some(title)
+    });
+    if let Some(title) = new_entry {
         return (title, lines);
     }
     let title = match (new_forge, lines.as_slice()) {
@@ -2085,11 +2617,15 @@ fn served_class(
     if !row.page {
         return (SettingClass::Never, Some(NOT_IN_PAGE.to_owned()));
     }
+    if let Some(why) = file_made(&ctx.loaded, path) {
+        return (SettingClass::Never, Some(why.to_owned()));
+    }
     match row.guard {
         Guard::EnvKey => {
             let id = provider_of(path).unwrap_or_default();
             if key_held(&ctx.loaded, ctx.env(), &id) {
-                return (SettingClass::Never, Some(ENV_KEY.to_owned()));
+                let why = key_words(&ctx.loaded, ctx.env(), &id);
+                return (SettingClass::Never, Some(why.to_owned()));
             }
         }
         Guard::NoSignIn => {
@@ -2480,6 +3016,11 @@ fn write_plan(
     let (user_dir, state, _) = ctx.writable()?;
     // Every write is recorded: a log that cannot be written refuses the write first.
     log::read(state).map_err(|_| file_refused("the record of changes cannot be written"))?;
+    // T143-002: marked first; a mark that cannot be made refuses the write.
+    for (id, origin) in &plan.marks {
+        hae_config::marks::add(user_dir, id, origin)
+            .map_err(|_| file_refused("your settings file cannot be written now"))?;
+    }
     let old = match &plan.list {
         Some(l) => {
             let entry_path = ["mcp".to_owned(), l.name.clone()];
@@ -2792,6 +3333,7 @@ pub async fn file(slots: &Slots, conn: &str, params: Value) -> Result<Value, Rpc
     }
     let rev = loose_rev(user_dir);
     let plan = Plan {
+        marks: Vec::new(),
         changes: Vec::new(),
         list: None,
         secret: false,
@@ -3043,8 +3585,13 @@ fn write_secret(
     secret: &Secret,
 ) -> Result<SettingsSaved, RpcError> {
     let host = slots.host();
-    secrets::save(&ctx.data, &[host.project_root(), host.cwd()], id, secret)
-        .map_err(|e| file_refused(&e.to_string()))?;
+    secrets::save(
+        &ctx.data,
+        &crate::setup::project(host).each_ref().map(PathBuf::as_path),
+        id,
+        secret,
+    )
+    .map_err(|e| file_refused(&e.to_string()))?;
     write_plan(slots, conn, ctx, plan, None).inspect_err(|_| {
         secrets::delete(&ctx.data, id);
     })
@@ -3132,9 +3679,4 @@ fn not_yet() -> Result<Value, RpcError> {
         SettingsRefusal::NotYet,
         "this version of Haecceity cannot do this from the page yet",
     ))
-}
-
-/// `skills/install`: a stub until ST7d.
-pub async fn skill_install(_: &Slots, _: &str, _: Value) -> Result<Value, RpcError> {
-    not_yet()
 }

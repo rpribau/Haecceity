@@ -55,6 +55,14 @@ export interface RowDef {
   /** The row's own control in place of the generic one of its kind (a sheet, a picker): a later package's component,
    * from its own folder. */
   control?: ComponentType<RowControlProps>;
+  /** A block of its own under the row (a table, a list of what was loaded). */
+  below?: ComponentType<RowControlProps>;
+  /** Drawn full width by its own control, with no label beside it (a list of entries). */
+  wide?: boolean;
+  /** The host takes it, but the page has no control for it yet: its value, with "Not in this page yet". */
+  later?: boolean;
+  /** An example shown in an empty text or list field. */
+  example?: string;
 }
 
 export interface SectionDef {

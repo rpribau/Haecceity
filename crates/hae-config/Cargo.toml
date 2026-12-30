@@ -27,7 +27,7 @@ process-wrap.workspace = true
 
 # T60-002: `access(2)` to see what the person's own commands could replace
 [target.'cfg(unix)'.dependencies]
-nix = { version = "0.31", features = ["fs", "process", "signal", "user"] }
+nix = { version = "0.31", features = ["fs", "hostname", "process", "signal", "user"] }
 
 [dev-dependencies]
 # T139-001: the one way the tests write a program and start it

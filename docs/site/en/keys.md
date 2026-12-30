@@ -61,6 +61,7 @@ hae: a key is never given as an argument; what you typed is now in your shell's 
 ## What Haecceity does with it
 
 - It sends the key only to the address it was saved for. If the provider's address changes in your settings, the saved key is not used until you save it again.
+- A key from a variable is never sent to an address that was set from the settings page, by this or any later start. Save a key for that address instead. To trust the addresses again, delete the folder `page-addresses` next to your settings file.
 - It does not send a key over plain `http` to another computer.
 - It removes the key variables from the environment of every command, hook and server it starts.
 - A project cannot set a provider or read a key variable in its own settings. A repository you clone cannot choose where your key goes.

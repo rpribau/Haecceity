@@ -173,7 +173,7 @@ fn t134_002_a_project_servers_name_cannot_leave_its_block() {
     let agent = hae_core::builtin_agents().remove(0);
     let env = hae_core::EnvInfo {
         cwd: root.clone(),
-        project_root: root,
+        project_root: Some(root),
         is_git_repo: true,
         platform: "macos".into(),
         date: "2026-12-29".into(),

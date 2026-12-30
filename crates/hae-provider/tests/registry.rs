@@ -330,4 +330,72 @@ mod key_file {
         let plain = ProviderSet::new(&config, &BTreeMap::new(), tmp.path().join("project"));
         assert!(plain.get("openai").is_err());
     }
+
+    /// P5: a provider of your own that names no variable takes the key saved for it, and only at
+    /// the address it was saved for; with none saved, and with `[]`, nothing is sent.
+    #[tokio::test]
+    async fn a_key_saved_for_a_provider_of_your_own_is_sent_to_its_address_only() {
+        let (own, other) = (MockServer::start().await, MockServer::start().await);
+        for server in [&own, &other] {
+            Mock::given(method("GET"))
+                .and(path("/models"))
+                .respond_with(
+                    ResponseTemplate::new(200)
+                        .set_body_json(serde_json::json!({"data": [{"id": "m1"}]})),
+                )
+                .mount(server)
+                .await;
+        }
+        let tmp = tempfile::tempdir().unwrap();
+        let data = tmp.path().join("hae");
+        let set = |entry: serde_json::Value| {
+            let config: Config =
+                serde_json::from_value(serde_json::json!({"providers": {"lab": entry}})).unwrap();
+            ProviderSet::new(&config, &BTreeMap::new(), tmp.path().join("project"))
+                .with_keys(Some(data.clone()))
+        };
+        let sent = |server: &MockServer| {
+            let requests = futures::executor::block_on(server.received_requests()).unwrap();
+            requests.last().map(|r| {
+                r.headers
+                    .get("authorization")
+                    .map(|v| v.to_str().unwrap().to_owned())
+            })
+        };
+        let here = serde_json::json!({"base_url": own.uri()});
+        // None saved yet: the request goes with no key.
+        set(here.clone())
+            .get("lab")
+            .unwrap()
+            .list_models()
+            .await
+            .unwrap();
+        assert!(!format!("{:?}", sent(&own)).contains(STORED));
+        let origin = keys::origin(&own.uri()).unwrap();
+        keys::save(&data, &[], "lab", &Secret::new(STORED.into()), &origin, 1).unwrap();
+        set(here.clone())
+            .get("lab")
+            .unwrap()
+            .list_models()
+            .await
+            .unwrap();
+        assert_eq!(sent(&own), Some(Some(format!("Bearer {STORED}"))));
+        // The same name at another address: refused, and that server hears nothing.
+        let Err(ProviderError::MissingApiKey { tried }) =
+            set(serde_json::json!({"base_url": other.uri()})).get("lab")
+        else {
+            panic!("another address was built");
+        };
+        assert!(tried[0].contains("saved for"), "{tried:?}");
+        assert!(!format!("{tried:?}").contains(STORED));
+        assert_eq!(sent(&other), None);
+        // `[]` takes no key, whatever the file holds.
+        set(serde_json::json!({"base_url": own.uri(), "api_key_env": []}))
+            .get("lab")
+            .unwrap()
+            .list_models()
+            .await
+            .unwrap();
+        assert!(!format!("{:?}", sent(&own)).contains(STORED));
+    }
 }

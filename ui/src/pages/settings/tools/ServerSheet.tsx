@@ -102,7 +102,16 @@ const ROWS: { field: string; def: RowDef }[] = [
   { field: "startup_timeout_ms", def: { id: "srv-wait-start", label: "Wait to start", meaning: "How long a chat waits for it to start.", key: "mcp.*.startup_timeout_ms", more: true } },
   { field: "tool_timeout_ms", def: { id: "srv-wait-tool", label: "Wait for a tool", meaning: "How long one of its tools may take.", key: "mcp.*.tool_timeout_ms", more: true } },
   { field: "max_output_chars", def: { id: "srv-longest", label: "Longest result", meaning: "A longer result is cut, and the agent is told.", key: "mcp.*.max_output_chars", none: "The general limit", more: true } },
-  { field: "oauth.client_id", def: { id: "srv-oauth", label: "How the sign-in registers", meaning: "", key: "mcp.*.oauth.client_id", none: "Automatic", more: true } },
+  // The old name of the two waits above: said only when a file still holds it.
+  { field: "timeout_ms", def: { id: "srv-wait-old", label: "Wait (older setting)", meaning: "", key: "mcp.*.timeout_ms", more: true } },
+];
+
+/** What the server's sign-in registers as (folded: most servers need none of it). */
+const SIGN_IN: typeof ROWS = [
+  { field: "oauth.client_id", def: { id: "srv-oauth", label: "App id", meaning: "The app the sign-in registers as.", key: "mcp.*.oauth.client_id", none: "Automatic" } },
+  { field: "oauth.client_metadata_url", def: { id: "srv-oauth-meta", label: "App description address", meaning: "Where the app's description is published.", key: "mcp.*.oauth.client_metadata_url" } },
+  { field: "oauth.callback_port", def: { id: "srv-oauth-port", label: "Port the sign-in comes back to", meaning: "A port of this computer.", key: "mcp.*.oauth.callback_port", none: "A free port" } },
+  { field: "oauth.scope", def: { id: "srv-oauth-scope", label: "Permissions it asks for", meaning: "", key: "mcp.*.oauth.scope", none: "What the server asks for" } },
 ];
 
 export function ServerSheet({ env, blocked }: { env: ControlEnv; blocked: string | null }) {
@@ -135,7 +144,7 @@ export function ServerSheet({ env, blocked }: { env: ControlEnv; blocked: string
   const facts: RowDef[] = [{ id: "srv-what", label: program ? "The program" : "Its address", meaning: program ? "Started on this computer when a chat starts." : "" }];
   const rowFor = ({ field, def }: (typeof ROWS)[number]) => {
     const host = fieldRow(data, name, field);
-    if (!host) return null;
+    if (!host || (field === "timeout_ms" && (host.value === null || host.value === undefined))) return null;
     const ro = own ? undefined : <span className="sval">{wordsFor(env).words(host, host.value)}</span>;
     return <Row key={def.id} id={`set-connections-${def.id}`} section="connections" row={def} host={host} env={env} blocked={blocked} value={ro} />;
   };
@@ -194,6 +203,12 @@ export function ServerSheet({ env, blocked }: { env: ControlEnv; blocked: string
         <summary>More</summary>
         {ROWS.filter((r) => r.def.more).map(rowFor)}
       </details>
+      {!program && fieldRow(data, name, "oauth.client_id") && (
+        <details className="st-more">
+          <summary>How the sign-in registers</summary>
+          {SIGN_IN.map(rowFor)}
+        </details>
+      )}
       {own && (
         <div className="detail-actions">
           <button type="button" className="btn btn-danger btn-sm" disabled={!!blocked} title={blocked ?? undefined} onClick={(e) => remove(e.nativeEvent)}>

@@ -96,7 +96,7 @@ For good, in your settings file:
 { "isolation": { "children": "off" } }
 ```
 
-The page can turn it on again but never off. A project cannot change it.
+The page can turn it on again (**Settings › Isolation › Turn it on**) but never off. A project cannot change it.
 
 The reason to turn it off is speed on Linux, where each file a program opens takes a little longer. A search over 20,000 files took 0.36 seconds instead of 0.06 in our measurement; a build took about the same time. On macOS the cost is about 10 milliseconds a command.
 
@@ -108,4 +108,4 @@ An MCP server that must sign in through your browser cannot work inside. Name it
 { "isolation": { "outside": ["mcp:github"] } }
 ```
 
-The forms are `mcp:<server>`, `lsp:<server>` and `hook:<name>`. The program then runs with all your rights. Haecceity accepts it only when it is installed where your account cannot write, such as `/usr/bin`. A program in `~/.local/bin` or in Homebrew's folder still starts inside, and Haecceity says why when it starts.
+The forms are `mcp:<server>`, `lsp:<server>` and `hook:<name>`. The program then runs with all your rights. Haecceity accepts it only when it is installed where your account cannot write, such as `/usr/bin`. A program in `~/.local/bin` or in Homebrew's folder still starts inside, and Haecceity says why when it starts. In the page, **Settings › Isolation** lists what is outside and **Move inside** takes one back in; it never puts one out.

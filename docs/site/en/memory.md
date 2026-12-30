@@ -33,7 +33,7 @@ A good one is a page of facts that the code does not show:
 
 You can also have one in a subfolder. It is read when you start Haecceity inside that folder. Haecceity does not read `CLAUDE.md`.
 
-To load other files, list them in your settings file. A web address is not accepted:
+To load other files, add them in **Settings › Memory and context › More instruction files**, or list them in your settings file. They are files inside the project. A web address is not accepted:
 
 ```jsonc
 { "instructions": ["docs/style.md"] }

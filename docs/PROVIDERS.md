@@ -25,7 +25,8 @@ what the page does not take yet.
 | A provider's key | Providers and keys › Set up a model, **Replace**, **Remove** | the key file (`hae key set`), a variable, or `api_key` (§3) |
 | Waits, tries, requests a minute | Providers and keys, and a provider's own sheet | `provider.*`, `providers.<id>.*` (§10) |
 | The isolation back on | Isolation | `isolation.children` |
-| Your own endpoint: address, headers, key variable | not in the page yet | `providers.<id>` (§4) |
+| Your own endpoint: name, address, the form, a key or none | Providers and keys › **Add a provider** | `providers.<id>` (§4) |
+| Your own endpoint: headers, key variable | not in the page | `providers.<id>` (§4) |
 | A model's window, sampling, profile | not in the page yet | `models.<id>` (§7) |
 
 ## 1. Built-in providers

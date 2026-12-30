@@ -925,7 +925,7 @@ async fn commands_and_prompt() {
     let agent = builtin_agents().remove(0);
     let env = EnvInfo {
         cwd: sub.clone(),
-        project_root: root.to_path_buf(),
+        project_root: Some(root.to_path_buf()),
         is_git_repo: true,
         platform: "linux".into(),
         date: "2026-11-11".into(),

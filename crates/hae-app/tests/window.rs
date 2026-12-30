@@ -66,7 +66,7 @@ fn the_page_talks_to_its_engine_and_never_leaves_the_app() {
         hae_testkit::write_program(path, text).unwrap();
     };
     // The window takes the `hae` beside it.
-    std::fs::copy(env!("CARGO_BIN_EXE_hae-app"), at("hae-app")).unwrap();
+    hae_testkit::copy_program(env!("CARGO_BIN_EXE_hae-app"), at("hae-app")).unwrap();
     run(&at("hae"), &ENGINE.replace("VERSION", hae_app::VERSION));
     run(
         &at("opener"),
@@ -187,7 +187,7 @@ fn the_icon_opens_the_last_project_and_one_question_names_them_all() {
     let run = |path: &Path, text: &str| {
         hae_testkit::write_program(path, text).unwrap();
     };
-    std::fs::copy(env!("CARGO_BIN_EXE_hae-app"), at("hae-app")).unwrap();
+    hae_testkit::copy_program(env!("CARGO_BIN_EXE_hae-app"), at("hae-app")).unwrap();
     run(&at("hae"), &NAMED.replace("VERSION", hae_app::VERSION));
     run(
         &at("shell"),

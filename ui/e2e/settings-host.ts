@@ -28,9 +28,10 @@ export interface SettingsHostFixture {
   notes?: string[];
   /** A key whose file is changed by hand once, before the page's first write to it (§7.3). */
   staleOnce?: string;
-  /** ST6m: a map whose whole entries a change names (`["mcp", name]`): an add is confirmed with `view`'s words and
-   * creates `rows(name, value)`; a removal is direct and takes the entry's rows away. */
-  entries?: { map: string; rows: (name: string, value: JsonValue) => HostRowFixture[]; view: (name: string, value: JsonValue) => { title: string; means: string[]; lines: { label: string; after: string; mono: boolean }[] } };
+  /** ST6m: maps whose whole entries a change names (`["mcp", name]`): an add is confirmed with `view`'s words and
+   * creates `rows(name, value)`; a removal is direct and takes the entry's rows away, unless one of them is `never`
+   * (F9: an agent or a command made as a file). */
+  entries?: EntryMap | EntryMap[];
   /** ST6a: maps a new entry may be added to with `h` absent (`models`), applying to new chats: the new key's kind. */
   entryKinds?: Record<string, (path: string[]) => SettingRow["kind"]>;
   /** Maps a person adds entries to (`settings/get`'s `maps`); a `settings/set` with `h: "absent"` under one adds an
@@ -39,6 +40,12 @@ export interface SettingsHostFixture {
   /** ST7b, ST7c: what a person signs in to, and what a `signin/start` answers (`https://<id>/authorize` by default). */
   signIns?: SignInTarget[];
   signInAnswer?: (id: string) => Partial<SignInStartResult>;
+}
+
+export interface EntryMap {
+  map: string;
+  rows: (name: string, value: JsonValue) => HostRowFixture[];
+  view: (name: string, value: JsonValue) => { title: string; means: string[]; lines: { label: string; after: string; mono: boolean }[] };
 }
 
 type Refusal = [number, string, unknown];
@@ -62,6 +69,7 @@ export function createSettingsHost(f: SettingsHostFixture, tell: (except: string
     h: "absent",
     ...r,
   });
+  const entryMaps = [f.entries ?? []].flat();
   const rows: (HostRowFixture & SettingRow)[] = f.rows.map(normal) as (HostRowFixture & SettingRow)[];
   for (const r of rows) r.h = r.mine === undefined ? "absent" : hashOf(r.mine);
   let state: SettingsFileState = f.file ?? "ok";
@@ -185,9 +193,8 @@ export function createSettingsHost(f: SettingsHostFixture, tell: (except: string
     return { result: { confirm: view } };
   }
 
-  /** ST6m: one whole entry of `f.entries.map`, added (confirmed) or removed (direct). */
-  function wholeEntry(conn: string, name: string, value: JsonValue | undefined): { result: unknown } | { error: Refusal } {
-    const e = f.entries!;
+  /** ST6m: one whole entry of an entry map, added (confirmed) or removed (direct). */
+  function wholeEntry(conn: string, e: EntryMap, name: string, value: JsonValue | undefined): { result: unknown } | { error: Refusal } {
     const key = `${e.map}.${name}`;
     const mine = rows.filter((r) => r.path[0] === e.map && r.path[1] === name);
     const apply = () => {
@@ -201,6 +208,8 @@ export function createSettingsHost(f: SettingsHostFixture, tell: (except: string
     };
     if (value === undefined) {
       if (!mine.length) return refused("bad_value", "no such entry", key, "a server that exists");
+      const kept = mine.find((r) => r.class === "never");
+      if (kept) return refused("never", kept.why ?? "Not from this page.", kept.key);
       const s = apply();
       return { result: { saved: { entry: s.entry, rev: rev(), rows: s.rows } } };
     }
@@ -244,7 +253,7 @@ export function createSettingsHost(f: SettingsHostFixture, tell: (except: string
           result: {
             file: { state, shown: "~/.config/hae/hae.jsonc", rev: rev(), ...(f.problem && state !== "ok" ? { problem: f.problem } : {}) },
             rows: rows.map(shown),
-            maps: [...(f.maps ?? []), ...(f.entries ? [{ key: f.entries.map, path: [f.entries.map], ids: [...new Set(rows.filter((r) => r.path[0] === f.entries!.map).map((r) => r.path[1]!))], fields: [], id: "name" as const, add: "confirmed" as const, page: true }] : [])],
+            maps: [...(f.maps ?? []), ...entryMaps.map((e) => ({ key: e.map, path: [e.map], ids: [...new Set(rows.filter((r) => r.path[0] === e.map).map((r) => r.path[1]!))], fields: [], id: "name" as const, add: "confirmed" as const, page: true }))],
             recent: log.slice(0, 20),
             since: log.filter((e) => since.has(e.id)),
             notes: f.notes ?? [],
@@ -257,8 +266,9 @@ export function createSettingsHost(f: SettingsHostFixture, tell: (except: string
         if (state === "invalid") return refused("file_invalid", "your settings file cannot be read");
         if (state === "loose" || state === "link" || state === "no_home" || state === "not_a_file") return refused("file_refused", "your settings file is not written now");
         const changes = Array.isArray(p.changes) ? (p.changes as { path: string[]; value?: JsonValue; h: string }[]) : [];
-        const whole = f.entries && changes.length === 1 && changes[0]!.path.length === 2 && changes[0]!.path[0] === f.entries.map ? changes[0]! : null;
-        if (whole) return wholeEntry(conn, whole.path[1]!, whole.value);
+        const whole = changes.length === 1 && changes[0]!.path.length === 2 ? changes[0]! : null;
+        const map = whole && entryMaps.find((e) => e.map === whole.path[0]);
+        if (whole && map) return wholeEntry(conn, map, whole.path[1]!, whole.value);
         const list = [];
         for (const c of changes) {
           const map = !find(c.path) && c.h === "absent" && Array.isArray(c.path) ? Object.entries(f.entryKinds ?? {}).find(([m]) => c.path.join(".").startsWith(`${m}.`)) : undefined;
