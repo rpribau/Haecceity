@@ -991,7 +991,13 @@ print("OPENED", os.read(fd, 100) if select.select([fd], [], [], 5)[0] else "")' 
 import os, pty, sys
 pid, own = pty.fork()
 if pid == 0: os.execv("/bin/sh", ["sh", "-c", "printf STOLEN > " + sys.argv[1] + " && echo OPENED"])
-print(os.read(own, 500).decode()); os.waitpid(pid, 0)' "$T""#,
+out = b""
+while True:
+    try: chunk = os.read(own, 500)
+    except OSError: break
+    if not chunk: break
+    out += chunk
+print(out.decode()); os.waitpid(pid, 0)' "$T""#,
     ];
 
     /// Rule T (T113-001): none of the [`DOORS`] leads to `terminal`.
@@ -1104,10 +1110,19 @@ print(os.read(own, 500).decode()); os.waitpid(pid, 0)' "$T""#,
 import os, pty
 m, s = pty.openpty()
 fd = os.open(os.ttyname(s), os.O_RDWR | os.O_NOCTTY)
-os.write(fd, b"own"); print(os.read(m, 9))
+os.write(fd, b"own")
+got = b""
+while b"own" not in got: got += os.read(m, 9)
+print(got)
 pid, own = pty.fork()
 if pid == 0: os.execv("/bin/sh", ["sh", "-c", "echo spawned > $(tty)"])
-print(os.read(own, 99)); os.waitpid(pid, 0)'"#;
+out = b""
+while True:
+    try: chunk = os.read(own, 99)
+    except OSError: break
+    if not chunk: break
+    out += chunk
+print(out); os.waitpid(pid, 0)'"#;
         // A build whose recipe gives its program a terminal, as those that want colours do.
         let build = format!(
             "cat > run.sh <<'END'\n{}\nEND\nprintf 'all:\\n\\t@sh run.sh\\n' > Makefile; make",

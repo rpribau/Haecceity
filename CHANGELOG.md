@@ -1193,6 +1193,8 @@ a security round is fixed by the entry that names its number.
 - The desktop app's window tests no longer depend on how fast the runner is (fix-LNX11): the two-window test counts only
   its own script's hellos, and the streaming test's model sends its pieces 150 ms apart and records every change of the
   page; CI runs the smoke tests one at a time.
+- The isolation test's terminal probes read the whole of their reply (fix-LNX12): the probe that forks a terminal of its own
+  reads until the child ends, so a first read that holds only part of the shell's error line no longer fails the test.
 - The Linux ARM app job no longer loses the first-paint mark (or a test's report): one queue writes the title the window reads (fix-LNX10).
 - Tests: two security tests of config and hook-script writes follow the folder ask that now comes before each write
   (the writes were and are all asked and shown).
