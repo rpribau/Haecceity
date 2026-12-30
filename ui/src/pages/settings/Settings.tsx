@@ -18,6 +18,7 @@ import { visible, visibleLines } from "../../text/visible";
 import { inApp } from "../../wire/app";
 import { trustWaiting } from "../../state/slot";
 import { catalogView } from "../../state/catalog";
+import { DOCS, Running, Updates } from "./About";
 import { Catalog } from "./catalog/Catalog";
 import { Confirm } from "./Confirm";
 import { AddServer, Connections } from "./Connections";
@@ -201,14 +202,17 @@ function parts(row: RowDef, data: SettingsData, reload: () => void): { value?: R
     case "export":
       return { value: <RunCommand name="export" label="Export" /> };
     case "version":
-      return { value: <span className="sval">{visible(connection.getState().server?.version ?? "")}</span> };
+      return { extra: <Running /> };
+    case "updates":
+      return { extra: <div className="about-updates"><Updates /></div> };
     case "doctor":
       return { value: <RunCommand name="doctor" label="Check the setup" /> };
-    case "licences":
+    case "documentation":
       return {
         value: (
-          <a className="btn btn-secondary btn-sm" href="/licenses.txt" target="_blank" rel="noopener noreferrer">
-            Third-party licences
+          // In the app the window hands a new window's address to the system's opener (DA2a) and stays where it is.
+          <a className="btn btn-secondary btn-sm" href={DOCS} target="_blank" rel="noopener noreferrer">
+            Documentation
           </a>
         ),
       };
@@ -342,7 +346,7 @@ export function Settings({ tab }: { tab: SettingsTab }) {
   const drawRow = (row: RowDef) => {
     const id = rowDomId(section.id, row.id);
     const { value, extra, important, warn } = parts(row, data, reload);
-    if (row.block && ["providers", "servers", "skills", "store", "layers"].includes(row.block)) {
+    if (row.block && ["providers", "servers", "skills", "store", "layers", "running"].includes(row.block)) {
       return (
         <div key={row.id} id={id} className={`sblock${flash === id ? " flash" : ""}`} tabIndex={-1}>
           {row.block === "layers" ? <Layers config={data.config} file={data.host?.file} notes={data.host?.notes} /> : extra}
@@ -432,7 +436,7 @@ export function Settings({ tab }: { tab: SettingsTab }) {
                 {errors.map(([what, text]) => `${what === "settings" ? "Your settings" : `/${what}`}: ${visible(text ?? "")}`).join(" · ")}
               </p>
             )}
-            {!data.loaded ? (
+            {!data.loaded && tab !== "about" ? (
               <p className="empty-line">Reading the settings…</p>
             ) : tab === "overview" ? (
               <Overview data={data} live={live} trust={trust} needs={needs} go={go} ctx={ctx} />

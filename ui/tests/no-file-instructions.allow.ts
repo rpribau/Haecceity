@@ -22,6 +22,28 @@ export const ALLOWED: Allowed[] = [
     in: { "ui/src/views/Connection.tsx": ["quit Haecceity and run hae app in a terminal."] },
   },
   {
+    why: "UP1 (UPDATE.md §8, the approved words): said once at the first start, with the setting's name beside Settings, since a terminal shows it too.",
+    in: {
+      "crates/hae-host/src/update.rs": ["Once a day Haecceity asks GitHub whether a new version is out."],
+      "ui/src/views/Update.tsx": ["Once a day Haecceity asks GitHub whether a new version is out."],
+    },
+  },
+  {
+    why: "[U21] of UPDATE.md: a page in a browser never starts an update; the person at hae serve has the terminal for it.",
+    in: { "ui/src/pages/settings/About.tsx": ["To update, run this in a terminal."], "ui/src/views/Update.tsx": ["To update, run hae update in a terminal."] },
+  },
+  {
+    why: "UP2 (UPDATE.md §8, the approved words): the desktop app's own update failed; the command shows the installer's whole answer.",
+    in: { "ui/src/views/Update.tsx": ["in a terminal to see why."] },
+  },
+  {
+    why: "T140-002: an update stopped half way leaves an old app that cannot talk to its engine, so no page of it can finish; hae update does.",
+    in: {
+      "ui/src/dialogs/FirstRun.tsx": ["In a terminal, run hae update."],
+      "ui/src/pages/settings/About.tsx": ["In a terminal, run hae update."],
+    },
+  },
+  {
     why: "TX1: the app's window refuses every download, so the board's file has only the command there.",
     in: { "ui/src/pages/team/Board.tsx": ["Run hae team export in a terminal."] },
   },
@@ -69,7 +91,7 @@ export const ALLOWED: Allowed[] = [
         "sentinel.json(c) is read under the old name for this release",
         "team.chats.share is ignored under a session",
         "team.chats.share counts only in your own config file",
-        "terminal.enabled can only be switched off here",
+        "{section}.{key} can only be switched off here",
         "ignored (defined by your config)",
         "skills.paths from a project config is ignored",
         "lsp.enabled from a project config is ignored",

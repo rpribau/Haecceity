@@ -8,7 +8,7 @@ use std::io::{BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::mpsc::{Receiver, channel};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
 
@@ -94,6 +94,26 @@ const LINKS: &str = r#"drive.run(async () => {
   say({ k: 'done', active: active() });
 });"#;
 
+/// Settings › About: where its Documentation button is, and where the page is after the click.
+const DOCUMENTATION: &str = r#"drive.run(async () => {
+  const { say, until, sleep } = drive;
+  await drive.start();
+  await drive.send('/config');
+  const about = () => [...document.querySelectorAll('nav[aria-label="Settings"] button')].find((b) => b.textContent === 'About');
+  (await until('About', about)).click();
+  const link = await until('the button', () => document.querySelector('#set-about-documentation a'));
+  const before = location.href;
+  let clicked = false;
+  link.addEventListener('click', (e) => { clicked = e.isTrusted; });
+  link.scrollIntoView({ block: 'center' });
+  await sleep(300);
+  const at = link.getBoundingClientRect();
+  say({ k: 'click', x: at.x + at.width / 2, y: at.y + at.height / 2 });
+  await until('the click', () => clicked);
+  await sleep(1500);
+  say({ k: 'done', here: location.href, stayed: location.href === before && link.isConnected });
+});"#;
+
 /// Never leaves a window on the screen.
 struct Window(Child);
 
@@ -137,7 +157,7 @@ impl App {
         });
         let opened = folder.path().join("opened");
         let opener = folder.path().join("opener");
-        std::fs::write(
+        hae_testkit::write_program(
             &opener,
             format!(
                 "#!/bin/sh\nprintf '%s\\n' \"$*\" >>'{}'\n",
@@ -145,8 +165,6 @@ impl App {
             ),
         )
         .unwrap();
-        std::fs::set_permissions(&opener, std::os::unix::fs::PermissionsExt::from_mode(0o755))
-            .unwrap();
         let steps = format!("{DRIVE}\n{}", steps.replace("IN_FRONT", IN_FRONT));
         let mut window = Window(
             Command::new(built)
@@ -254,4 +272,25 @@ fn t131_003_a_page_opens_no_link_without_a_click() {
     let done = app.next("done");
     let opened = std::fs::read_to_string(&app.opened).unwrap_or_default();
     assert_eq!(opened, "", "{done}");
+}
+
+/// Settings › About: a person's click on Documentation goes to the system's opener, once, and the window stays.
+#[test]
+#[ignore = "opens a window; needs `cargo build -p hae` first"]
+fn the_documentation_button_opens_the_browser_and_the_window_stays() {
+    let mut app = App::open(DOCUMENTATION);
+    let at = app.next("click");
+    let stdin = app.window.0.stdin.as_mut().unwrap();
+    writeln!(stdin, "test click {} {}", at["x"], at["y"]).unwrap();
+    let done = app.next("done");
+    assert_eq!(done["stayed"], true, "{done}");
+    assert!(done["here"].as_str().unwrap().starts_with("hae://app/"));
+    // macOS checks the opener, a new program, at its first start: that takes seconds.
+    let opened = || std::fs::read_to_string(&app.opened).unwrap_or_default();
+    let start = Instant::now();
+    while opened().is_empty() && start.elapsed() < Duration::from_secs(20) {
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    std::thread::sleep(Duration::from_millis(500)); // once, not twice
+    assert_eq!(opened(), "https://haecceity.rpribau.dev/docs\n");
 }

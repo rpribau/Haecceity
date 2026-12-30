@@ -33,6 +33,15 @@ pub fn embedded(path: &str) -> bool {
     web::FILES.iter().any(|(p, _, _)| *p == path)
 }
 
+/// The first 12 of the embedded bundle's `sources_sha256` (`BUILD.json`), which name its build in
+/// `hae --version` and in Settings › About.
+pub fn web_ui() -> String {
+    let build: serde_json::Value =
+        serde_json::from_str(include_str!("../web/BUILD.json")).unwrap_or_default();
+    let sources = build["sources_sha256"].as_str().unwrap_or("unknown");
+    sources.get(..12).unwrap_or(sources).to_owned()
+}
+
 /// Failed `POST /pair` requests per second at most (more: 429). A right secret is never limited
 /// (T44-006).
 pub const PAIR_PER_SECOND: u32 = 10;

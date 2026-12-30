@@ -43,6 +43,8 @@ base64 = "0.22"
 nix = { version = "0.31", features = ["signal", "user", "fs"] }
 
 [dev-dependencies]
+# T139-001: the one way the tests write a program and start it
+hae-testkit = { path = "../hae-testkit" }
 tokio = { workspace = true, features = ["rt-multi-thread", "macros", "test-util"] }
 tempfile.workspace = true
 insta.workspace = true

@@ -86,7 +86,25 @@ export function Transcript({ blocks, pending = [], todos = [], steering, offline
 
   const steps = useRef(0);
   const spacer = useRef<HTMLDivElement>(null);
+  /** Where the page was when last looked at or set: what moved it since is the reader (T137-001). */
+  const seen = useRef(0);
+  // By the direction of the move, never by the distance: the text's own growth moves the end and not the page. Upward
+  // leaves, by however little; only a move down to the end comes back. At the very end counts however it got there.
+  const look = () => {
+    const el = main.current;
+    if (!el) return;
+    const end = steps.current ? (el.firstElementChild as HTMLElement).offsetHeight : el.scrollHeight;
+    const moved = el.scrollTop - seen.current;
+    seen.current = el.scrollTop;
+    const off = end - el.scrollTop - el.clientHeight;
+    if (off <= 1) atBottom.current = true;
+    else if (moved < 0) atBottom.current = false;
+    else if (moved > 0 && off < 40) atBottom.current = true;
+    setAway(!atBottom.current);
+  };
   const follow = () => {
+    // First: the reader's scroll may not have reached its event yet, and setting the position below would undo it.
+    look();
     const el = main.current;
     const column = el?.firstElementChild as HTMLElement | null | undefined;
     if (!el || !column) return;
@@ -98,6 +116,7 @@ export function Transcript({ blocks, pending = [], todos = [], steering, offline
       spacer.current!.style.height = `${next}px`;
     }
     if (atBottom.current) el.scrollTop = next ? height - el.clientHeight : el.scrollHeight;
+    seen.current = el.scrollTop;
   };
   useLayoutEffect(follow, [blocks, steering, went, hold]);
 
@@ -111,20 +130,17 @@ export function Transcript({ blocks, pending = [], todos = [], steering, offline
       follow();
     });
     observer.observe(column);
+    observer.observe(el); // a lower window or a growing draft moves the end too (T137-002)
     return () => observer.disconnect();
   }, []);
 
   const onScroll = () => {
-    const el = main.current;
-    if (!el) return;
-    const end = steps.current ? (el.firstElementChild as HTMLElement).offsetHeight : el.scrollHeight;
-    atBottom.current = end - el.scrollTop - el.clientHeight < 40;
-    setAway(!atBottom.current);
+    look();
     if (steps.current) follow(); // not into what is empty; and it goes when the reader leaves the end
   };
 
   return (
-    <main className="transcript" aria-label="Transcript" ref={main} onScroll={onScroll}>
+    <main className={away ? "transcript" : "transcript following"} aria-label="Transcript" ref={main} onScroll={onScroll}>
       {/* A log (UI-DESIGN-2 §8) that does not speak while it streams: the shell's one polite region says when the turn
           ends, the mode changes or an ask waits (UID-W7). */}
       <div className="column" role="log" aria-label="Turns" aria-live="off">
@@ -167,8 +183,10 @@ export function Transcript({ blocks, pending = [], todos = [], steering, offline
           aria-label="Jump to latest"
           title="Jump to latest"
           onClick={() => {
-            const el = main.current;
-            if (el) el.scrollTop = el.scrollHeight;
+            seen.current = main.current?.scrollTop ?? 0;
+            atBottom.current = true;
+            setAway(false);
+            follow();
           }}
         >
           <Icon name="arrow-down" />

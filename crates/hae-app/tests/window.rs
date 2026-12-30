@@ -3,7 +3,6 @@
 //! `cargo test -p hae-app --test window -- --ignored`
 #![cfg(any(target_os = "macos", all(target_os = "linux", feature = "window")))]
 
-use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
@@ -64,8 +63,7 @@ fn the_page_talks_to_its_engine_and_never_leaves_the_app() {
     let folder = tempfile::tempdir().unwrap();
     let at = |name: &str| folder.path().join(name);
     let run = |path: &Path, text: &str| {
-        std::fs::write(path, text).unwrap();
-        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755)).unwrap();
+        hae_testkit::write_program(path, text).unwrap();
     };
     // The window takes the `hae` beside it.
     std::fs::copy(env!("CARGO_BIN_EXE_hae-app"), at("hae-app")).unwrap();
@@ -187,8 +185,7 @@ fn the_icon_opens_the_last_project_and_one_question_names_them_all() {
     let folder = tempfile::tempdir().unwrap();
     let at = |name: &str| folder.path().join(name);
     let run = |path: &Path, text: &str| {
-        std::fs::write(path, text).unwrap();
-        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755)).unwrap();
+        hae_testkit::write_program(path, text).unwrap();
     };
     std::fs::copy(env!("CARGO_BIN_EXE_hae-app"), at("hae-app")).unwrap();
     run(&at("hae"), &NAMED.replace("VERSION", hae_app::VERSION));

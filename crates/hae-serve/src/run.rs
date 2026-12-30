@@ -46,9 +46,16 @@ pub async fn run(host: Host, opts: RunOptions) -> u8 {
     let data = host.data_dir().to_path_buf();
     // ST3a (§6.5, Q6): a weakening since the last start, said once in the banner (web only: a
     // stdio client is a program, not the person, and the app's page says it itself).
-    let weakenings = match host.state_dir() {
+    // UPDATE.md §8: then a newer version that is known, on the same surface; nothing is asked for it.
+    let notices = match host.state_dir() {
         Some(state) if !opts.stdio && opts.app.is_none() => {
-            hae_host::start_notice::say_once(state, hae_config::settings_log::Viewer::Serve)
+            let viewer = hae_config::settings_log::Viewer::Serve;
+            let mut lines = hae_host::start_notice::say_once(state, viewer);
+            let check = host.loaded().config.update.check;
+            if let Some(updates) = hae_host::update::Updates::here(state, check) {
+                lines.extend(updates.start_lines());
+            }
+            lines
         }
         _ => Vec::new(),
     };
@@ -154,7 +161,7 @@ pub async fn run(host: Host, opts: RunOptions) -> u8 {
     if let Some(line) = &isolation {
         eprintln!("{line}");
     }
-    for line in &weakenings {
+    for line in &notices {
         eprintln!("{line}");
     }
     let forward = (opts.open.then(|| open_browser(&data, &link)).flatten()).map(|forward| {

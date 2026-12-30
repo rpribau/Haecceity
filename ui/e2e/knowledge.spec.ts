@@ -311,3 +311,21 @@ for (const scheme of ["dark", "light"] as const) {
     expect(await scan()).toEqual([]);
   });
 }
+
+test("no name on the map lies under the key hints, the legend or the zoom (T137-003)", async ({ page }) => {
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await page.emulateMedia({ reducedMotion: "reduce" });
+  await open(page);
+  await item(page, "pkg:crates/hae-core").locator("> .orow").click();
+  await expect(node(page, "mod:crates/hae-core/src")).toBeVisible();
+  await expect
+    .poll(() =>
+      page.evaluate(() => {
+        const rect = (e: Element) => e.getBoundingClientRect();
+        const covers = [...document.querySelectorAll(".kg-status, .kg-keys, .kg-mini, .kg-overlay > *")].map(rect).filter((b) => b.width);
+        const names = [...document.querySelectorAll(".kg-labels text")].filter((t) => getComputedStyle(t).visibility === "visible" && getComputedStyle(t).display !== "none" && rect(t).width);
+        return names.filter((t) => covers.some((c) => rect(t).left < c.right && c.left < rect(t).right && rect(t).top < c.bottom && c.top < rect(t).bottom)).map((t) => t.textContent);
+      }),
+    )
+    .toEqual([]);
+});

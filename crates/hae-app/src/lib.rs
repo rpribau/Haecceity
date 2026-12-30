@@ -2,6 +2,7 @@
 //! page's files inside, and an engine each (`hae serve --app`) as a child on a socket pair. No port, no
 //! token, no key, no chat: the page's lines go to the engine and the engine's to the page.
 
+pub mod again;
 pub mod channel;
 pub mod engine;
 pub mod links;

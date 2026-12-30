@@ -195,7 +195,7 @@ is unchanged). No tool output, model text, prompt or diff. `call`/`hook`/`remind
 | Proposer and kanban | `hae-team/src/{proposer,kanban}.rs` | `propose(project, team, session)`, `evaluate`, `triage`, the weights and thresholds as `pub const`; `status`, `board`, `record`, `nodes_of`, `neighbours` (TK4) | **New** |
 | Core helpers | `hae-core/src/lib.rs` re-exports | `wildcard_match`, `evaluate`, `default_ruleset`, `PermissionManager`, `resolve_agents`, `builtin_agents`, `build_system_prompt`, `load_instructions`, `read_learned`, `LEARNED_FILE`, `LEARNED_CAP`, `expand_command`, `is_overflow`, `prune`, `estimate_tokens`, `backoff_delay`, `Session`, `SessionStore`, `SessionSummary`, `SESSION_FORMAT_VERSION`; trust (TR1): `TrustContext` (builds a `TrustItem` per kind from the loaded config), `item_hash`/`hashed_text` (SHA-256 of `hae-trust-v1\n` + sorted-key compact JSON), `plugin_item`, `skill_item`/`skill_content_hash`, `content_not_bound`, `TrustStore` (`open` reads `<state_dir>/trust/<sha256 of canonical root>/` once; `approves`, `remember` tmp+rename 0600 in 0700 dirs, `forget`, `problems`), `StoredApproval`, `ApprovalFields`, `entry_name`, `store_root`, `default_store_root`, `TRUST_STORE_VERSION` | `SESSION_FORMAT_VERSION` and `CoreError::SessionFormat` added (v0.1, C6); `PermissionManager::reply` returns `bool` (found) and request ids are unique per process (F1); `resolve_agents` returns `(agents, warnings)` (F3; since PV0 every agent or command `model` is kept); `PermissionManager::set_floor` (T25-003); `builtin_agents()` gains the hidden `learn` and loses `plan` (v0.2.1 W2, which adds `spawn_with_mode`), then the hidden `hae-init` and `hae-review` (CM5), `load_instructions` takes `warnings: &mut Vec<String>` and loads `.hae/learned.md`, `read_learned`/`LEARNED_FILE`/`LEARNED_CAP` added (F12) |
 | TUI | `hae-tui/src/lib.rs` | `run(TuiConfig, Sender<Op>, Receiver<AgentEvent>)`, `run_with_state(AppState, …)`, `AppState::{new, apply, set_agents, set_commands, set_builtins, set_models, set_pinned_models, set_mode, allow_yolo, handle_key, handle_paste, should_quit}`, `CommandInfo`, `ModelChoice` | `run_with_state` added during integration; `set_mode`, `allow_yolo` (v0.2.1 W4); `set_builtins`, `builtin_commands` (CMD-P0) |
-| CLI | `hae/src/main.rs` | `hae [--model] [--agent] [--continue \| --session ID] [--permission-mode manual\|accept-edits\|plan\|auto \| --yolo]`, `hae run [--format text\|json] [--auto] [--check CMD] PROMPT…`, `hae models`, `hae doctor`, `hae learn [--days N] [--mode tui\|run\|all] [--json]`, `hae extensions`, `hae commands [--json]`, `hae trace show SESSION`, `hae trace replay FILE… [--json] [--root DIR] [--protected GLOB]…`, `hae --version`; exit codes in §5 | **Yes**: exit code 3 (doom stop, `8480f04`); `--check` and exit code 4 (V6; `verify.strict`, V5); `--version` prints the contract versions (v0.1), plus `trace format` (V4); `hae trace` (V4, needs no config or API key); `hae learn` (F11, needs no config or API key); `hae extensions` (F3, needs no API key; exit 1 when the config fails to load); `--permission-mode` (global) and `hae --yolo` (TUI only, exit 2 as root without `IS_SANDBOX=1`, outside a git repository, or with a subcommand), v0.2.1 W3; `hae commands [--json]` (no API key) and `hae run "/x"` exit 2 for an unknown or TUI-only command (CMD-P0) |
+| CLI | `hae/src/main.rs` | `hae [--model] [--agent] [--continue \| --session ID] [--permission-mode manual\|accept-edits\|plan\|auto \| --yolo]`, `hae run [--format text\|json] [--auto] [--check CMD] PROMPT…`, `hae models`, `hae doctor`, `hae learn [--days N] [--mode tui\|run\|all] [--json]`, `hae extensions`, `hae commands [--json]`, `hae update [--check]`, `hae trace show SESSION`, `hae trace replay FILE… [--json] [--root DIR] [--protected GLOB]…`, `hae --version`; exit codes in §5 | **Yes**: exit code 3 (doom stop, `8480f04`); `--check` and exit code 4 (V6; `verify.strict`, V5); `--version` prints the contract versions (v0.1), plus `trace format` (V4); `hae trace` (V4, needs no config or API key); `hae learn` (F11, needs no config or API key); `hae extensions` (F3, needs no API key; exit 1 when the config fails to load); `--permission-mode` (global) and `hae --yolo` (TUI only, exit 2 as root without `IS_SANDBOX=1`, outside a git repository, or with a subcommand), v0.2.1 W3; `hae commands [--json]` (no API key) and `hae run "/x"` exit 2 for an unknown or TUI-only command (CMD-P0) |
 | Session file | `hae-core/src/session.rs` | `Session` serialised as JSON to `<data_dir>/sessions/<id>.json`, plus `format_version` | **Yes**: `format_version` key (v0.1, C6); optional `project` key and the write from the first prompt (T29-001, no version bump); optional `reasoning_budget` key (v0.2 U3, no bump: an older `hae` ignores it and runs at `high`). A picture is a reference (`metadata.image`: kind, size, `sha256`; 0.3.2 AT2, no bump), its bytes in `<data_dir>/blobs/<id>/<sha256>`; one inline in an older file moves out when the chat is opened, or stays inline when it cannot |
 
 Change rule (unchanged): adding private items and new `pub` items inside a crate is free. Changing or removing an
@@ -599,6 +599,33 @@ because of how it was started, so every rule for a paired page holds and no rule
 output before any child starts. The window does no more than carry lines, open dialogs and links: it has no wire method of its own.
 A second start hands its folder to the running copy over a private socket (`one.rs`) and ends. A command of the agent can neither
 start the app, reach its sockets nor change its files (`hae_core::isolation`, `PERSON_VERBS`).
+
+**New versions and updates** (UP1, UP2, 0.3.2; `crates/hae-host/src/update.rs`, `crates/hae/src/update_cmd.rs`, `crates/hae-serve/src/update.rs`).
+`update.rs` is the one file that names the addresses of the public repository and the one that asks them. **Only a person starts an update**, and
+nothing installs by itself: a check only ever changes a line of text.
+
+- **The release mark.** `HAE_RELEASE=1`, set at build time by `release.yml` on its build step and nowhere else, makes a program a release. Without it
+  `Updates::here` is `None`: no question, no notice, `hae update` refuses. A build with debug assertions ignores the mark and knows only
+  `HAE_UPDATE_TEST_BASE`, which must be `http://127.0.0.1:<port>`; so no test can reach the repository.
+- **The check.** `HEAD https://github.com/rpribau/Haecceity/releases/latest`, redirects not followed; only its `Location` is read, and it must be the page
+  of a release with three plain numbers. The user agent is `Haecceity`, with no version and no token. It runs in the engine's own process, behind the
+  start of the terminal UI and behind a person's `initialize`, at most once in 24 hours for the account (`checked_at` is written before the request),
+  never at the first start (which says the sentence of `FIRST_START`), in `hae run`, `hae acp` or `serve --stdio`, with `update.check: false`,
+  `HAE_NO_UPDATE_CHECK` or `CI`, or under a session. What it finds is said at the next start or connection.
+- **The stamp**, `<state_dir>/update.json`, holds the last attempt, the last answer and whether the first sentence was said. It is read as hostile: anything but what
+  `hae` writes is no stamp. `update.lock` beside it is held by a check and by an update and holds that program's process number; it is removed once that process is gone, or after fifteen minutes (T140-003). The default state and data folders are no-write rows too, whatever a session's `XDG_*` say. With nothing newer and a desktop app of another version beside `hae`, `hae update` runs the running version's installer (T140-002).
+- **The update.** `hae update`, or `update/start` from the app, checks that the program on disk is still this one, asks again, refuses what is not newer, fetches
+  `install.sh` of that tag into memory and gives it to `/bin/sh -s`, started directly and not through the launcher, with an environment made from nothing: the folder of the
+  running program, the version, a fixed `PATH`, the proxy variables, `HAE_NO_APP=1` when there is no `hae-app` beside it; never a download address or a
+  certificate variable. The proof is that the new `hae --version` answers the new version, not the installer's exit code.
+- **Who may.** `update` is a row of `PERSON_VERBS`: refused under a session, a forced ask in a command. On the wire (additive, wire 1) `InitializeResult.update`
+  (`latest`, `install`, `tell`) goes to a person's page only; `update/start` takes no parameter and is accepted from the `App` transport alone
+  (`gate::update_start`), never a browser, stdio or a connection that answers by itself, since a pairing token is not a person; `update/ended` says how it ended.
+- **The window** (`crates/hae-app/src/again.rs`) believes its own look, not the page's verb `u`: it opens the same folders again only when `hae` and `hae-app` both answer
+  one version that is not its own.
+- **The launcher's policy only grows.** On macOS a running engine starts its children through the program on disk, which after an update is the new one.
+  So a field of `hae_config::child::Policy` and an argument of the launcher are added with a default, never removed, renamed or given another meaning: a
+  field the new launcher does not know would be dropped with the rule it carried. A policy it cannot read is refused (exit 126), never run open.
 
 **ACP** (`crates/hae-acp`, UI6): `hae acp` speaks the Agent Client
 Protocol v1 on stdin/stdout for an editor. It is one connection on the host's `Slots` (interactive, never paired, so
@@ -1136,6 +1163,7 @@ at most `stream_idle_timeout_ms` and 64 KiB, and the server's text kept in an er
 | `lsp.enabled` (false), `wait_ms` (5 000), `servers.<id>.{enabled, command, extensions, env, initialization}` | built-in table in `hae-lsp/src/servers.rs` | `hae-core/src/lsp.rs::Lsp::new`, `hae-lsp` |
 | `hooks.<id>` (`event`: `session_start`/`pre_tool`/`post_tool`/`turn_end`, `command`, `tools` (wildcards, tool events only; else a warning), `timeout_ms`, `enabled`) | `tools` every tool, 60 s, `enabled: true` | `hae-core/src/hooks.rs::Hooks`, `run.rs` (hook `impl Engine` block); project ids in `LoadedConfig::project_hooks` |
 | `terminal.enabled` | true | whether a paired page may open a shell of the person's account (§5 "Terminals in the page"); read at each `initialize`, so a change applies at once. `load.rs`: dropped from a project layer and a plugin; `HAE_CONFIG`, `HAE_CONFIG_CONTENT` and the CLI may only say `false` |
+| `update.check` | true | whether Haecceity asks once a day for a newer version (§5 "New versions and updates"); `hae-host/src/update.rs`, `hae-serve/src/update.rs`; read at each `initialize`. `load.rs`: the same rule as `terminal.enabled`. `HAE_NO_UPDATE_CHECK` (any value that is not empty) and `CI` switch it off too |
 | `extensions.project` | true | `hae-config/src/load.rs::load` (false: no project markdown agents/commands, skill roots or plugins; project `hooks`, `skills.paths`, `plugins.paths` and project LSP `command`/`env` dropped; ignored in project layers) |
 | `skills.paths` | `[]` | `hae-config/src/load.rs::load` → `skills.rs::discover_skills` (extra skill roots after the built-in ones) |
 | `plugins.paths`, `plugins.disabled` | `[]`, `[]` | `hae-config/src/load.rs::ordered` → `plugins.rs::read_plugin` (each layer's own `paths`, applied before it; `disabled` from every layer) |
@@ -1526,7 +1554,7 @@ go through `external_directory` as usual.
   going back (`checkpoints.rs`, `rewind.rs`, `run/going_back.rs`: a file's bytes are kept before the edit tools write it; a chat
   a person went back in is session format 3, which 0.3.1 refuses); subagents (`explore`, `/task`, `@agent`, several at once,
   limits); `/btw`, `/tasks`, `/context`, `/permissions revoke`, `/copy`; MCP prompts and resources; the settings page with
-  sign-in and typed secrets; terminals in the page and the desktop app (§5).
+  sign-in and typed secrets; terminals in the page and the desktop app; the notice of a new version and `hae update` (§5).
 
 ### Not implemented
 
@@ -1548,13 +1576,15 @@ go through `external_directory` as usual.
 - Plugins: install/update commands, registries or downloads, in-process plugin code, Claude Code plugin hooks and
   a plugin's `.mcp.json`, plugin-level permissions, signing. Skills: preloading skills into an agent, watching the
   skill files (remote skill URLs and `/skill-name` invocation are built).
-- The desktop app in a Linux release, signed or on Windows; its updates by itself, notifications, deep links. Sharing a session with
+- The desktop app in a Linux release, signed or on Windows; notifications, deep links. Sharing a session with
   another person, TLS or any address but 127.0.0.1 for `hae serve` (by design: forward the port over SSH), `mcp import` and
   `skills install` from the web page (terminal only), tool durations and per-message times in the
   page, the web UI tested by a person in Safari or Firefox.
 - ACP (`hae acp`): image, audio and embedded-resource prompts, the editor's MCP servers, file system and
   terminal, `session/list`/`resume`/`close`, `usage_update`, `session_info_update`, subagent updates, an agent picker.
-- Packaging: Homebrew, self-update, signed and notarised macOS binaries, a Windows build (the release workflow and the
+- Updates that start by themselves, a notice of pre-releases, a "check now" on the page, release notes in the app, a signature of the project's own on the
+  checksums (by decision; `hae update` and the notice exist, §5).
+- Packaging: Homebrew, signed and notarised macOS binaries, a Windows build (the release workflow and the
   install script exist).
 - Resuming, nesting, background or persisted subagents; children that write at the same time; a view of a child's transcript
   (a record of its calls without their outputs exists); `cache_control` on `anthropic_messages`.

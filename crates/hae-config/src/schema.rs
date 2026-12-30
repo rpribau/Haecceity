@@ -89,6 +89,22 @@ pub struct Config {
     /// Terminals in the web page (docs/design/TERMINAL-PANE.md §10.4). Never read from a project
     /// layer or a plugin; only the person's own file can turn them on.
     pub terminal: TerminalConfig,
+    /// The question about a newer version (docs/design/UPDATE.md §7.2). Never read from a project
+    /// layer or a plugin; only the person's own file can turn it on.
+    pub update: UpdateConfig,
+}
+
+/// `update`: whether Haecceity asks once a day whether a newer version is out.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, serde::Serialize)]
+#[serde(default)]
+pub struct UpdateConfig {
+    pub check: bool,
+}
+
+impl Default for UpdateConfig {
+    fn default() -> Self {
+        Self { check: true }
+    }
 }
 
 /// `terminal`: whether a paired page may open a shell of the person's account.

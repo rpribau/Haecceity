@@ -79,8 +79,8 @@ to the chat.
 
 - **Sidebar** (**Chats and places**): the project, **New chat**, **Go to anything** (⌘K, Ctrl+K elsewhere),
   **Knowledge**, **Review** (only while something waits, with its count), the project's chats under Today, Yesterday
-  and Earlier, each with its state ("A turn is running", "Waits for you", "The turn failed"), and **Settings** at the
-  foot. **Rename** is in the **…** menu of a chat's row, or F2 on the row; the chat need not be open (Enter keeps, Esc leaves). Until the first chat: "Saved chats of this project appear here." At 860 px or narrower the sidebar is a sheet
+  and Earlier, each with its state ("A turn is running", "Waits for you", "The turn failed"), and at the foot
+  [a line when a new version is out](#a-new-version) and **Settings**. **Rename** is in the **…** menu of a chat's row, or F2 on the row; the chat need not be open (Enter keeps, Esc leaves). Until the first chat: "Saved chats of this project appear here." At 860 px or narrower the sidebar is a sheet
   from the header's menu button; Esc or a tap outside closes it, and choosing anything in it closes it.
 - **The chat** (the transcript): each turn reads **Request → Work → Outcome**. Your request is the turn's heading; the
   work is a quiet indented log, one line per call ("Read", "Edited", "Ran", …; a run of reads or searches folds into
@@ -414,8 +414,9 @@ settings file. On a narrow screen the sections come first and one opens on its o
 | **Agents and commands** | How new chats work (the agent they start in), when the model may hand a search to a helper and how many work at once |
 | **Appearance**, **Terminal** | The page's theme (this browser only), the terminal for a screen reader; the terminal's theme, motion, plain characters, thinking, mouse |
 | **Skills and plugins** | What is installed; **Reload skills** makes this chat see a skill you installed, removed or edited, and approves nothing |
-| **Server and data** | Nothing: the address, **Export this chat** |
-| **Settings file**, **About** | The files in the order they apply, with their notes; **Check the setup** (what `hae doctor` checks) |
+| **Server and data** | Nothing: the address, **Export this chat**, **Check the setup** (what `hae doctor` checks) |
+| **Settings file** | The files in the order they apply, with their notes |
+| **About** | **Tell me when a new version is out**, on or off. It shows the version and the build that run (each with a button to copy it), the [updates](#a-new-version), the project's licence, and **Documentation**, which opens in your browser |
 
 **A row** shows its value in words and, only when it is not the built-in one, where it comes from (you, this project,
 how Haecceity was started). **Reset** goes back to the built-in value. **Details** has the rest: the setting's name in
@@ -612,14 +613,50 @@ a window of its own, with no port, no link and no pairing. Open it from its icon
 - **When the engine stops**, the page says "The engine stopped. Your chats are saved up to the last step." with **Start again**.
   **View › Reload** starts a new engine too, so what runs stops (it asks first).
 - Links of an answer open in your browser, web and mail links only.
-- **To update it**, quit it and run the install line again. If the app and `hae` are of two versions, the page shows the install
-  line with **Copy**.
+- **To update it**, click **Update** ([A new version](#a-new-version)). If the app and `hae` are of two versions, the page says "Haecceity was
+  updated. Quit it and open it again.", with the install line and **Copy** for when that does not help.
 
 Limits: the window saves no files, so export the team's board with `hae team export`. The app is not signed by Apple, so there is no
-app to download with a browser; the install line is the only way to get it. After an update macOS may ask again for access to
+app to download with a browser; the install line is the only way to get it, and **Update** renews it. After an update macOS may ask again for access to
 Documents, Desktop or Downloads. Opened with `hae app`, it may show a plain icon in the Dock. An app moved out of `~/Applications` is no
-longer updated or removed by the script. YOLO is not offered in the app. On Linux there is no app yet: `hae app` says so, and `hae serve
+longer updated, by **Update** or the script, nor removed by the script. YOLO is not offered in the app. On Linux there is no app yet: `hae app` says so, and `hae serve
 --open` is the way.
+
+## A new version
+
+Once a day Haecceity asks GitHub whether a newer stable version is out. The page never asks: `hae serve` or the app's engine does, when a page
+connects, and says what it learned at the next connection (a reload, or the next start). At the foot of the sidebar there is then one line:
+
+| Where | What the line has |
+|---|---|
+| The desktop app | **0.3.3 is out**, **Update** and **What changed** (the release's page, in your browser) |
+| A browser | **0.3.3 is out**, **What changed**, and "To update, run `hae update` in a terminal." with a button to copy the command |
+
+**The button is in the app only.** A browser's page is whoever holds its pairing, which need not be you; whoever started `hae serve` has a
+terminal. `hae serve` refuses the request itself, so a changed page gains nothing.
+
+**Update** in the app asks once: "The new version is downloaded and checked. Then Haecceity closes and opens again with the same folders.
+Your chats are kept." It names the turns that run and what is not kept (the message you are typing, messages that wait for the turn to end).
+After **Update and open again** you can go on working while the line says **Updating to 0.3.3…**. Then the window looks for itself whether `hae` and
+the app are both of the new version, asks before it stops a terminal or anything in another window, and opens your folders again, not the chat that was open.
+
+| The line or About says | Meaning and what to do |
+|---|---|
+| **Not updated. Run `hae update` in a terminal to see why.** | The old version is still there. **Settings › About** shows the installer's last lines |
+| **Could not check for a new version. Try again later.** | GitHub did not answer. **Update** is there for another try |
+| **0.3.3 is installed. Quit and open Haecceity to use it.** | You kept the window, or the app itself was not renewed |
+| **Haecceity was already updated. Quit it and open it again.** | A terminal's `hae update` was first |
+| **No newer version is known. Haecceity asks once a day.** (About) | Nothing newer was heard of; it is not a promise that there is none |
+
+- **The first start** shows, in the line's place, what is asked and how to switch it off, with **OK**. Nothing is asked for a day. When `hae serve` is the first
+  to start, its terminal says it and the page does not.
+- **Closing or reloading the window that updates stops the update.** A new `hae` with an old app can be left; then use the install line.
+- **To switch it off:** **Settings › About**, **Tell me when a new version is out**, or `HAE_NO_UPDATE_CHECK=1` where Haecceity starts. `hae update` in a
+  terminal works all the same.
+- A Haecceity built from source asks nothing and has no line; About shows the install line.
+
+The request goes to github.com, carries the name `Haecceity` and no version, key or sign-in; GitHub sees your network address. The same in short,
+with `hae update`: [Updating](site/en/updating.md).
 
 ## Themes
 
@@ -709,12 +746,16 @@ or remote script (CSP). No TLS: loopback only, by design.
   again.
 - A picture of more than 48 megapixels shows its name and size until you open it.
 - The limits of the terminals are [with them](#a-terminal-under-the-chat).
+- An update from the app was tried once on a Mac against a stand-in for GitHub, never from a real release. The page has no "check now": `hae update --check`
+  in a terminal asks.
 - Installing skills, importing servers and every secret but a model provider's key and a server's value stay in the terminal
   (above); the settings the page does not take yet are listed under [Settings](#settings).
 - The set-up's key crosses from the browser to `hae serve` unencrypted, on this machine only (root can read loopback
   traffic); a key is not wiped from the browser tab's memory; a page that was taken over can replace or remove a saved
   key, never read one. A browser may still offer to remember the field: decline.
 - The licences of what the page bundles: the palette's **Third-party licences** (`/licenses.txt`).
+  The licences of the program's own libraries: `THIRD-PARTY-LICENSES.md`, which the
+  install line puts in `~/.local/share/hae/licenses`.
 
 ## Troubleshooting
 

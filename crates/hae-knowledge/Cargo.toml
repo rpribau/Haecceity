@@ -47,6 +47,8 @@ jsonc-parser.workspace = true
 toml_edit.workspace = true
 
 [dev-dependencies]
+# T139-001: the one way the tests write a program and start it
+hae-testkit = { path = "../hae-testkit" }
 futures = { workspace = true, features = ["executor"] }
 tempfile.workspace = true
 insta.workspace = true

@@ -53,6 +53,7 @@ struct State {
 /// The parts a method task needs.
 pub(crate) struct Shared {
     pub(crate) server: Arc<Server>,
+    pub(crate) transport: Transport,
     pub(crate) id: std::sync::Mutex<String>,
     pub(crate) out: mpsc::Sender<String>,
     /// One task per subscribed slot, forwarding its notices.
@@ -84,7 +85,6 @@ impl Shared {
 /// One connection after the transport accepted it.
 pub struct Connection {
     shared: Arc<Shared>,
-    transport: Transport,
     state: std::sync::Mutex<State>,
 }
 
@@ -96,6 +96,7 @@ impl Connection {
         let (out, rx) = mpsc::channel(OUT_QUEUE);
         let shared = Arc::new(Shared {
             server,
+            transport,
             id: std::sync::Mutex::new(id),
             out,
             forwarders: Default::default(),
@@ -106,7 +107,6 @@ impl Connection {
         (
             Self {
                 shared,
-                transport,
                 state: Default::default(),
             },
             rx,
@@ -282,9 +282,9 @@ impl Connection {
         }
         // A person's front end: a browser with the token, or the desktop app, which is trusted
         // because of how the engine was started (DESKTOP-APP.md S2). Never stdio.
-        let person = matches!(self.transport, Transport::Websocket | Transport::App);
+        let person = matches!(self.shared.transport, Transport::Websocket | Transport::App);
         // The token is checked before anything else, the wire version included (WIRE §3).
-        if self.transport == Transport::Websocket {
+        if self.shared.transport == Transport::Websocket {
             let token = params
                 .get("token")
                 .and_then(Value::as_str)
@@ -360,7 +360,7 @@ impl Connection {
                 version: options.version.clone(),
             },
             connection_id: self.shared.connection_id(),
-            transport: self.transport,
+            transport: self.shared.transport,
             paired: person,
             project: options.project.clone(),
             yolo_allowed: options.yolo_allowed,
@@ -400,6 +400,8 @@ impl Connection {
                 Vec::new()
             },
             terminal: crate::term::offer(&self.shared),
+            web_ui: person.then(crate::http::web_ui),
+            update: crate::update::offer(&self.shared),
         };
         Outcome::Reply(response(
             id,

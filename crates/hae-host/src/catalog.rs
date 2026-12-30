@@ -87,7 +87,7 @@ fn web(slots: &Slots) -> Result<Arc<WebStack>, RpcError> {
     slots.host().web().ok_or_else(|| {
         refused_with(
             CatalogRefusal::Registry,
-            "the web engine did not start, so the registry cannot be read (see Settings › About › Check the setup)"
+            "the web engine did not start, so the registry cannot be read (see Settings › Server and data › Check the setup)"
                 .into(),
         )
     })

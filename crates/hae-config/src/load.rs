@@ -772,21 +772,23 @@ fn load_layers(options: &LoadOptions) -> Result<LoadedConfig, ConfigError> {
                 });
             }
         }
-        // TERMINAL-PANE.md D14: the same sources may only switch terminals off. The whole section
-        // goes unless it says exactly that: serde also reads a struct from a list, and a missing
-        // field as the default, which is on.
-        if origin != ConfigOrigin::Project
-            && !own_file
-            && let Some(terminal) = value.get("terminal")
-            && terminal.get("enabled") != Some(&serde_json::Value::Bool(false))
-            && let Some(object) = value.as_object_mut()
-        {
-            object.remove("terminal");
-            warnings.push(format!(
-                "{}: terminal.enabled can only be switched off here; it is on or off in your own \
-                 config file",
-                layer_name()
-            ));
+        // TERMINAL-PANE.md D14, UPDATE.md S7: the same sources may only switch terminals and the
+        // question about a newer version off. The whole section goes unless it says exactly that:
+        // serde also reads a struct from a list, and a missing field as the default, which is on.
+        for (section, key) in [("terminal", "enabled"), ("update", "check")] {
+            if origin != ConfigOrigin::Project
+                && !own_file
+                && let Some(found) = value.get(section)
+                && found.get(key) != Some(&serde_json::Value::Bool(false))
+                && let Some(object) = value.as_object_mut()
+            {
+                object.remove(section);
+                warnings.push(format!(
+                    "{}: {section}.{key} can only be switched off here; it is on or off in your own \
+                     config file",
+                    layer_name()
+                ));
+            }
         }
         if origin == ConfigOrigin::Project {
             let source = path
@@ -1012,8 +1014,16 @@ fn load_layers(options: &LoadOptions) -> Result<LoadedConfig, ConfigError> {
             }
             // TK0 (KNOWLEDGE-CORE-2.md §13.2): a repository cannot make a person publish, join a
             // team or sign in to a forge; 0.3.1 R4: nor point the catalog elsewhere; SB0: nor
-            // weaken the isolation of the commands the agent runs; TM1: nor open or close a shell.
-            for section in ["team", "forge", "mcp_catalog", "isolation", "terminal"] {
+            // weaken the isolation of the commands the agent runs; TM1: nor open or close a shell;
+            // UPDATE.md S7: nor hide that a newer version is out.
+            for section in [
+                "team",
+                "forge",
+                "mcp_catalog",
+                "isolation",
+                "terminal",
+                "update",
+            ] {
                 match object.remove(section) {
                     Some(serde_json::Value::Object(keys)) => {
                         for key in keys.keys() {

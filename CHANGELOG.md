@@ -59,6 +59,9 @@ notes, and in the README). Read "Changed" first: some things you may use behave 
 - **Sign in from the page** to an MCP server, github.com or your own Gitea; type a server's secret once (it is kept in a file of its own that no
   tool or command reads); add a server by its address or its program; add your own Gitea with its certificate.
 - **Every chat can be renamed**, open or not.
+- **About** shows Haecceity's logo with the version and the build that run, how to update, the project's licence and a button to the documentation.
+  It says when page and engine are of different builds. **Check the setup** is now in Server and data. The licences of the libraries are in
+  `~/.local/share/hae/licenses` and under **Third-party licences** in Go to anything.
 
 **MCP servers**
 
@@ -76,10 +79,26 @@ notes, and in the README). Read "Changed" first: some things you may use behave 
 - **`hae team export`** writes the board as one HTML file.
 - An excerpt of a chat can be shared, one gesture each, once `team.chats.share` is `"excerpts"` in your own config.
 
+**Updates**
+
+- **Haecceity tells you when a new version is out**, with one line in the terminal, in `hae serve`, `hae doctor` and `hae --version`. Once a
+  day it asks GitHub for the newest stable version. It sends nothing about you or your work, not even your version, and never asks at the first start. Switch it off with
+  `update.check` in Settings, or with `HAE_NO_UPDATE_CHECK=1`; a project cannot change it.
+- **`hae update`** updates to that version when you type it, with the new release's own installer, in the folder `hae` is in.
+  `hae update --check` only asks. Nothing is ever installed by itself, and a `hae` you built from source asks and replaces nothing.
+- **In the desktop app the line has a button.** **Update** asks once, saying what stops, then installs the new version and opens Haecceity
+  again on the same folders; your chats are kept. A page in a browser shows the version and the command to copy, never a button. The same is
+  in Settings › About, where the switch **Tell me when a new version is out** is too.
+
 **For a screen reader**
 
 - **`tui.screen_reader: true`**, or `HAE_SCREEN_READER=1` for one run, makes the terminal linear and quiet: every line starts with a word
   that says what it is, and nothing changes unless something happened.
+
+**Documentation**
+
+- **Documentation in English and Spanish** in `docs/site/`: forty short pages in each language, from the first chat to a team, with the lists of
+  slash commands, `hae` commands and settings. `scripts/check-site-docs.py` compares them with the program.
 
 **For developers**
 
@@ -119,6 +138,8 @@ What you may have to do something about:
 
 What you will notice:
 
+- **The third-party licences left Settings › About.** They are under **Third-party licences** in Go to anything (⌘K) and **Licences** in the app's menu.
+  About now says "MIT licence, Copyright (c) 2026 rpribau", and its one link to the guides is **Documentation**.
 - A chat that a command started has the line you typed as its title and in search, not the text the command stands for.
 - `/search` and the agent's search of past chats find what you typed, no longer the files and pages you attached.
 - In the terminal's map, `s` on a note shares it (it changed the scope) and `p` on a chat shows its record (it asked for a path).
@@ -128,8 +149,21 @@ What you will notice:
 - A subagent's row, its question and `hae run` name the subagent. The model gets its report as text to check, not as instructions.
 - A program or a setting is named by its place in the page (Settings › Web), not by a key of a file, wherever the page can change it.
 - A long answer no longer slows the page while it is written.
+- In the desktop app an answer that streams is updated 20 times a second, not up to 60, to use less CPU. The browser is as before.
 
 ### Fixed
+
+- **Security (T140-003): a command of the agent cannot write the default folders of an update.** `~/.local/state/hae` and
+  `~/.local/share/hae` are closed to it also where your terminal's `XDG_` folders are others than the desktop app's, and an
+  update's lock left by a program that died no longer holds the next one back.
+- **An update that stopped half-way can be finished (T140-002).** Where `hae` is new and the desktop app is old, `hae update`
+  and `hae doctor` say so, `hae update` renews the app, and the app's screen tells you to run it.
+- **Security (T140-001): the installer takes tools from the system's folders only.** `hae update` no longer puts the install
+  folder on the installer's `PATH`, and `install.sh`, however you run it, finds `curl`, `tar` and the rest in `/usr/bin`, `/bin`,
+  `/usr/sbin`, `/sbin` (and NixOS's system folder) and nowhere else, and its `curl` no longer reads `~/.curlrc`. If yours come
+  from snap or Homebrew only, install them with your system's package manager.
+- You can scroll up in an answer that is still being written, by however little; a lower window or a growing draft no
+  longer stops the following. Names on the knowledge map no longer lie under its key hints and legend.
 
 - Stopping a command stops everything it started: Esc, a time limit, a hook, the end of `hae`, or a signal to it.
 - On Linux a command can start `ssh-agent` (and other programs that close their memory) inside the isolation.
@@ -176,10 +210,25 @@ The limits of 0.3.1 still hold, but for those marked there as fixed or changed i
 
 - macOS only, and not signed by Apple: the install line is the only way to get it. After an update macOS may ask again for access to
   Documents, Desktop or Downloads. Linux has no app yet.
+- An update from the app opens your folders again, not the chat you were in; a message you were typing is lost, and the question says so. Closing
+  or reloading the window that updates stops the update: if the app then says it does not fit its engine, run the install line again.
+- When macOS or a missing right keeps the app itself from being replaced, `hae` is new and the app is old: `hae update` then says that you have the newest
+  version, and the install line renews the app.
 - The window saves no files: use `hae team export` for the board. Opened with `hae app`, it may show a plain icon in the Dock. Moved out of
   `~/Applications`, it is no longer updated or removed by the script.
-- Judged on a quiet machine: start, memory and CPU at rest are within budget, but while a long answer streams very fast it uses more CPU than
-  planned (about 49 % of a core, against 40 %).
+- Judged on a quiet machine: start, memory and CPU at rest are within budget, but while a long answer streams very fast its CPU use is right
+  at the planned limit (37 to 43 % of a core, against 40 %).
+
+**Updates**
+
+- **No update from a real release was made before this version was published**, only against a stand-in for GitHub. If `hae update` does not work, use the install line.
+- The news comes one start late, and at the earliest a day after your first start. A machine that is offline at its one question of the day asks again a day later.
+- You hear of stable versions only. `hae update` on a pre-release goes to the stable version above it.
+- Behind a proxy that opens encrypted connections `hae update` does not get through. Use the install line, which has your certificate settings.
+- `hae update` never adds the desktop app to a `hae` that has none. A release you unpacked by hand counts as installed: it is replaced in its folder.
+- After a `hae update` was killed, or the machine went off, the next one may have to wait fifteen minutes.
+- A `hae` that stays open runs the old version. On macOS its next commands may be refused until you start it again.
+- With the isolation off, a command of the agent can run the installer, as it always could.
 
 **Terminals in the page**
 
@@ -239,6 +288,22 @@ One entry a package, as it was written when the package was merged, sorted by ki
 a security round is fixed by the entry that names its number.
 
 ### Detail: added
+
+#### Added (docs-UPD, the documents about updates)
+
+- The page **Updating** is new in English and Spanish, and **Privacy** says what is asked of GitHub, how often and what the request carries. The lists of
+  commands and settings have `hae update`, `--check` and `update.check`.
+- `docs/WEB-UI.md`, `docs/ARCHITECTURE.md`, `docs/RELEASING.md` and the README describe the notice, who may start an update and what a release needs for it.
+
+#### Added (UP2, the update in the page and the desktop app)
+
+- `initialize` names a newer version to a person's page (`update`: `latest`, `install`, `tell`), and `hae serve` and the app now ask GitHub
+  once a day too. `update/start` and `update/ended` are new on the wire and exist for the desktop app's window only: a browser, stdio and an
+  unattended connection are refused, whatever their pairing. It takes no parameter. Wire 1 as before, all additive.
+- The app's window opens again only when it has seen for itself that both `hae` and the app are of one new version. What runs in another
+  window, or started since the question, is asked about first; **Keep the windows** leaves everything as it is.
+- An app left open while a terminal's `hae update` ran says "Haecceity was updated. Quit it and open it again.", with the install line for when
+  that does not help, not "updated in part".
 
 #### Added (TT2, the terminal for a screen reader)
 
@@ -1006,6 +1071,12 @@ a security round is fixed by the entry that names its number.
   page first, with the settings file as the alternative.
 
 ### Detail: fixed
+
+#### Fixed (fix-SCROLL)
+
+- T137-001: following is left by any movement up and taken again only by coming back to the end (`views/Transcript.tsx`).
+- T137-002: a resize or a growing draft no longer reads as the reader's scroll.
+- T137-003: the map's names keep clear of the boxes drawn over it.
 
 #### Fixed (fix-T134b)
 
@@ -1887,6 +1958,23 @@ What you see:
 
 ### Detail: tests and documents
 
+#### Tests (test-UP3, the security round of the update notice and `hae update`)
+
+- A command of the agent that strips the session's mark cannot update Haecceity under either policy, by the launcher, the person's
+  installed `hae` or the app's engine on a socket pair, even with a home and folders of its own; the person's own update renews the
+  same copy (`a_command_cannot_update_haecceity`). A job of the agent that swaps the files of the person's update meanwhile changes
+  nothing (T134-006 through this road).
+- The answer of the repository as raw bytes: bidi and control characters, shell metacharacters, two `Location` lines, another
+  spelling of the host, a server that never answers, a body on `HEAD`, a head of a megabyte. None is a version, none waits more than
+  ten seconds. A planted stamp cannot make Haecceity ask at every start; a planted version installs nothing.
+- The installer is read from the tag alone (no redirect followed at the second fetch), and its request carries no cookie, no token
+  and no version. One update at a time: a second `hae update`, a `--check` and the app's daily question wait for the first.
+- A page that forges the app's marks, a session's child, and a project's config cannot start an update or switch the check off.
+- Three findings are open, each with an ignored test that fails until it is fixed: T140-001 (the installer's `PATH` ends with
+  the install folder, where a command of the agent can leave a tool `install.sh` looks for), T140-002 (after an update stopped
+  between its two programs, `hae update` says "the newest version" and leaves the desktop app old), T140-003 (the update's files in
+  the default folders are open to a terminal's commands when the app's engine and the terminal see different XDG folders).
+
 #### Tests (fix-G6)
 
 - The test of the team clone's sign-in follows the reads of the git config that come before the clone (T134-005), and now checks
@@ -1901,6 +1989,13 @@ What you see:
 
 - Two tests of the `claude-subscription` model picker no longer fail when macOS is slow to start the new fake program
   they write (T120-001). The product is unchanged.
+
+#### Fixed (fix-LNX7, tests only)
+
+- The tests that write a program and start it no longer fail with "Text file busy" on Linux when another thread of the
+  test forks in between (T139-001): one shared way, `hae-testkit`, writes the file whole and retries only that start
+  error, for about a second. One Linux test failed that way in CI. The product is unchanged: it never writes a program
+  and starts it.
 
 #### Fixed (fix-T112, test hygiene)
 
@@ -1918,6 +2013,7 @@ What you see:
   command directories, remote skill URLs, built-in subagents, automatic MCP reconnect, the Anthropic dialect, Gitea,
   the release workflow, a catalog server and a key from the page) and says that CI runs on pushes to `main`; it no
   longer points at files that are not published. `CODEBASE-MAP.md` lists the files it missed.
+
 
 
 

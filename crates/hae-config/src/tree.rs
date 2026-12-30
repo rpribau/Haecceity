@@ -379,6 +379,12 @@ fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
     m.lock().unwrap_or_else(|e| e.into_inner())
 }
 
+/// Whether a process of this number runs (one of another account too).
+pub fn alive(pid: u32) -> bool {
+    i32::try_from(pid)
+        .is_ok_and(|pid| pid > 0 && kill(Pid::from_raw(pid), None) != Err(nix::errno::Errno::ESRCH))
+}
+
 /// Stops `tree` on a thread of its own: a dropped call never waits for a process to end.
 pub fn stop_detached(tree: Tree) -> Option<JoinHandle<Vec<i32>>> {
     STOPPING.fetch_add(1, Ordering::SeqCst);

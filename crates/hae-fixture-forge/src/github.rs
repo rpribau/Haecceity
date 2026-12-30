@@ -148,6 +148,8 @@ impl Default for State {
             throttle: None,
             forbid: None,
             redirect_user: None,
+            latest: (302, "https://github.com/acme/billing/releases".to_owned()),
+            installer: None,
             gitea: Gitea::default(),
             seen: Vec::new(),
         }
@@ -524,6 +526,19 @@ async fn handle(
     let mut response = match uri.path() {
         "/login/device/code" => device_code(&mut s, &headers, &body),
         "/login/oauth/access_token" => token(&mut s, &headers, &body),
+        path if path.ends_with("/releases/latest") => {
+            let mut r = StatusCode::from_u16(s.latest.0)
+                .expect("status")
+                .into_response();
+            if let Ok(to) = HeaderValue::from_str(&s.latest.1) {
+                r.headers_mut().insert("location", to);
+            }
+            r
+        }
+        path if path.ends_with("/install.sh") => match &s.installer {
+            Some(script) => script.clone().into_response(),
+            None => StatusCode::NOT_FOUND.into_response(),
+        },
         _ => {
             let mut r = api(&mut s, &method, &uri, &headers, &body, &base);
             limits(&s, &mut r);

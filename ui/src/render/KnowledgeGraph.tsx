@@ -4,7 +4,7 @@
 // with a non-scaling stroke); labels live in screen space so they keep their size at any zoom. Every label is passed in
 // already through `visible` by the caller.
 import { forwardRef, useCallback, useEffect, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent, type ReactElement } from "react";
-import { fitCam, labelSpots, settleLabels, type Cam, type Placed, type View } from "../pages/knowledge/layout";
+import { fitCam, labelSpots, settleLabels, type Box, type Cam, type Placed, type View } from "../pages/knowledge/layout";
 
 export interface GraphHandle {
   /** Frame these keys (the selection and what it opened), animated unless motion is reduced. */
@@ -53,6 +53,18 @@ export const KnowledgeGraph = forwardRef<GraphHandle, GraphProps>(function Knowl
   const pos = useRef(new Map<string, Pt>());
   const cam = useRef<Cam>({ x: 0, y: 0, k: 0.7 });
   const size = useRef({ w: 800, h: 600 });
+  /** The boxes of what lies on the pane, in its coordinates: no label goes under one (T137-003). Measured after a
+   * render and a resize, not at every frame. */
+  const covered = useRef<Box[]>([]);
+  const cover = () => {
+    const el = svg.current;
+    if (!el) return;
+    const o = el.getBoundingClientRect();
+    covered.current = [...(el.parentElement?.querySelectorAll(".kg-status, .kg-keys, .kg-mini, .kg-overlay > *") ?? [])].flatMap((c) => {
+      const b = c.getBoundingClientRect();
+      return b.width ? [{ x0: b.left - o.left, y0: b.top - o.top, x1: b.right - o.left, y1: b.bottom - o.top }] : [];
+    });
+  };
   const frames = useRef({ nodes: 0, cam: 0 });
   const viewRef = useRef(view);
   viewRef.current = view;
@@ -83,7 +95,7 @@ export const KnowledgeGraph = forwardRef<GraphHandle, GraphProps>(function Knowl
       on: (p) => p.shape === "concept" || (!p.faint && (p.labelled || p.key === h_ || p.key === selRef.current || near.has(p.key)) && showing(pr.classes(p.key))),
       first: (k) => k === h_ || k === selRef.current,
     });
-    const settled = settleLabels(spots, size.current.w, size.current.h);
+    const settled = settleLabels(spots, size.current.w, size.current.h, covered.current);
     const put = (t: SVGTextElement | undefined | Element, id: string) => {
       const s = settled.get(id);
       if (!t) return;
@@ -219,7 +231,10 @@ export const KnowledgeGraph = forwardRef<GraphHandle, GraphProps>(function Knowl
   }, [view, reduced, paint]);
 
   // Every render: React may have put a label's full text back; paint settles it again.
-  useLayoutEffect(() => paint());
+  useLayoutEffect(() => {
+    cover();
+    paint();
+  });
 
   useEffect(() => {
     const el = svg.current;
@@ -227,6 +242,7 @@ export const KnowledgeGraph = forwardRef<GraphHandle, GraphProps>(function Knowl
     const measure = () => {
       const r = el.getBoundingClientRect();
       size.current = { w: r.width || 800, h: r.height || 600 };
+      cover();
       paint();
     };
     measure();

@@ -5,7 +5,6 @@
 
 mod common;
 
-use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
 
 use common::*;
@@ -66,12 +65,11 @@ async fn plan_git_status(setup: impl FnOnce(&Path, &Path, &Path)) -> (bool, Vec<
     let outer = h.dir.path().to_path_buf();
     let marker = outer.join("ran");
     let hook = outer.join("fsmonitor.sh");
-    std::fs::write(
+    hae_testkit::write_program(
         &hook,
         format!("#!/bin/sh\necho ran > '{}'\nexit 1\n", marker.display()),
     )
     .unwrap();
-    std::fs::set_permissions(&hook, std::fs::Permissions::from_mode(0o755)).unwrap();
     setup(&outer, &project, &hook);
     let mut asked = Vec::new();
     h.turn_with("look", |event| match event {

@@ -51,12 +51,12 @@ test("the engine stops while a turn runs, and starts again by a click", async ({
   await expect(page.getByText(/Nothing was lost|hae serve/)).toHaveCount(0);
 });
 
-test("updated in part: the install line, and Copy", async ({ page, context }) => {
+test("updated while it was open: the install line, and Copy", async ({ page, context }) => {
   await context.grantPermissions(["clipboard-read", "clipboard-write"]);
   const app = new AppWindow();
   app.end({ end: "version", engine: "0.3.2-rc.1", app: "0.3.2-rc.2" });
   await openInApp(page, app);
-  await expect(page.getByRole("heading", { name: "Haecceity was updated in part." })).toBeVisible();
+  await expect(page.getByRole("heading", { name: "Haecceity was updated." })).toBeVisible();
   await fine(page, "updated");
   await page.getByRole("button", { name: "Copy the install line" }).click();
   expect(await page.evaluate(() => navigator.clipboard.readText())).toMatch(/^curl .*install\.sh \| HAE_VERSION=0\.3\.2-rc\.2 sh$/);

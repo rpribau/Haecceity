@@ -314,6 +314,14 @@ impl Project {
         path
     }
 
+    /// An executable program at `rel`, written and started the T139-001 way (`hae_testkit`).
+    pub fn program(&self, rel: &str, content: impl AsRef<[u8]>) -> PathBuf {
+        let path = self.path(rel);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        hae_testkit::write_program(&path, content).unwrap();
+        path
+    }
+
     pub fn read(&self, rel: &str) -> String {
         std::fs::read_to_string(self.path(rel)).unwrap()
     }
@@ -945,13 +953,11 @@ pub fn fake_claude(p: &Project) -> Vec<(&'static str, String)> {
         "{}/../hae-provider/tests/fixtures/claude_code/fake_claude.py",
         env!("CARGO_MANIFEST_DIR")
     );
-    std::fs::write(
+    hae_testkit::write_program(
         &claude,
         format!("#!/bin/sh\nexec python3 -I '{script}' \"$@\"\n"),
     )
     .unwrap();
-    #[cfg(unix)]
-    std::fs::set_permissions(&claude, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
     vec![
         (
             "CLAUDE_SUBSCRIPTION_DIRECTSDK_COMMAND",

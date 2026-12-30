@@ -23,12 +23,14 @@ import type {
   SessionQueueChangedParams,
   SessionSummary,
   SettingsChangedParams,
+  UpdateEndedParams,
+  UpdateRefusal,
   AgentsListResult,
   SubagentInfo,
 } from "../gen";
 import { allowedWhileBusy, classify, withPageCommands, type Action } from "../commands";
-import { backoff, ClosedError, connect, ErrorCode, MAX_MESSAGE_BYTES, queueEdit, RpcError, sessionRename, TOO_BIG, type SocketFactory, type WireClient } from "../wire/client";
-import { inApp, sayRunning, startEngine, type End } from "../wire/app";
+import { backoff, ClosedError, connect, ErrorCode, MAX_MESSAGE_BYTES, queueEdit, RpcError, sessionRename, TOO_BIG, updateStart, type SocketFactory, type WireClient } from "../wire/client";
+import { inApp, openAgain, sayRunning, startEngine, type End, type Running } from "../wire/app";
 import { clearToken } from "../wire/pair";
 import * as terminals from "../terminal/state";
 import { carryDraft, slotOpened, type Compose } from "./attach";
@@ -48,6 +50,31 @@ export interface Toast {
   sticky: boolean;
 }
 
+/** What is known of a newer version (UPDATE.md §7.1, §8). */
+export type UpdateState =
+  /** None is known, which is not "this is the newest" [U28]. */
+  | { state: "none" }
+  /** The engine asked just now, and this is the newest. */
+  | { state: "current" }
+  /** `install`: the engine can update itself (the desktop app only [U21]). */
+  | { state: "new"; version: string; install: boolean }
+  /** The person said yes, and could not be served: GitHub did not answer. */
+  | { state: "unchecked"; version: string }
+  /** `lines`: the installer's last ones, as the engine escaped them. */
+  | { state: "updating" | "installed" | "failed"; version: string; lines: string[] }
+  /** Another update replaced the program under this engine. */
+  | { state: "restart" };
+
+/** Three numbers and nothing else, as the engine reads them: anything else is no version, so no line and no link. */
+const VERSION = /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/;
+const readUpdate = ({ update }: InitializeResult): UpdateState | null => {
+  if (!update) return null;
+  const { latest, install } = update;
+  return typeof latest === "string" && latest.length <= 32 && VERSION.test(latest) ? { state: "new", version: latest, install: install === true } : { state: "none" };
+};
+/** Another program checks (seconds) or updates (minutes): asked again after this long. */
+const BUSY_MS = 5000;
+
 export interface AppState {
   sessions: SessionSummary[];
   query: string;
@@ -65,6 +92,10 @@ export interface AppState {
   hostSettings: boolean;
   /** 0.3.2: what one message may carry; null: a host that takes no attachments and no steer. */
   attach: AttachLimits | null;
+  /** null: this Haecceity does not look for a newer version, or the check is off. */
+  update: UpdateState | null;
+  /** The sentence of the first start waits for the person's OK (UPDATE.md §8). */
+  updateTell: boolean;
   /** The `rev` of the last `settings/changed` (another window wrote): an open Settings reads again. */
   settingsRev: string | null;
   /** How often the page connected: the host lets a connection write only what it read on that connection. */
@@ -85,6 +116,8 @@ export const app = createStore<AppState>({
   isolationWarning: null,
   hostSettings: false,
   attach: null,
+  update: null,
+  updateTell: false,
   settingsRev: null,
   connects: 0,
   toasts: [],
@@ -203,13 +236,13 @@ export class Controller {
     const { client, info } = opened;
     this.client = client;
     this.attempt = 0;
-    app.setState({ connects: app.getState().connects + 1, yoloAllowed: info.yolo_allowed, isolationWarning: info.isolation_warning ?? null, hostSettings: info.settings === true, attach: info.attach ?? null });
+    app.setState({ connects: app.getState().connects + 1, yoloAllowed: info.yolo_allowed, isolationWarning: info.isolation_warning ?? null, hostSettings: info.settings === true, attach: info.attach ?? null, update: readUpdate(info), updateTell: app.getState().updateTell || info.update?.tell === true });
     client.onNotification((n) => this.notified(n.method, n.params));
     client.onClose((e) => this.closed(e));
     try {
       await this.resume(client);
       clearTimeout(late);
-      connection.setState({ status: "ready", project: info.project, server: info.server, message: undefined, retry: undefined, end: undefined });
+      connection.setState({ status: "ready", project: info.project, server: { ...info.server, web_ui: info.web_ui }, message: undefined, retry: undefined, end: undefined });
       // 0.3.1 FR4: no usable model yet, so the page opens on the set-up (once per page load; a reconnect never moves it)
       if (info.setup_needed && !setupShown) {
         setupShown = true;
@@ -367,12 +400,49 @@ export class Controller {
   /** Tells the window what runs. Called where the wire's lines are handled, never from a store's listener: those wait
    * for a frame, and a hidden window draws none (DA7). */
   sayRunning(): void {
+    sayRunning(this.running());
+  }
+
+  running(): Running {
     const chats = [slot.getState(), ...this.others.values()];
-    sayRunning({
+    return {
       turns: chats.filter(works).length,
       terminals: terminals.terminals.getState().tabs.filter((t) => t.id && !t.end).length,
       waiting: chats.some((s) => s.pending.length > 0),
-    });
+    };
+  }
+
+  /** The question before the update named the turns that run here, so the window need not ask about them again. */
+  private told = false;
+
+  /** The person's yes in the app: the engine decides the version, installs it and says how it ended (UPDATE.md §5.4). */
+  startUpdate(told: boolean): void {
+    const now = app.getState().update;
+    if (!now || !this.client || (now.state !== "new" && now.state !== "unchecked")) return;
+    this.told = told;
+    app.setState({ update: { state: "updating", version: now.version, lines: [] } });
+    this.askUpdate(this.client, now.version);
+  }
+
+  private askUpdate(client: WireClient, version: string): void {
+    // The end may be here before the answer is: only an update that still goes on is changed.
+    const still = (update: UpdateState) => app.getState().update?.state === "updating" && this.client === client && app.setState({ update });
+    updateStart(client).then(
+      (r) => still({ state: "updating", version: r.version, lines: [] }),
+      (error) => {
+        const reason = error instanceof RpcError ? (error.data as { reason?: UpdateRefusal } | undefined)?.reason : undefined;
+        if (reason === "up_to_date") still({ state: "current" });
+        else if (reason === "could_not_check") still({ state: "unchecked", version });
+        else if (reason === "restart") still({ state: "restart" });
+        else if (reason === "running") this.setTimer(() => app.getState().update?.state === "updating" && this.client === client && this.askUpdate(client, version), BUSY_MS);
+        else still({ state: "failed", version, lines: [] });
+      },
+    );
+  }
+
+  private updated({ ok, version, lines }: UpdateEndedParams): void {
+    app.setState({ update: { state: ok ? "installed" : "failed", version, lines } });
+    if (ok) openAgain(this.told);
   }
 
   private notified(method: string, params: unknown): void {
@@ -435,6 +505,8 @@ export class Controller {
         void this.open(this.client, { resume: p.session_id }).catch((e) => toast(errorText(e), "error"));
         return;
       }
+      case "update/ended":
+        return this.updated(params as UpdateEndedParams);
       case "host/sessions_changed":
         void this.refreshSessions().catch(() => {});
         return;
@@ -490,6 +562,9 @@ export class Controller {
     changing.setState(({ list }) => ({ list: list.filter((c) => c.slot === s.slot) }));
     queueLost(s.slot);
     this.others.clear();
+    // The installer is stopped with its engine.
+    const { update } = app.getState();
+    if (update?.state === "updating") app.setState({ update: { ...update, state: "failed" } });
     dropWaiters();
     terminals.serverStopped();
     slot.setState(engineEnded);

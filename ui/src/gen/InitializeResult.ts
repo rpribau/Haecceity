@@ -6,6 +6,7 @@ import type { ProjectInfo } from "./ProjectInfo";
 import type { SettingsLogEntry } from "./SettingsLogEntry";
 import type { TerminalInfo } from "./TerminalInfo";
 import type { Transport } from "./Transport";
+import type { UpdateInfo } from "./UpdateInfo";
 
 export type InitializeResult = { wire: number, 
 /**
@@ -47,4 +48,14 @@ attach?: AttachLimits | null,
  * a connection that is not a page a person drives, or a host that cannot keep the agent's
  * commands away from a terminal. The page then shows no terminal anywhere.
  */
-terminal?: TerminalInfo | null, };
+terminal?: TerminalInfo | null, 
+/**
+ * 0.3.2: the build of the web UI inside this `hae`, as `hae --version` prints it (12 hex).
+ * Settings › About compares the page's own with it. Absent: an older host, or stdio.
+ */
+web_ui?: string | null, 
+/**
+ * 0.3.2 (UPDATE.md §7.1): what is known of a newer version. Absent: an older host, a program
+ * that is no release, a connection that is not a person's, or the check is off.
+ */
+update?: UpdateInfo | null, };

@@ -22,11 +22,16 @@ pub fn state_dir() -> Option<PathBuf> {
 }
 
 fn xdg_dir(var: &str, fallback: &str) -> Option<PathBuf> {
-    let dir = resolve_xdg(
-        std::env::var_os(var).map(PathBuf::from),
-        std::env::home_dir(),
-        fallback,
+    let xdg = std::env::var_os(var).map(PathBuf::from);
+    // T112: without `HOME` the system answers the account's home, and a cleared environment carries no mark of a test
+    // either. A debug program refuses that loudly; a release program goes on.
+    #[cfg(debug_assertions)]
+    assert!(
+        xdg.as_ref().is_some_and(|dir| dir.is_absolute())
+            || std::env::var_os("HOME").is_some_and(|home| !home.is_empty()),
+        "T112: HOME is not set, so this debug program would resolve the person's own folders"
     );
+    let dir = resolve_xdg(xdg, std::env::home_dir(), fallback);
     #[cfg(debug_assertions)]
     if let (Some(dir), Some(real)) = (&dir, std::env::var_os("HAE_TEST_REAL_HOME")) {
         assert!(

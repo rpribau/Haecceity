@@ -28,7 +28,7 @@ export type Group = "Model" | "Safety" | "Tools" | "Memory" | "Team" | "This com
 export const GROUPS: Group[] = ["Model", "Safety", "Tools", "Memory", "Team", "This computer", "More settings"];
 
 /** A block a section draws besides plain rows (its own file in pages/settings/). */
-export type Block = "providers" | "rules" | "servers" | "skills" | "hooks" | "store" | "layers" | "theme" | "chat-model" | "chat-mode" | "memory-review" | "export" | "doctor";
+export type Block = "providers" | "rules" | "servers" | "skills" | "hooks" | "store" | "layers" | "theme" | "chat-model" | "chat-mode" | "memory-review" | "export" | "doctor" | "running";
 
 export interface RowDef {
   /** Unique in the page; the table pattern for a row that has one. Used in the row's DOM id and the palette. */

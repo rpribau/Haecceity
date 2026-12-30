@@ -245,12 +245,11 @@ fn the_claude_program_is_found_without_being_started() {
     let fx = Fx::new();
     let marker = fx.dir.path().join("claude-was-started");
     let claude = fx.dir.path().join("bin/claude");
-    std::fs::write(
+    hae_testkit::write_program(
         &claude,
         format!("#!/bin/sh\ntouch '{}'\necho '{{}}'\n", marker.display()),
     )
     .unwrap();
-    std::fs::set_permissions(&claude, std::fs::Permissions::from_mode(0o755)).unwrap();
     let host = fx.host(
         quiet(json!({})),
         &[(

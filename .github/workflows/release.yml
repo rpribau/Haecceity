@@ -89,6 +89,9 @@ jobs:
         if: runner.os == 'Linux' && matrix.app
         run: sudo apt-get update && sudo apt-get install -y --no-install-recommends libwebkit2gtk-4.1-dev libdbus-1-dev
       - name: Build
+        # UPDATE.md U3: only a program built here asks for newer versions and updates itself.
+        env:
+          HAE_RELEASE: "1"
         run: cargo build --release --locked -p hae ${{ matrix.app }}
       - name: The built desktop app runs
         if: matrix.app
@@ -106,6 +109,9 @@ jobs:
           test "$status" -le 1
           # T104: the binary a person gets holds the isolation on this system and processor.
           grep -q '^ok    isolation   on: ' doctor.txt
+          # UPDATE.md §3: a release without its mark would never tell anybody of a newer version.
+          grep -q '^ok    update      ' doctor.txt
+          if grep -q 'built from source' doctor.txt; then exit 1; fi
       - name: Signature (macOS, reported only)
         if: runner.os == 'macOS'
         # The release is unsigned (owner decision, T51-001): this step says what the binary carries and never fails.

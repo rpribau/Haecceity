@@ -1,14 +1,14 @@
 //! The engine's lines on their way to the page (DESKTOP-APP.md §3.2). The page asks (`/rx`) and gets
-//! every line there is; then it asks again. Two answers are at least one frame apart, so the lines of
-//! a frame travel together `[D4]`: the first line after a quiet time does not wait.
+//! every line there is; then it asks again. Two answers are at least one [`FRAME`] apart, so the lines
+//! of a frame travel together `[D4]`: the first line after a quiet time does not wait.
 
 use std::sync::{Condvar, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
 use serde_json::json;
 
-/// One frame at 60 a second.
-pub const FRAME: Duration = Duration::from_millis(16);
+/// 20 answers a second at most (owner, 2026-12-29): at 60, a streamed answer was over the CPU budget.
+pub const FRAME: Duration = Duration::from_millis(50);
 /// Text the page has not asked for yet; above it the engine waits.
 const BACKLOG: usize = 8 * 1024 * 1024;
 
@@ -111,7 +111,11 @@ impl Channel {
             {
                 state = self.wait(state);
             }
-            let rest = last.map_or(Duration::ZERO, |at| FRAME.saturating_sub(at.elapsed()));
+            // The end does not rest: after the last lines, "the engine stopped" comes at once.
+            let ended = state.end.is_some() && state.text.is_empty();
+            let rest = last
+                .filter(|_| !ended)
+                .map_or(Duration::ZERO, |at| FRAME.saturating_sub(at.elapsed()));
             if !rest.is_zero() && !state.closed {
                 // Asleep, not waiting on each line: one wake-up a frame.
                 drop(state);

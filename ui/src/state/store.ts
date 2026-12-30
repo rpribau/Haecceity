@@ -54,7 +54,8 @@ export interface ConnectionState {
   /** One plain sentence for the person: what happened and what to do. */
   message?: string;
   project?: { root: string; name: string };
-  server?: { name: string; version: string };
+  /** `web_ui`: the build of the page inside this `hae`; absent on an older host. */
+  server?: { name: string; version: string; web_ui?: string | null };
   /** While reconnecting: the attempt and when it is made (ms since the epoch). */
   retry?: { attempt: number; at: number };
   /** In the app: why the engine's lines ended, until it is back. */

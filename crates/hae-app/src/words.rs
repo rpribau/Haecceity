@@ -7,6 +7,7 @@ use crate::page::Running;
 
 pub const STOP: &str = "Stop and close";
 pub const STOP_RELOAD: &str = "Stop and reload";
+pub const STOP_AGAIN: &str = "Stop and open again";
 pub const KEEP: &str = "Keep the window";
 pub const KEEP_ALL: &str = "Keep the windows";
 
@@ -92,6 +93,15 @@ pub fn quitting(projects: &[(String, Option<Running>)]) -> Option<(String, Strin
         head,
         format!("{}\nClosing stops all of it.", lines.join("\n")),
     ))
+}
+
+/// What runs without the turns the person was told of a moment ago, in the page's question before the update: not
+/// asked twice. Its terminals and every other window are still asked about.
+pub fn untold(running: Running) -> Running {
+    Running {
+        turns: 0,
+        ..running
+    }
 }
 
 /// What runs in two windows on one project; `None`: a page did not answer and nothing is known to run.

@@ -2958,6 +2958,8 @@ pub const PERSON_VERBS: &[(&str, &str, Option<&str>)] = &[
     // T56-010: they send a provider request; an empty verb is the group word alone, right after `hae`.
     ("doctor", "", None),
     ("models", "", None),
+    // UPDATE.md S1: it replaces the program the person starts.
+    ("update", "", None),
     // DESKTOP-APP.md S3: the desktop app and its engine are a person's front end.
     ("app", "", None),
     ("serve", "--app", None),

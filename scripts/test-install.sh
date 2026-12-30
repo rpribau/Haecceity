@@ -36,6 +36,13 @@ fail() {
     fails=$((fails + 1))
 }
 
+# T140-001: install.sh takes tools from its own list of folders alone. The copy tested here has the stand-ins (and a
+# case's MORE_PATH) first in that list, and is otherwise the script.
+REAL_SCRIPT=$SCRIPT
+SCRIPT="$W/install.sh"
+sed "s|^SYSTEM_PATH=|SYSTEM_PATH=\$HAE_TEST_PATH$W/fakebin:|" "$REAL_SCRIPT" >"$SCRIPT"
+grep -q '^SYSTEM_PATH=\$HAE_TEST_PATH' "$SCRIPT" || { echo "no SYSTEM_PATH line in install.sh"; exit 1; }
+
 # A fake `uname` decides the platform the script sees.
 mkdir -p "$W/fakebin"
 cat >"$W/fakebin/uname" <<'EOF'
@@ -185,7 +192,8 @@ run() { # os, arch, args...
     os=$1 arch=$2
     shift 2
     st=0
-    env -i PATH="${MORE_PATH:+$MORE_PATH:}$W/fakebin:/usr/bin:/bin:/usr/sbin:/sbin" HOME="$H" TMPDIR="$W" \
+    env -i PATH="${PERSONS_PATH:+$PERSONS_PATH:}/usr/bin:/bin:/usr/sbin:/sbin" HOME="$H" TMPDIR="$W" \
+        HAE_TEST_PATH="${MORE_PATH:+$MORE_PATH:}" \
         FAKE_OS="$os" FAKE_ARCH="$arch" CURL_CA_BUNDLE="$W/cert.pem" \
         HAE_DOWNLOAD_BASE="https://127.0.0.1:$PORT/releases" ${HAE_VERSION:+HAE_VERSION=$HAE_VERSION} \
         ${HAE_NO_APP:+HAE_NO_APP=$HAE_NO_APP} ${DIR:+"HAE_INSTALL_DIR=$DIR"} \
@@ -254,7 +262,7 @@ lines=$(($(wc -l <"$SCRIPT")))
 for cut in 20 $((lines / 2)) $((lines - 1)); do
     head -n "$cut" "$SCRIPT" >"$W/truncated.sh"
     st=0
-    env -i PATH="$W/fakebin:/usr/bin:/bin" HOME="$W/home" TMPDIR="$W" FAKE_OS=Darwin FAKE_ARCH=arm64 \
+    env -i PATH="/usr/bin:/bin" HOME="$W/home" TMPDIR="$W" FAKE_OS=Darwin FAKE_ARCH=arm64 HAE_TEST_PATH= \
         CURL_CA_BUNDLE="$W/cert.pem" HAE_DOWNLOAD_BASE="https://127.0.0.1:$PORT/releases" \
         $SH <"$W/truncated.sh" >"$W/out" 2>&1 || st=$?
     if [ ! -e "$BIN" ] && ! leftover && ! has 'downloading'; then pass "truncated at line $cut/$lines runs nothing (status $st)"
@@ -264,9 +272,33 @@ done
 # 8. Plain http is refused before any download.
 st=0
 env -i PATH="/usr/bin:/bin" HOME="$W/home" HAE_DOWNLOAD_BASE="http://127.0.0.1:$PORT/releases" \
-    $SH "$SCRIPT" >"$W/out" 2>&1 || st=$?
+    $SH "$REAL_SCRIPT" >"$W/out" 2>&1 || st=$?
 if [ "$st" = 1 ] && has 'must be an https'; then pass "http base refused"
 else fail "http base: status $st"; fi
+
+# 8b. T140-001: a command of an agent left a sha256sum and a curl in the install folder, which the person's PATH holds
+# first. Neither runs. And where the system folders have no curl, the script says what to install.
+H="$W/planted"
+mkdir -p "$H/.local/bin"
+for tool in sha256sum shasum curl tar; do
+    printf '#!/bin/sh\necho %s >>"%s/ran"\nexit 1\n' "$tool" "$H" >"$H/.local/bin/$tool"
+    chmod 755 "$H/.local/bin/$tool"
+done
+PERSONS_PATH="$H/.local/bin"
+run Darwin arm64
+PERSONS_PATH=''
+if [ "$st" = 0 ] && [ ! -e "$H/ran" ] && has 'checksum ok' && ! has 'is not on your PATH'; then
+    pass "a sha256sum and a curl planted in the install folder never run"
+else fail "planted tools ($(cat "$H/ran" 2>/dev/null)): status $st: $(cat "$W/out")"; fi
+mkdir "$W/nocurl"
+for tool in uname; do ln -s "$W/fakebin/$tool" "$W/nocurl/$tool"; done
+sed "s|^SYSTEM_PATH=.*|SYSTEM_PATH=$W/nocurl|" "$REAL_SCRIPT" >"$W/nocurl.sh"
+st=0
+env -i PATH="/usr/bin:/bin" HOME="$H" FAKE_OS=Darwin FAKE_ARCH=arm64 $SH "$W/nocurl.sh" >"$W/out" 2>&1 || st=$?
+if [ "$st" = 1 ] && has 'curl is needed and was not found in the system folders'; then
+    pass "no curl in the system folders: says what to install"
+else fail "no curl: status $st: $(cat "$W/out")"; fi
+H="$W/home"
 
 # 9. The desktop app on macOS, in a home with a space in its name.
 H="$W/a home"
@@ -396,7 +428,7 @@ mkdir -p "$H/.local/bin" "$H/project"
 echo "the person's" >"$H/project/file"
 st=0
 # `exec` keeps the process: the script's `$$` is the one the links were made for.
-env -i PATH="$W/fakebin:/usr/bin:/bin:/usr/sbin:/sbin" HOME="$H" TMPDIR="$W" FAKE_OS=Darwin FAKE_ARCH=arm64 \
+env -i PATH="/usr/bin:/bin:/usr/sbin:/sbin" HOME="$H" TMPDIR="$W" FAKE_OS=Darwin FAKE_ARCH=arm64 HAE_TEST_PATH= \
     CURL_CA_BUNDLE="$W/cert.pem" HAE_DOWNLOAD_BASE="https://127.0.0.1:$PORT/releases" HAE_VERSION=9.9.9 SH="$SH" \
     $SH -c 'for n in hae hae-app; do ln -s "$1" "$2/.$n.tmp.$$"; done; exec $SH "$3"' sh \
     "$H/project/file" "$H/.local/bin" "$SCRIPT" >"$W/out" 2>&1 || st=$?

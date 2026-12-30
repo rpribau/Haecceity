@@ -383,15 +383,11 @@ async fn gitea_scenario() {
 
     // The forge refuses the push: nothing there, the config byte for byte as it was.
     let hook = bare.join("hooks/pre-receive");
-    std::fs::write(
+    hae_testkit::write_program(
         &hook,
         "#!/bin/sh\necho 'remote words gta_PLANTED' >&2\nexit 1\n",
     )
     .unwrap();
-    {
-        use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(&hook, std::fs::Permissions::from_mode(0o755)).unwrap();
-    }
     let (_, done) = look_and_confirm(&mut a, "start", &remote, &secrets).await;
     assert_eq!(done["refused"]["reason"], "push_refused", "{done}");
     assert!(
@@ -437,15 +433,11 @@ async fn gitea_scenario() {
     // T59-001: the forge accepts the push, then the re-clone fails (the remote is gone): the
     // answer says the team exists, how to finish, and the state is written.
     let post = bare.join("hooks/post-receive");
-    std::fs::write(
+    hae_testkit::write_program(
         &post,
         format!("#!/bin/sh\nmv '{0}' '{0}.moved'\n", bare.display()),
     )
     .unwrap();
-    {
-        use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(&post, std::fs::Permissions::from_mode(0o755)).unwrap();
-    }
     let (_, done) = look_and_confirm(&mut a, "start", &remote, &secrets).await;
     let refused = &done["refused"];
     let text = refused["text"].as_str().unwrap();

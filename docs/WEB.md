@@ -198,6 +198,9 @@ sent only to that source's own host, dropped on any redirect to another host, an
 | The MCP registry (0.3.1, the web UI's **Add a server** only) | `registry.modelcontextprotocol.io` (or `mcp_catalog.url`), only when you submit a search or open a server: your search words or the server's name and version, the time, your IP address and the client's name and version (`Haecceity-Fetch/<version>`). Never in the background; nothing the registry lists is fetched |
 | Never | Telemetry, Haecceity's authors, any search company, any e-mail address |
 
+This table is the web engine's. Outside it, Haecceity asks github.com once a day whether a new version is out
+([Privacy](site/en/privacy.md#the-question-about-new-versions)).
+
 Requests come from **your own IP address**. Sites see a declared bot from an ordinary connection: one that verifies
 bots by IP may block or challenge it, and Haecceity's answer is to tell you, never to hide. Per-IP quotas (Stack
 Exchange, OpenAlex, GitHub) are shared with everyone behind the same router.

@@ -1170,7 +1170,6 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn what_git_status_starts_beside_the_settings_is_named() {
-        use std::os::unix::fs::PermissionsExt;
         let tmp = tempfile::tempdir().unwrap();
         let top = tmp.path().join("p");
         let git = |dir: &Path, args: &[&str]| {
@@ -1187,9 +1186,7 @@ mod tests {
         let hook = |dir: &Path, name: &str, mode: u32| {
             let hooks = dir.join(".git/hooks");
             std::fs::create_dir_all(&hooks).unwrap();
-            std::fs::write(hooks.join(name), "#!/bin/sh\n").unwrap();
-            let mode = std::fs::Permissions::from_mode(mode);
-            std::fs::set_permissions(hooks.join(name), mode).unwrap();
+            hae_testkit::write_program_mode(&hooks.join(name), "#!/bin/sh\n", mode).unwrap();
         };
         std::fs::create_dir_all(top.join("nested")).unwrap();
         git(&top, &["init", "-q", "."]);
@@ -1324,16 +1321,14 @@ mod tests {
     #[test]
     fn the_team_clone_calls_no_credential_helper() {
         use std::io::Write;
-        use std::os::unix::fs::PermissionsExt;
         let home = tempfile::tempdir().unwrap();
         let log = home.path().join("calls");
         let helper = home.path().join("helper");
-        std::fs::write(
+        hae_testkit::write_program(
             &helper,
             format!("#!/bin/sh\necho \"$1\" >> '{}'\n", log.display()),
         )
         .unwrap();
-        std::fs::set_permissions(&helper, std::fs::Permissions::from_mode(0o755)).unwrap();
         std::fs::write(
             home.path().join(".gitconfig"),
             format!("[credential]\n\thelper = {}\n", helper.display()),

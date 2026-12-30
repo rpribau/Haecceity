@@ -8,6 +8,8 @@ export class AppWindow {
   /** What runs, as the page said it. */
   runs: { turns: number; terminals: number; waiting: boolean }[] = [];
   themes: string[] = [];
+  /** "The new version is installed", as the page said it. */
+  opens: string[] = [];
   /** Every wire line of the page. */
   lines: string[] = [];
   asks = 0;
@@ -44,6 +46,7 @@ export class AppWindow {
     const rest = message.slice(1);
     if (message[0] === "s") this.runs.push(JSON.parse(rest));
     else if (message[0] === "t") this.themes.push(rest);
+    else if (message[0] === "u") this.opens.push(message);
     else if (message[0] === "w" && !this.over) {
       this.lines.push(rest);
       const m = JSON.parse(rest);

@@ -253,12 +253,7 @@ fn a_refused_lead_verb_is_reported_and_rerunnable() {
     let tmp = tempfile::tempdir().unwrap();
     let (bare, lead, alice) = team(tmp.path());
     let hook = bare.join("hooks/pre-receive");
-    std::fs::write(&hook, "#!/bin/sh\ntest -f refuse && exit 1\nexit 0\n").unwrap();
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(&hook, std::fs::Permissions::from_mode(0o755)).unwrap();
-    }
+    hae_testkit::write_program(&hook, "#!/bin/sh\ntest -f refuse && exit 1\nexit 0\n").unwrap();
     std::fs::write(bare.join("refuse"), "").unwrap();
     let verb = Verb::Ontology(vocabulary::OntologyVerb::New {
         label: "Error model".into(),

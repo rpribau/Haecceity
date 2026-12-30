@@ -997,11 +997,9 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn a_hung_git_is_killed_at_the_deadline() {
-        use std::os::unix::fs::PermissionsExt;
         let tmp = tempfile::tempdir().unwrap();
         let fake = tmp.path().join("git");
-        std::fs::write(&fake, "#!/bin/sh\nexec sleep 30\n").unwrap();
-        std::fs::set_permissions(&fake, std::fs::Permissions::from_mode(0o755)).unwrap();
+        hae_testkit::write_program(&fake, "#!/bin/sh\nexec sleep 30\n").unwrap();
         let start = Instant::now();
         let fake = fake.to_str().unwrap();
         assert!(identity_with(fake, tmp.path(), Duration::from_millis(300)).is_none());
@@ -1020,7 +1018,6 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn a_git_past_the_deadline_gives_no_identity() {
-        use std::os::unix::fs::PermissionsExt;
         let tmp = tempfile::tempdir().unwrap();
         let fake = tmp.path().join("git");
         // `origin` hangs; the other remote would name a different repository.
@@ -1031,8 +1028,7 @@ mod tests {
             'remote') echo upstream ;;\n\
             'remote get-url upstream') echo git@github.com:Acme/billing.git ;;\n\
             *) exit 1 ;;\nesac\n";
-        std::fs::write(&fake, script).unwrap();
-        std::fs::set_permissions(&fake, std::fs::Permissions::from_mode(0o755)).unwrap();
+        hae_testkit::write_program(&fake, script).unwrap();
         let start = Instant::now();
         let fake = fake.to_str().unwrap();
         assert!(identity_with(fake, tmp.path(), Duration::from_millis(500)).is_none());
@@ -1048,7 +1044,6 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn a_helper_that_keeps_the_output_open_does_not_hold_the_read() {
-        use std::os::unix::fs::PermissionsExt;
         let tmp = tempfile::tempdir().unwrap();
         let fake = tmp.path().join("git");
         // The helper lives for 30 s, so it must hold no pipe but its own: macOS has no atomic
@@ -1057,8 +1052,7 @@ mod tests {
         let script = "#!/bin/bash\nfor f in /dev/fd/*; do n=${f##*/}; \
                       [ \"$n\" -gt 2 ] && [ \"$n\" -lt 200 ] && eval \"exec $n>&-\"; done\n\
                       sleep 30 &\necho done\n";
-        std::fs::write(&fake, script).unwrap();
-        std::fs::set_permissions(&fake, std::fs::Permissions::from_mode(0o755)).unwrap();
+        hae_testkit::write_program(&fake, script).unwrap();
         let start = Instant::now();
         let got = output(
             fake.to_str().unwrap(),
@@ -1077,7 +1071,6 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn identity_reads_what_git_says() {
-        use std::os::unix::fs::PermissionsExt;
         let tmp = tempfile::tempdir().unwrap();
         let fake = tmp.path().join("git");
         // A fake git: answers by the subcommand after the hygiene arguments (`--no-pager`, `-c`,
@@ -1089,8 +1082,7 @@ mod tests {
             'remote') printf -- '--evil\\nupstream\\n' ;;\n\
             'remote get-url upstream') echo git@GitHub.com:Acme/billing.git ;;\n\
             *) exit 1 ;;\nesac\n";
-        std::fs::write(&fake, script).unwrap();
-        std::fs::set_permissions(&fake, std::fs::Permissions::from_mode(0o755)).unwrap();
+        hae_testkit::write_program(&fake, script).unwrap();
         // Not the product deadline: this test checks what git says, and five fake shells under
         // machine load can outlast 2 s (the deadline itself is `a_git_past_the_deadline_…`).
         let generous = Duration::from_secs(30);

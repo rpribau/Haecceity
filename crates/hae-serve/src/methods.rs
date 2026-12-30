@@ -69,6 +69,7 @@ const METHODS: &[&str] = &[
     "terminal/ack",
     "terminal/rename",
     "terminal/close",
+    "update/start",
 ];
 
 /// Longest `session/list` query.
@@ -89,6 +90,10 @@ pub(crate) async fn call(
     // 0.3.2 TM2: a terminal belongs to no chat; `term/` gates, runs and answers its own methods.
     if method.starts_with("terminal/") {
         return crate::term::call(shared, slots, id, method, params).await;
+    }
+    // 0.3.2 UP2: it says more after its answer.
+    if method == "update/start" {
+        return crate::update::start(shared, slots, id, params).await;
     }
     let conn = shared.connection_id();
     let answer: Result<Value, RpcError> = match method {

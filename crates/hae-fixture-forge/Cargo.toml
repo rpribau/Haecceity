@@ -22,6 +22,8 @@ tokio-rustls = "0.26"
 base64 = "0.22"
 
 [dev-dependencies]
+# T139-001: the one way the tests write a program and start it
+hae-testkit = { path = "../hae-testkit" }
 tokio = { workspace = true, features = ["rt-multi-thread", "macros"] }
 reqwest.workspace = true
 

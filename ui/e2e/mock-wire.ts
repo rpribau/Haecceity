@@ -22,6 +22,9 @@ import type {
   SessionSummary,
   TrustEntry,
   TrustRefusal,
+  UpdateEndedParams,
+  UpdateInfo,
+  UpdateRefusal,
   Settings,
   Snapshot,
 } from "../src/gen";
@@ -150,6 +153,13 @@ export interface MockWireOptions {
   /** MC4: the four `catalog/*` methods answer from e2e/catalog-fixtures.ts (they are "method not found" without it);
    * an add or a remove changes `mcpServers`. */
   catalog?: CatalogOptions;
+  /** The version and the web UI's build that the engine says (Settings › About). */
+  version?: string;
+  webUi?: string;
+  /** What is known of a newer version: no engine sends it yet (e2e/about-fixtures.ts). */
+  update?: UpdateInfo;
+  /** How `update/start` goes: a refusal, or the end it tells the page (none: it goes on). */
+  updateStart?: { refuse?: UpdateRefusal; end?: UpdateEndedParams };
   /** Refuse the next trust decision with this reason (a test of every -32020 the host sends). */
   trustRefusal?: TrustRefusal;
   /** 0.3.1 FR4: the set-up's five `setup/*` methods answer from e2e/setup-fixtures.ts, `initialize` says
@@ -962,7 +972,7 @@ export function createMockWire(options: MockWireOptions = {}) {
         return respond(m.id, {
           wire: 1,
           protocol: 5,
-          server: { name: "hae", version: "0.3.0-mock" },
+          server: { name: "hae", version: o.version ?? "0.3.0-mock" },
           connection_id: conn.id,
           transport: "websocket",
           paired: true,
@@ -972,6 +982,8 @@ export function createMockWire(options: MockWireOptions = {}) {
           ...(shost ? { setup_needed: shost.needed() } : {}),
           ...(settingsHost ? { settings: true } : {}),
           ...(o.attach ? { attach: MOCK_LIMITS } : {}),
+          ...(o.webUi ? { web_ui: o.webUi } : {}),
+          ...(o.update ? { update: o.update } : {}),
           ...(terminals && offered() ? { terminal: TERMINAL_INFO } : {}),
         });
       }
@@ -981,6 +993,13 @@ export function createMockWire(options: MockWireOptions = {}) {
         return "result" in answer ? respond(m.id, answer.result) : error(m.id, ...answer.error);
       }
       switch (m.method) {
+        case "update/start": {
+          const { refuse, end } = o.updateStart ?? {};
+          if (refuse) return error(m.id, -32009, "not allowed", { reason: refuse });
+          respond(m.id, { version: o.update?.latest ?? "" });
+          if (end) setTimeout(() => notify([conn], "update/ended", end), pace);
+          return;
+        }
         case "session/list": {
           const query = typeof p.query === "string" ? p.query.toLowerCase() : "";
           const list: SessionSummary[] = [...sessions.values()]

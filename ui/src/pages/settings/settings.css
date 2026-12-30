@@ -427,3 +427,103 @@ table.st-log .st {
     flex: 1 1 auto;
   }
 }
+
+/* ── About ── */
+.about-top {
+  display: flex;
+  align-items: center;
+  gap: var(--space-5);
+  padding: var(--space-4) 0 var(--space-6);
+}
+
+.about-top img {
+  flex: none;
+  width: calc(var(--space-12) * 2);
+  height: calc(var(--space-12) * 2);
+  margin: 0 calc(-1 * var(--space-1)); /* the picture's own margin, for its shadow */
+}
+
+.about-top > div {
+  min-width: 0;
+}
+
+.about-top p {
+  margin: 0;
+}
+
+.about-name {
+  color: var(--ink-2);
+  font-size: var(--t-title);
+  font-weight: var(--weight-semibold);
+  line-height: var(--lh-title);
+}
+
+.about-version,
+.about-build {
+  display: flex;
+  align-items: center;
+  gap: var(--space-1);
+}
+
+.about-version {
+  font-size: var(--t-hero);
+  font-weight: var(--weight-semibold);
+  letter-spacing: var(--tracking-hero);
+  line-height: var(--lh-hero);
+}
+
+.about-version span:first-child {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.about-build {
+  color: var(--ink-3);
+  font-size: var(--t-meta);
+}
+
+.about-top + .swarn {
+  max-width: 62ch;
+  margin: 0 0 var(--space-6);
+}
+
+.about-updates {
+  grid-column: 1 / -1;
+  color: var(--ink-2);
+}
+
+.about-updates p {
+  max-width: 62ch;
+  margin: 0;
+}
+
+.about-updates b {
+  color: var(--ink);
+  font-weight: var(--weight-medium);
+}
+
+.about-updates .install-line {
+  margin: var(--space-2) 0 0;
+}
+
+.about-updates .about-lines {
+  max-height: 12em;
+  margin: var(--space-2) 0 0;
+  overflow: auto;
+  font-family: var(--font-mono);
+  font-size: var(--t-meta);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.about-new {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2) var(--space-6);
+}
+
+[data-row="documentation"] a.btn {
+  text-decoration: none;
+}

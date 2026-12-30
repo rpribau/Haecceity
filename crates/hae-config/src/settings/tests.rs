@@ -76,6 +76,7 @@ fn fields(section: &str) -> Vec<&'static str> {
         "isolation" => fields_of::<IsolationConfig>(),
         "subagents" => fields_of::<SubagentsConfig>(),
         "terminal" => fields_of::<TerminalConfig>(),
+        "update" => fields_of::<UpdateConfig>(),
         _ => &[],
     };
     list.to_vec()
@@ -502,6 +503,15 @@ fn the_direction_is_computed_from_the_values() {
     );
     assert_eq!(
         class(&["terminal", "enabled"], json!(true), json!(false)),
+        Direct
+    );
+    // UPDATE.md §7.2: the other way round for the question about a newer version.
+    assert_eq!(
+        class(&["update", "check"], json!(true), json!(false)),
+        Confirmed
+    );
+    assert_eq!(
+        class(&["update", "check"], json!(false), json!(true)),
         Direct
     );
     // [A11]: a forge's certificate and private network only where nobody signed in.

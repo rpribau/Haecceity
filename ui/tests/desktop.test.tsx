@@ -12,6 +12,9 @@ const held = vi.hoisted(() => {
 });
 
 import { AppWindow } from "../e2e/app-window";
+import type { MockWireOptions } from "../e2e/mock-wire";
+import { aboutOptions, UPDATES } from "../e2e/about-fixtures";
+import { DOCS, PAGE_BUILD, Running } from "../src/pages/settings/About";
 import { sectionOf } from "../src/pages/settings/sections";
 import { fillEditor } from "../src/state/attach";
 import { emptySlot } from "../src/state/slot";
@@ -242,8 +245,8 @@ describe("the engine's end", () => {
     const window = new AppWindow();
     window.end({ end: "version", engine: "0.3.1", app: "0.3.2" });
     await open(window);
-    await until("the words", () => box.textContent?.includes("Haecceity was updated in part."));
-    expect(box.textContent).toContain("Run the install line again.");
+    await until("the words", () => box.textContent?.includes("Haecceity was updated."));
+    expect(box.textContent).toContain("In a terminal, run hae update. Then quit Haecceity and open it again.If that does not help, run the install line again:");
     expect(box.querySelector(".install-line")?.textContent).toContain("main/install.sh | sh");
     expect(button("Copy the install line")).toBeTruthy();
     expect(button("Start again")).toBeUndefined();
@@ -260,6 +263,50 @@ describe("the engine's end", () => {
   });
 });
 
+describe("Settings › About in the app", () => {
+  const about = async (options: () => MockWireOptions) => {
+    await open(new AppWindow(options));
+    await until("the chat", () => connection.getState().status === "ready");
+    await act(async () => openPage("settings", "about"));
+    await until("the section", () => box.querySelector("#set-about-updates .about-updates"));
+    return box.querySelector<HTMLElement>(".sbody")!;
+  };
+
+  it("the Update button is here and in no browser, and only where the engine can update itself", async () => {
+    const said = await about(() => aboutOptions(PAGE_BUILD, UPDATES.new));
+    expect(said.textContent).toContain("0.3.3 is out. You have 0.3.2.");
+    expect(button("Update")).toBeTruthy();
+    expect(said.querySelector(".install-line")).toBeNull();
+  });
+
+  it("a copy that was built from source has no button, and says why", async () => {
+    const said = await about(() => aboutOptions(PAGE_BUILD, UPDATES["from source"]));
+    expect(button("Update")).toBeUndefined();
+    expect(said.textContent).toContain("Update it the way you installed it.");
+  });
+
+  it("Documentation is a link of a new window, and the page asks the window for nothing", async () => {
+    const said = await about(() => aboutOptions(PAGE_BUILD));
+    const docs = said.querySelector<HTMLAnchorElement>("a")!;
+    expect([docs.getAttribute("href"), docs.target]).toEqual([DOCS, "_blank"]);
+    const told: string[] = [];
+    held.ipc = (m) => void told.push(m);
+    docs.addEventListener("click", (e) => e.preventDefault()); // jsdom opens nothing
+    await act(async () => docs.click());
+    expect(told.filter((m) => m[0] !== "w")).toEqual([]); // `w`: Settings still reads its lists from the engine
+  });
+
+  it("updated while it was open: by the build, and by the version that the window refused", async () => {
+    const said = await about(() => aboutOptions("0123456789ab"));
+    expect(said.textContent).toContain(`This page is of another build (${PAGE_BUILD}) than the Haecceity that runs (0123456789ab). Haecceity was updated. In a terminal, run hae update. Then quit Haecceity and open it again. If that does not help, run the install line again.`);
+    await act(async () => {
+      connection.setState({ status: "outdated", end: { end: "version", engine: "0.3.1", app: "0.3.2" } });
+      root.render(<Running />);
+    });
+    expect(box.textContent).toContain("This window is 0.3.2 and its engine is 0.3.1.");
+  });
+});
+
 describe("the words of the app", () => {
   it("the install line names a pre-release and nothing that is not a version", () => {
     expect(installLine("0.3.2", null)).toMatch(/install\.sh \| sh$/);
@@ -270,7 +317,7 @@ describe("the words of the app", () => {
   });
 
   it("no server, browser or pairing in the settings of the app", () => {
-    expect(sectionOf("server").rows.map((r) => r.id)).toEqual(["export"]);
+    expect(sectionOf("server").rows.map((r) => r.id)).toEqual(["export", "doctor"]);
     expect(sectionOf("appearance").lede).toBe("How this page looks. Kept on this computer.");
   });
 

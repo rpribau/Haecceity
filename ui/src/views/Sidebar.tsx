@@ -12,6 +12,7 @@ import { controller } from "../start";
 import { visible } from "../text/visible";
 import { inApp } from "../wire/app";
 import { openPalette, PALETTE_KEY } from "./Palette";
+import { UpdateLine } from "./Update";
 import { refreshTeam, showTeam } from "../pages/team/state";
 
 export function sessionLabel(s: SessionSummary): string {
@@ -156,6 +157,7 @@ export function Sidebar({ ready, project }: { ready: boolean; project?: string }
         ))}
       </div>
       <div className="sidebar-foot">
+        <UpdateLine ready={ready} onAsk={closeSheet} />
         <button type="button" className="side-row" aria-current={place === "settings" ? "page" : undefined} onClick={go(() => openPage("settings"))}>
           <Icon name="settings" />
           Settings

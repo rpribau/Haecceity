@@ -847,7 +847,7 @@ async fn a_confirmation_names_no_key_of_the_file() {
 
 // ---- C. Words -----------------------------------------------------------------------------------
 
-/// "Check the setup" (Settings › About) on a value the page has a control for.
+/// "Check the setup" (Settings › Server and data) on a value the page has a control for.
 #[test]
 fn check_the_setup_sends_nobody_to_a_key_the_page_can_change() {
     let w = World::new(json!({"tui": {"theme": "blue"}}), &[], &[]);

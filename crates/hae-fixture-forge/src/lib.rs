@@ -56,6 +56,10 @@ pub const ROUTES: &[(&str, &str)] = &[
     ("POST", "/repos/{owner}/{repo}/issues/{number}/comments"),
     ("GET", "/orgs/{org}/repos"),
     ("GET", "/users/{login}/repos"),
+    // UPDATE.md §2: the page of the newest release (`HEAD`), and an installer's file, which is on
+    // another host in the world.
+    ("GET", "/{owner}/{repo}/releases/latest"),
+    ("GET", "/{owner}/{repo}/refs/tags/{tag}/install.sh"),
 ];
 
 /// The OAuth app the fake knows.
@@ -124,6 +128,11 @@ pub struct State {
     pub forbid: Option<String>,
     /// Answer `/user` with a redirect here.
     pub redirect_user: Option<String>,
+    /// The newest release's page: its status and its `Location`. GitHub's own answer without a
+    /// release is the list of them.
+    pub latest: (u16, String),
+    /// The installer of every tag; `None`: 404.
+    pub installer: Option<String>,
     pub seen: Vec<Seen>,
     /// The Gitea flavour's data (GT1); the GitHub routes never read it.
     pub gitea: Gitea,

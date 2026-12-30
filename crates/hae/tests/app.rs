@@ -339,13 +339,11 @@ async fn hae_app_opens_this_folder_and_gives_the_prompt_back() {
         )
     };
     let window = |script: &str| {
-        use std::os::unix::fs::PermissionsExt;
         let program = bin.join("hae-app");
-        std::fs::write(&program, format!("#!/bin/sh\n{script}\n")).unwrap();
-        std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).unwrap();
+        hae_testkit::write_program(&program, format!("#!/bin/sh\n{script}\n")).unwrap();
         // macOS looks at a new program at its first start, for seconds on a busy machine: not
         // while `hae app` watches. (With no argument the scripts below do nothing.)
-        let first = std::process::Command::new(&program).status().unwrap();
+        let first = hae_testkit::start(|| std::process::Command::new(&program).status()).unwrap();
         assert!(first.code().is_some());
     };
 

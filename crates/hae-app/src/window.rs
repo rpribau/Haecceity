@@ -28,7 +28,7 @@ use crate::engine::{Engine, News};
 use crate::page::{self, Running, Said};
 use crate::settings::{self, Theme};
 use crate::shell::{self, Env};
-use crate::{links, one, words};
+use crate::{again, links, one, words};
 
 #[cfg(target_os = "linux")]
 mod linux;
@@ -59,6 +59,9 @@ enum Act {
     Reload(u64),
     /// Every window.
     Quit,
+    /// Every window, and the new version opens on the same folders. The window whose person was told
+    /// that its turns stop.
+    Again(Option<u64>),
 }
 
 enum Event {
@@ -79,6 +82,8 @@ enum Event {
     /// For the question of this number: this window's page is alive, or (none) the time is over.
     Alive(u64, Option<u64>),
     Decided(Act, bool),
+    /// Whether a new version is there to open again as, and [`Act::Again`]'s window.
+    Checked(bool, Option<u64>),
 }
 
 enum Page {
@@ -160,6 +165,8 @@ impl Link {
 /// What every window uses.
 struct Common {
     program: PathBuf,
+    /// This program's file as it was at the start: after an update the new one is there.
+    app: Option<PathBuf>,
     /// `--permission-mode` of every engine, when the start was given one.
     mode: Option<String>,
     proxy: EventLoopProxy<Event>,
@@ -256,6 +263,10 @@ struct App {
     /// File › Open Recent.
     recent: Submenu,
     socket: Option<one::Socket>,
+    /// The versions are being asked (`again.rs`).
+    checking: bool,
+    /// The end is followed by the new version on the same folders.
+    again: bool,
 }
 
 /// Opens the window on `folder`, or the folder picker without one; returns only when it cannot. The
@@ -303,6 +314,7 @@ pub fn run(
     let mut app = App {
         common: Common {
             program,
+            app: std::env::current_exe().and_then(std::fs::canonicalize).ok(),
             mode,
             proxy,
             env: (!ask_shell).then(Vec::new),
@@ -322,6 +334,8 @@ pub fn run(
         menu,
         recent,
         socket,
+        checking: false,
+        again: false,
     };
     app.list_recent();
     match folder {
@@ -455,6 +469,10 @@ impl App {
                 self.question = None;
                 return yes && self.perform(act);
             }
+            Event::Checked(changed, told) => {
+                self.checking = false;
+                return changed && self.ask_first(Act::Again(told));
+            }
         }
         false
     }
@@ -476,6 +494,19 @@ impl App {
                     if let Some(state) = &self.state {
                         // Not kept, it still holds for this run.
                         let _ = settings::keep_theme(state, theme);
+                    }
+                }
+                Some(Said::Installed { told }) => {
+                    if !self.checking
+                        && let Some(app) = self.common.app.clone()
+                    {
+                        self.checking = true;
+                        let (engine, proxy) =
+                            (self.common.program.clone(), self.common.proxy.clone());
+                        std::thread::spawn(move || {
+                            let changed = again::changed(&engine, &app);
+                            drop(proxy.send_event(Event::Checked(changed, told.then_some(id))));
+                        });
                     }
                 }
                 None => {}
@@ -731,7 +762,7 @@ impl App {
         let busy = |id: &u64| self.panes.get(id).is_some_and(Pane::busy);
         let about: Vec<u64> = match act {
             Act::Close(id) | Act::Reload(id) => vec![id],
-            Act::Quit => self.panes.keys().copied().collect(),
+            Act::Quit | Act::Again(_) => self.panes.keys().copied().collect(),
         };
         let about: Vec<u64> = about.into_iter().filter(busy).collect();
         if about.is_empty() {
@@ -774,7 +805,10 @@ impl App {
             let Some(pane) = self.panes.get(id) else {
                 continue;
             };
-            let now = pane.running.filter(|_| question.alive.contains(id));
+            let mut now = pane.running.filter(|_| question.alive.contains(id));
+            if act == Act::Again(Some(*id)) {
+                now = now.map(words::untold);
+            }
             projects
                 .entry(&pane.folder)
                 .and_modify(|(_, all)| *all = words::both(*all, now))
@@ -789,7 +823,8 @@ impl App {
         };
         let on = match act {
             Act::Close(id) | Act::Reload(id) => id,
-            Act::Quit => self.front,
+            Act::Again(Some(told)) => told,
+            Act::Quit | Act::Again(None) => self.front,
         };
         let pane = self.panes.get_key_value(&on);
         let Some(((head, line), (on, pane))) = asked.zip(pane.or(self.panes.iter().next())) else {
@@ -799,9 +834,10 @@ impl App {
         question.on = Some(*on);
         let stop = match act {
             Act::Reload(_) => words::STOP_RELOAD,
+            Act::Again(_) => words::STOP_AGAIN,
             _ => words::STOP,
         };
-        let several = act == Act::Quit && self.panes.len() > 1;
+        let several = matches!(act, Act::Quit | Act::Again(_)) && self.panes.len() > 1;
         let keep = if several {
             words::KEEP_ALL
         } else {
@@ -825,6 +861,10 @@ impl App {
     fn perform(&mut self, act: Act) -> bool {
         match act {
             Act::Quit => true,
+            Act::Again(_) => {
+                self.again = true;
+                true
+            }
             Act::Close(id) => {
                 self.keep_size(id);
                 if let Some(mut pane) = self.panes.remove(&id) {
@@ -872,6 +912,21 @@ impl App {
         let start = Instant::now();
         for (_, engine) in &self.ending {
             engine.wait(ENGINE_ENDS.saturating_sub(start.elapsed()));
+        }
+        if self.again
+            && let Some(app) = &self.common.app
+        {
+            let front = self.panes.get(&self.front).map(|p| p.folder.clone());
+            let folders = again::folders(self.panes.values().map(|p| p.folder.clone()), front);
+            let env = self.common.env.as_deref().unwrap_or_default();
+            // shortcut: that the shell did not answer is not said a second time; pass it on when someone misses it.
+            again::open(
+                app,
+                &folders,
+                self.common.mode.as_deref(),
+                env,
+                self.state.as_deref(),
+            );
         }
     }
 }

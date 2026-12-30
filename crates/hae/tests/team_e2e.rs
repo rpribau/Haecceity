@@ -2246,11 +2246,7 @@ async fn a_refused_push_is_never_reported_as_done() {
 
     let hook = bare.join("hooks/pre-receive");
     std::fs::create_dir_all(hook.parent().unwrap()).unwrap();
-    std::fs::write(&hook, "#!/bin/sh\necho closed for the day >&2\nexit 1\n").unwrap();
-    {
-        use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(&hook, std::fs::Permissions::from_mode(0o755)).unwrap();
-    }
+    hae_testkit::write_program(&hook, "#!/bin/sh\necho closed for the day >&2\nexit 1\n").unwrap();
     let head = git(&bare, &["rev-parse", "main"]);
 
     let mut wrong = Vec::new();
@@ -3221,7 +3217,6 @@ async fn t119_008_nothing_to_publish_names_the_earlier_chat() {
 #[cfg(unix)]
 #[tokio::test(flavor = "multi_thread")]
 async fn t132_002_a_slow_git_is_said_and_waited_for() {
-    use std::os::unix::fs::PermissionsExt;
     let tmp = tempfile::tempdir().unwrap();
     let bare = tmp.path().join("team.git");
     std::fs::create_dir_all(&bare).unwrap();
@@ -3253,10 +3248,8 @@ async fn t132_002_a_slow_git_is_said_and_waited_for() {
         slow = slow.display(),
         real = real.display(),
     );
-    std::fs::write(&stand_in, script).unwrap();
-    std::fs::set_permissions(&stand_in, std::fs::Permissions::from_mode(0o755)).unwrap();
+    hae_testkit::write_program(&stand_in, script).unwrap();
     std::fs::write(&slow, "hang").unwrap();
-
     let server = MockNvidia::start(vec![
         write_call(&bob.p, "src/order.rs", "pub fn order() {}\n"),
         answer("Done."),

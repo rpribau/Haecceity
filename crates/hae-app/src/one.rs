@@ -18,7 +18,7 @@ const OPENS: Duration = Duration::from_secs(10);
 /// The longest folder.
 const LONGEST: u64 = 4096;
 
-fn socket(state: &Path) -> PathBuf {
+pub(crate) fn socket(state: &Path) -> PathBuf {
     state.join("app/open")
 }
 

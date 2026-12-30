@@ -9,6 +9,8 @@ Any model on any provider. The command is `hae`.
 
 Alpha · 0.3.1 (stable) · MIT · macOS and Linux
 
+Documentation: [English](docs/site/en/what-is-haecceity.md) · [Español](docs/site/es/what-is-haecceity.md)
+
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/assets/web-chat-dark.png">
   <img alt="The web UI: a request to fix a slow invoice export, the agent's work grouped under it, the diff it made, and a line saying the change was checked by a test run." src="docs/assets/web-chat-light.png" width="860">
@@ -53,6 +55,10 @@ way to get it: there is no app to download with a browser. Linux has no desktop 
 0.3.1 pre-release, run the same line again: it replaces `hae` and leaves your settings, keys and sessions as they are. Quit the
 desktop app first. If `~/.local/bin/hae` is a link you made yourself, remove it before: the script does not write through a link.
 What changed and the known limits are in the release notes ([`CHANGELOG.md`](CHANGELOG.md)).
+
+From 0.3.2 on, `hae update` does it, and the desktop app has an **Update** button. Once a day Haecceity asks GitHub whether a new version is
+out; it sends nothing about you, installs nothing by itself, and `HAE_NO_UPDATE_CHECK=1` switches it off
+([Updating](docs/site/en/updating.md)).
 
 ### Building from source
 
@@ -107,8 +113,10 @@ warn  models      not checked: no key
 ok    data dir    ~/.local/share/hae writable
 ok    state dir   ~/.local/state/hae writable
 ok    git         git version 2.56.1
+ok    isolation   on: the commands the agent runs cannot read your stored keys or .env files, or change Haecceity's settings
 ok    web bundle  web UI 3230175347f5 (alpha), wire 1
-5 ok, 1 warn, 1 fail
+ok    update      not checked yet
+7 ok, 1 warn, 1 fail
 ```
 
 Then, in the project folder:

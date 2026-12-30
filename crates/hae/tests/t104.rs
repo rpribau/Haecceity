@@ -1431,9 +1431,7 @@ assert prctl(22, ctypes.c_ulong(2), ctypes.byref(program), zero, zero) == 0
 os.execv("{BIN}", ["{BIN}"] + sys.argv[1:])
 "#
             );
-            std::fs::write(&wrapper, script).unwrap();
-            let mode = std::os::unix::fs::PermissionsExt::from_mode(0o755);
-            std::fs::set_permissions(&wrapper, mode).unwrap();
+            hae_testkit::write_program(&wrapper, script).unwrap();
             let server = MockNvidia::start(vec![
                 calls(&[("b", "bash", json!({"command": "cat .env"}))]),
                 answer("done"),

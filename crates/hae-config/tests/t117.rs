@@ -21,12 +21,7 @@ fn runner() -> PathBuf {
 fn program(dir: &Path, rel: &str) -> PathBuf {
     let path = dir.join(rel);
     std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-    std::fs::write(&path, "#!/bin/sh\nexec /usr/bin/env\n").unwrap();
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
-    }
+    hae_testkit::write_program(&path, "#!/bin/sh\nexec /usr/bin/env\n").unwrap();
     path
 }
 

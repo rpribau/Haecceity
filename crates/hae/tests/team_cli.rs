@@ -300,8 +300,7 @@ async fn the_team_clone_asks_hae_for_the_forge_token() {
         calls = calls.display()
     );
     let git = bin.join("git");
-    std::fs::write(&git, script).unwrap();
-    std::fs::set_permissions(&git, std::fs::Permissions::from_mode(0o755)).unwrap();
+    hae_testkit::write_program(&git, script).unwrap();
     let path = format!("{}:{}", bin.display(), std::env::var("PATH").unwrap());
     let url = forge.url();
     let run = hae_env(
@@ -391,14 +390,9 @@ async fn a_team_repository_above_the_clone_cap_is_refused() {
     let bin = p.home.path().join("bin");
     std::fs::create_dir_all(&bin).unwrap();
     let git = bin.join("git");
-    std::fs::write(
+    hae_testkit::write_program(
         &git,
         "#!/bin/sh\necho 'fatal: the fake git ran' >&2\nexit 128\n",
-    )
-    .unwrap();
-    std::fs::set_permissions(
-        &git,
-        <std::fs::Permissions as std::os::unix::fs::PermissionsExt>::from_mode(0o755),
     )
     .unwrap();
     let path = format!("{}:{}", bin.display(), std::env::var("PATH").unwrap());

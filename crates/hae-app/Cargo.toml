@@ -57,3 +57,7 @@ objc2-foundation = { version = "0.3", default-features = false, features = ["std
 [lints.rust]
 unsafe_code = "deny"
 unsafe_op_in_unsafe_fn = "deny"
+
+[dev-dependencies]
+# T139-001: the one way the tests write a program and start it
+hae-testkit = { path = "../hae-testkit" }

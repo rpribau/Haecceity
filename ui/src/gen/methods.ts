@@ -75,6 +75,8 @@ import type { TerminalResizeParams } from "./TerminalResizeParams";
 import type { TerminalResult } from "./TerminalResult";
 import type { TerminalWriteParams } from "./TerminalWriteParams";
 import type { TrustListResult } from "./TrustListResult";
+import type { UpdateEndedParams } from "./UpdateEndedParams";
+import type { UpdateStartResult } from "./UpdateStartResult";
 
 export const WIRE_VERSION = 1;
 export const PROTOCOL_VERSION = 5;
@@ -128,6 +130,7 @@ export type Methods = {
   "session/rename": { params: SessionRenameParams; result: Empty };
   "session/queue_edit": { params: SessionQueueEditParams; result: Empty };
   "team/export": { params: TeamExportParams; result: TeamExportResult };
+  "update/start": { params: Empty; result: UpdateStartResult };
 };
 
 /** Server notifications: method → params. */
@@ -142,4 +145,5 @@ export type Notifications = {
   "terminal/output": TerminalOutputParams;
   "terminal/exit": TerminalExitParams;
   "terminal/detached": TerminalIdParams;
+  "update/ended": UpdateEndedParams;
 };

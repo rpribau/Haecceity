@@ -30,6 +30,8 @@ process-wrap.workspace = true
 nix = { version = "0.31", features = ["fs", "process", "signal", "user"] }
 
 [dev-dependencies]
+# T139-001: the one way the tests write a program and start it
+hae-testkit = { path = "../hae-testkit" }
 tempfile.workspace = true
 
 [lints]

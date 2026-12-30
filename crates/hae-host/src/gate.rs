@@ -7,7 +7,9 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::time::Duration;
 
-use hae_protocol::wire::{CatalogRefusal, RpcError, TerminalRefusal, TrustRefusal, codes};
+use hae_protocol::wire::{
+    CatalogRefusal, RpcError, TerminalRefusal, TrustRefusal, UpdateRefusal, codes,
+};
 use hae_protocol::{PermissionReply, TrustKind, keys};
 use serde_json::json;
 use tokio::time::Instant;
@@ -162,6 +164,17 @@ pub fn terminal(conn: &ConnectionInfo) -> Result<(), TerminalRefusal> {
         Ok(())
     } else {
         Err(TerminalRefusal::NotAPerson)
+    }
+}
+
+/// 0.3.2 UP2 (UPDATE.md S3 `[U21]`): `update/start` runs a program as the person, so the pairing token of
+/// [`config_write`] is not enough: `app`, the connection is the desktop app's own channel, a pipe of the
+/// window that started this engine. Only `hae-serve` knows the transport.
+pub fn update_start(conn: &ConnectionInfo, app: bool) -> Result<(), UpdateRefusal> {
+    if app && config_write(conn, false) {
+        Ok(())
+    } else {
+        Err(UpdateRefusal::NotAPerson)
     }
 }
 

@@ -1,0 +1,86 @@
+# Tus propias reglas de permiso
+
+Las reglas deciden de una vez lo que de otro modo responderías cada vez. Ponlas en tu [archivo de ajustes](settings.md), `~/.config/hae/hae.jsonc`:
+
+```jsonc
+{
+  "permission": {
+    "bash": {
+      "git status *": "allow",
+      "npm test *": "allow",
+      "git push *": "deny",
+      "rm *": "ask"
+    },
+    "webfetch": "allow"
+  }
+}
+```
+
+Se aplican a los chats nuevos. `/permissions` muestra el modo y todas las reglas vigentes.
+
+## Las tres respuestas
+
+| Respuesta | Significado |
+|---|---|
+| `allow` | Se ejecuta sin preguntar |
+| `ask` | Te pregunta, también en modo auto |
+| `deny` | Nunca se ejecuta, en ningún modo, tampoco en yolo |
+
+Cuando una llamada se niega, el agente se entera y continúa:
+
+```text
+[tool error] bash: Permission denied: bash git push origin main
+```
+
+## Qué puedes nombrar
+
+| Nombre | Abarca | El patrón se compara con |
+|---|---|---|
+| `bash` | Comandos | Cada comando de la línea. `git status && git push` son dos. |
+| `edit` | Crear y cambiar archivos | La ruta desde la raíz del proyecto |
+| `read`, `list` | Leer un archivo, ver una carpeta | La ruta |
+| `grep`, `glob` | Buscar dentro de archivos, buscar archivos por nombre | Lo que se busca |
+| `webfetch` | Abrir una página web | La dirección |
+| `web_search` | Una búsqueda web | Las palabras que se buscan |
+| `external_directory` | Cualquier archivo fuera del proyecto | La carpeta, por ejemplo `/etc/*` |
+| `task` | Iniciar un [subagente](subagents.md) | El nombre del subagente |
+| `skill` | Cargar una [skill](skills.md) | El nombre de la skill |
+| `<servidor>_<herramienta>` | Una herramienta de un [servidor MCP](mcp.md) | Siempre `*` |
+| `*` | Todo | |
+
+`"edit": "deny"` es la forma corta de `"edit": { "*": "deny" }`.
+
+## Cómo funcionan los patrones
+
+`*` equivale a cualquier texto, con todo y diagonales. `?` equivale a un carácter. Un patrón que termina en espacio y `*`, como `git status *`, también coincide con el comando sin nada después.
+
+Cuando coinciden varias reglas, gana la última del archivo. Pon primero la general:
+
+```jsonc
+{ "permission": { "bash": { "*": "ask", "git log *": "allow" } } }
+```
+
+## Deja que el agente use un archivo .env
+
+Los archivos `.env` están cerrados para el agente. Para abrir los de un proyecto, escribe la ruta completa:
+
+```jsonc
+"permission": {
+  "read": {
+    "/home/ana/shop/*.env": "allow",
+    "/home/ana/shop/*.env.*": "allow"
+  }
+}
+```
+
+Con esta regla el agente puede leer esos archivos, y también cualquier comando. Lo que un programa puede leer, lo puede imprimir, y lo que imprime le llega al modelo.
+
+## Efectos que conviene conocer
+
+- Con `"edit": "ask"`, Haecceity no guarda copia de los archivos que cambia, así que [volver atrás](go-back.md) no puede restaurarlos.
+- Un `deny` sobre un comando se fija en sus palabras. `"rm *": "deny"` no detiene un script que borra archivos.
+- Un proyecto puede tener reglas en su propio `hae.jsonc`. Solo pueden hacer las cosas más estrictas. Haecceity ignora una regla que afloje las tuyas y lo dice al arrancar.
+
+## Dónde se cambian las reglas
+
+Solo en el archivo de ajustes, a mano. La página las muestra, pero todavía no las edita. Un agente tuyo puede llevar [sus propias reglas](subagents.md#tu-propio-agente).

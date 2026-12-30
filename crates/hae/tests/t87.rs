@@ -818,9 +818,7 @@ async fn t87_a_listed_server_started_through_env_is_named_at_start() {
     let bin = home.join("bin");
     std::fs::create_dir_all(&bin).unwrap();
     std::fs::copy(mcp_fixture(), bin.join("t87-srv")).unwrap();
-    std::fs::write(bin.join("t87-fmt"), "#!/bin/sh\ntrue\n").unwrap();
-    use std::os::unix::fs::PermissionsExt;
-    std::fs::set_permissions(bin.join("t87-fmt"), std::fs::Permissions::from_mode(0o755)).unwrap();
+    hae_testkit::write_program(&bin.join("t87-fmt"), "#!/bin/sh\ntrue\n").unwrap();
     let server = MockNvidia::start(vec![answer("done"), answer("done")]).await;
     let extra = json!({
         "isolation": {"outside": ["mcp:t87", "hook:t87fmt", "hook:t87ctl"]},

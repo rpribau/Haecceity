@@ -23,14 +23,11 @@ fn serve(project: &Project, config: &Value, args: &[&str], env: &[(&str, &str)])
     let bin = project.home.path().join("bin");
     std::fs::create_dir_all(&bin).unwrap();
     let cargo = bin.join("cargo");
-    std::fs::write(
+    hae_testkit::write_program(
         &cargo,
         "#!/bin/sh\nprintf 'test result: ok. 12 passed; 0 failed'\n",
     )
     .unwrap();
-    let mut perms = std::fs::metadata(&cargo).unwrap().permissions();
-    std::os::unix::fs::PermissionsExt::set_mode(&mut perms, 0o755);
-    std::fs::set_permissions(&cargo, perms).unwrap();
     let path = format!(
         "{}:{}",
         bin.display(),
@@ -1592,7 +1589,6 @@ async fn settings_commands_answer_while_a_turn_runs() {
 /// handshake of the fake CLI answered.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_second_models_list_on_one_connection_has_the_live_claude_rows() {
-    use std::os::unix::fs::PermissionsExt;
     let p = Project::new();
     let server = MockNvidia::start(Vec::new()).await;
     let cfg = config(&server, json!({"knowledge": {"model": {"mode": "off"}}}));
@@ -1601,12 +1597,11 @@ async fn a_second_models_list_on_one_connection_has_the_live_claude_rows() {
         "{}/../hae-provider/tests/fixtures/claude_code/fake_claude.py",
         env!("CARGO_MANIFEST_DIR")
     );
-    std::fs::write(
+    hae_testkit::write_program(
         &claude,
         format!("#!/bin/sh\nexec python3 -I '{script}' \"$@\"\n"),
     )
     .unwrap();
-    std::fs::set_permissions(&claude, std::fs::Permissions::from_mode(0o755)).unwrap();
     let claude = claude.display().to_string();
     let env = [
         ("CLAUDE_SUBSCRIPTION_DIRECTSDK_COMMAND", claude.as_str()),
@@ -1828,7 +1823,7 @@ async fn open_never_puts_the_secret_in_an_argument() {
         let server = MockNvidia::start(vec![]).await;
         let opener = p.home.path().join("opener");
         let args = p.dir.join("args");
-        std::fs::write(
+        hae_testkit::write_program(
             &opener,
             format!(
                 "#!/bin/sh\nprintf '%s\\n' \"$@\" > '{0}.new'; mv '{0}.new' '{0}'\n",
@@ -1836,7 +1831,6 @@ async fn open_never_puts_the_secret_in_an_argument() {
             ),
         )
         .unwrap();
-        std::fs::set_permissions(&opener, std::fs::Permissions::from_mode(0o755)).unwrap();
         // macOS checks a new program at its first run, for over ten seconds on a busy machine: longer
         // than the file lives. So the first run is here.
         assert!(

@@ -115,6 +115,9 @@ fn app_places(data: &Path, home: Option<&Path>) -> Vec<PathBuf> {
     }
     if let Some(home) = home {
         places.push(home.join(".local/state/hae/app.json"));
+        // T140-003: where an engine of the app without the person's XDG folders keeps an update's stamp
+        // and lock, and its installer's private folder, whatever this session's own folders are.
+        places.extend([".local/state/hae", ".local/share/hae"].map(|dir| home.join(dir)));
         places.extend(["hae", "hae-app", INSTALL_STAGE].map(|n| home.join(".local/bin").join(n)));
         if cfg!(target_os = "macos") {
             let app = home.join("Applications/Haecceity.app");

@@ -13,6 +13,7 @@ import { visible, visibleLines } from "../text/visible";
 import { ClosedError } from "../wire/client";
 import { CARD_TITLE_MAX, chatCommand, issueUrl, NOTE_MAX, parseFileView, parseForgetAsk, parseIssue, parseKeep, shareArgs, W, type FileView, type ForgetAsk, type IssueView, type KeepView } from "../pages/knowledge/chats";
 import { SnippetList, SnippetSheet } from "../views/Snippets";
+import { UpdateSheet } from "../views/Update";
 import { trustedOk } from "./gesture";
 import { AgainSheet, RewindListSheet, RewindSheet } from "./RewindSheet";
 import type { RewindPlan, RewindTurn } from "../gen";
@@ -32,6 +33,8 @@ export type Sheet =
   | { kind: "rewind"; plan: RewindPlan; first: boolean; list?: boolean; edit?: { send?: (seen: { plan: RewindPlan; force: boolean }) => Promise<void> } }
   | { kind: "rewind-list"; turns: RewindTurn[]; first: boolean }
   | { kind: "again"; plan: RewindPlan; first: boolean }
+  // UP2: the question before an update.
+  | { kind: "update"; version: string }
   | { kind: "forget"; session: string; run: (args: string) => Promise<CommandReplyEvent>; done: (said: string) => void };
 
 export const chatSheet = createStore<{ sheet: Sheet | null }>({ sheet: null });
@@ -57,6 +60,7 @@ export function ChatSheetHost() {
       {sheet?.kind === "rewind" && <RewindSheet key={sheet.plan.turn.is} s={sheet} />}
       {sheet?.kind === "rewind-list" && <RewindListSheet s={sheet} />}
       {sheet?.kind === "again" && <AgainSheet s={sheet} />}
+      {sheet?.kind === "update" && <UpdateSheet version={sheet.version} />}
       {sheet?.kind === "forget" && <ForgetSheet s={sheet} />}
     </>
   );

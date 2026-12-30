@@ -430,10 +430,10 @@ const hits = (a: Box, b: Box) => a.x0 < b.x1 && b.x0 < a.x1 && a.y0 < b.y1 && b.
 
 /** Labels that never cross each other and stay inside the `w`×`h` pane: each, in order, takes the first free spot
  * of its wanted place and the places a line or two above and below it, moved inside the pane; a text wider than the
- * pane is cut with "…"; a label with no free spot is not shown. */
-export function settleLabels(spots: LabelSpot[], w: number, h: number): Map<string, Settled> {
+ * pane is cut with "…"; a label with no free spot is not shown. `blocked` is what lies on the pane (hints, legend). */
+export function settleLabels(spots: LabelSpot[], w: number, h: number, blocked: Box[] = []): Map<string, Settled> {
   const out = new Map<string, Settled>();
-  const taken: Box[] = [];
+  const taken: Box[] = [...blocked];
   const M = 2;
   for (const s of spots) {
     let text = s.text;

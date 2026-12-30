@@ -18,6 +18,7 @@ pub mod rpc;
 pub mod run;
 pub mod stdio;
 pub mod term;
+mod update;
 mod web_commands;
 pub mod ws;
 

@@ -4,7 +4,6 @@
 //! hae did not choose. No real forge: every `https` goes to a closed port of this machine.
 #![cfg(unix)]
 
-use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 
 use hae_team::repo::{self, Askpass, Git};
@@ -77,12 +76,11 @@ fn the_sign_in_goes_along_over_https_only() {
         .unwrap();
         // The person's own environment names the `ssh` of this test: it writes down what it was given.
         let ssh = root.join("ssh");
-        std::fs::write(
+        hae_testkit::write_program(
             &ssh,
             format!("#!/bin/sh\nenv > '{}/ssh-env'\nexit 1\n", root.display()),
         )
         .unwrap();
-        std::fs::set_permissions(&ssh, std::fs::Permissions::from_mode(0o755)).unwrap();
         let mut child = std::process::Command::new(std::env::current_exe().unwrap());
         child
             .args(["--exact", "a_t134_clone", "--nocapture"])

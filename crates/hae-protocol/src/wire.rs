@@ -218,6 +218,8 @@ pub const METHODS: &[(&str, &str, &str)] = &[
     ("session/rename", "SessionRenameParams", "Empty"),
     ("session/queue_edit", "SessionQueueEditParams", "Empty"),
     ("team/export", "TeamExportParams", "TeamExportResult"),
+    // 0.3.2 UP2 (UPDATE.md §7.1): the desktop app's connection only.
+    ("update/start", "Empty", "UpdateStartResult"),
 ];
 
 /// The server's notifications: `(method, params type)`.
@@ -233,6 +235,8 @@ pub const NOTIFICATIONS: &[(&str, &str)] = &[
     ("terminal/output", "TerminalOutputParams"),
     ("terminal/exit", "TerminalExitParams"),
     ("terminal/detached", "TerminalIdParams"),
+    // To the connection that started the update.
+    ("update/ended", "UpdateEndedParams"),
 ];
 
 fn is_false(b: &bool) -> bool {
@@ -342,6 +346,61 @@ pub struct InitializeResult {
     /// commands away from a terminal. The page then shows no terminal anywhere.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub terminal: Option<TerminalInfo>,
+    /// 0.3.2: the build of the web UI inside this `hae`, as `hae --version` prints it (12 hex).
+    /// Settings › About compares the page's own with it. Absent: an older host, or stdio.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub web_ui: Option<String>,
+    /// 0.3.2 (UPDATE.md §7.1): what is known of a newer version. Absent: an older host, a program
+    /// that is no release, a connection that is not a person's, or the check is off.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub update: Option<UpdateInfo>,
+}
+
+/// What this `hae` knows of a newer version, asked once a day and kept (UPDATE.md §7.1).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+pub struct UpdateInfo {
+    /// A newer published version, three numbers. `None`: none is known, which is not "this is the
+    /// newest one"; never an error.
+    pub latest: Option<String>,
+    /// `update/start` works here: the desktop app's connection. A browser's page says `hae update`.
+    pub install: bool,
+    /// The sentence of the first start was not said to this person yet; it counts as said now.
+    pub tell: bool,
+}
+
+/// `update/start` (no params): the installer of this version runs.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+pub struct UpdateStartResult {
+    pub version: String,
+}
+
+/// `update/ended`: how the update ended.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+pub struct UpdateEndedParams {
+    /// The new program is in its place and answers its version.
+    pub ok: bool,
+    pub version: String,
+    /// The installer's last lines, at most 20, through `visible()`.
+    pub lines: Vec<String>,
+}
+
+/// `data.reason` of the -32009 error `update/start` is refused with.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+#[serde(rename_all = "snake_case")]
+pub enum UpdateRefusal {
+    /// Not the desktop app's window: a browser, stdio, or a connection that is not a person's.
+    NotAPerson,
+    NotARelease,
+    /// The program was already replaced under this engine.
+    Restart,
+    UpToDate,
+    CouldNotCheck,
+    /// Another program checks or installs.
+    Running,
 }
 
 /// What the page needs to draw terminals (TERMINAL-PANE.md §10.1).

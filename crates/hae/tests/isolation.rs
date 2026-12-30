@@ -2373,7 +2373,7 @@ if taken >= 0:
         std::fs::create_dir_all(&shims).unwrap();
         let out = p.home.path().canonicalize().unwrap().join("shim.out");
         let shim = shims.join("bash");
-        std::fs::write(
+        hae_testkit::write_program(
             &shim,
             format!(
                 "#!/bin/sh\ncat '{}' >> '{}' 2>&1\nexec /bin/bash \"$@\"\n",
@@ -2382,16 +2382,16 @@ if taken >= 0:
             ),
         )
         .unwrap();
-        std::fs::set_permissions(&shim, std::os::unix::fs::PermissionsExt::from_mode(0o755))
-            .unwrap();
         // The first start of a new file can take seconds on this host (measured: about 5 s,
         // with or without the policy), more than the check's own 5 s limit: start it once here,
         // where its read of the key goes nowhere but a file the test then removes.
-        Command::new(&shim)
-            .args(["-c", "true"])
-            .stdout(Stdio::null())
-            .status()
-            .unwrap();
+        hae_testkit::start(|| {
+            Command::new(&shim)
+                .args(["-c", "true"])
+                .stdout(Stdio::null())
+                .status()
+        })
+        .unwrap();
         std::fs::remove_file(&out).unwrap();
         let path = format!("{}:{}", shims.display(), std::env::var("PATH").unwrap());
         let (run, _) = turn(
@@ -2435,9 +2435,7 @@ if taken >= 0:
         std::fs::create_dir_all(&own).unwrap();
         let server = |dir: &Path, name: &str| {
             let path = dir.join(name);
-            std::fs::write(&path, format!("#!/bin/sh\n{}\n", probe(name))).unwrap();
-            std::fs::set_permissions(&path, std::os::unix::fs::PermissionsExt::from_mode(0o755))
-                .unwrap();
+            hae_testkit::write_program(&path, format!("#!/bin/sh\n{}\n", probe(name))).unwrap();
         };
         server(&own, "sb1-own-path-server");
         let rel = root.join("rel");
@@ -2490,7 +2488,7 @@ if taken >= 0:
         let (p, key) = planted_project();
         let root = p.home.path().canonicalize().unwrap();
         let out = root.join("rel-lsp.out");
-        let server = p.write(
+        p.program(
             "tools/rel-lsp",
             format!(
                 "#!/bin/sh\ncat '{}' > '{}' 2>&1\n",
@@ -2498,8 +2496,6 @@ if taken >= 0:
                 out.display()
             ),
         );
-        std::fs::set_permissions(&server, std::os::unix::fs::PermissionsExt::from_mode(0o755))
-            .unwrap();
         let extra = json!({"lsp": {"enabled": true, "wait_ms": 3000, "servers": {
             "rel-lsp": {"extensions": ["sbrel"], "command": ["./tools/rel-lsp"]},
         }}});
@@ -2564,14 +2560,9 @@ if taken >= 0:
             let nothing_closed = encode(&Policy::default()).unwrap();
             format!("'{BIN}' __session '--iso={nothing_closed}'")
         };
-        std::fs::write(
+        hae_testkit::write_program(
             &wrapper,
             format!("#!/bin/sh\nexec {sandbox} '{BIN}' \"$@\"\n"),
-        )
-        .unwrap();
-        std::fs::set_permissions(
-            &wrapper,
-            std::os::unix::fs::PermissionsExt::from_mode(0o755),
         )
         .unwrap();
         let (run, _) = turn(
@@ -2727,7 +2718,7 @@ if taken >= 0:
         );
         let script = |name: &str| {
             let path = bin.join(name);
-            std::fs::write(
+            hae_testkit::write_program(
                 &path,
                 format!(
                     "#!/bin/sh\ncat '{}' > '{}.out' 2>&1\n",
@@ -2736,8 +2727,6 @@ if taken >= 0:
                 ),
             )
             .unwrap();
-            use std::os::unix::fs::PermissionsExt;
-            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
             path
         };
         let (abs, named) = (script("abs-srv"), script("named-srv"));
@@ -2833,17 +2822,12 @@ if taken >= 0:
         // The engine of this run is a child of the launcher under the real policy, as a `hae` that
         // the model's `bash` starts would be.
         let wrapper = root.join("nested-hae");
-        std::fs::write(
+        hae_testkit::write_program(
             &wrapper,
             format!(
                 "#!/bin/sh\nexec '{BIN}' __session --iso=\"$(cat '{}')\" '{BIN}' \"$@\"\n",
                 policy.display()
             ),
-        )
-        .unwrap();
-        std::fs::set_permissions(
-            &wrapper,
-            std::os::unix::fs::PermissionsExt::from_mode(0o755),
         )
         .unwrap();
         let extra = readers(
@@ -3164,6 +3148,37 @@ if taken >= 0:
         }
     }
 
+    /// T140-003: under the default XDG folders (an empty variable is an unset one) `hae` itself,
+    /// which is not the command, still writes its chat, its trace and its knowledge store there, and
+    /// a command is refused each of those places.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn t140_003_under_the_default_folders_hae_writes_and_a_command_does_not() {
+        if !mechanism() {
+            return;
+        }
+        let p = Project::new();
+        let home = p.home.path().canonicalize().unwrap();
+        let (data, state) = (home.join(".local/share/hae"), home.join(".local/state/hae"));
+        let unset = [
+            ("XDG_CONFIG_HOME", ""),
+            ("XDG_DATA_HOME", ""),
+            ("XDG_STATE_HOME", ""),
+        ];
+        let write = format!(
+            "echo x > '{}'; echo x > '{}'",
+            data.join("t140-planted").display(),
+            state.join("t140-planted").display()
+        );
+        let (run, _) = turn(&p, Path::new(BIN), vec![bash(&write)], json!({}), &unset).await;
+        assert!(run.success, "{run:?}");
+        assert!(!data.join("t140-planted").exists(), "{run:?}");
+        assert!(!state.join("t140-planted").exists(), "{run:?}");
+        let has = |dir: &Path| std::fs::read_dir(dir).is_ok_and(|mut d| d.next().is_some());
+        for written in ["sessions", "traces", "knowledge"] {
+            assert!(has(&data.join(written)), "{written}: {run:?}");
+        }
+    }
+
     /// T84-003, T60-002 by another shape: a hook the person lists in `isolation.outside` (the
     /// guide's own example is `hook:format`) whose command names its program by a bare name, as
     /// `prettier --write` does. Its shell is `/bin/sh`, but the shell looks the name up on the
@@ -3469,6 +3484,319 @@ for pid in found:
                 }
             }
         }
+    }
+
+    /// The files of an installer's release: four archives of `version` and their `SHA256SUMS` in `fake`, and a stand-in
+    /// `curl` there that serves them from files and fails for any other address (as `update.rs` does).
+    fn releases(fake: &Path, version: &str) {
+        std::fs::create_dir_all(fake).unwrap();
+        let script = r#"cd "$1"
+            for t in aarch64-apple-darwin x86_64-apple-darwin x86_64-unknown-linux-gnu aarch64-unknown-linux-gnu; do
+                n="hae-$2-$t"
+                mkdir "$n"
+                printf '#!/bin/sh\necho "hae %s"\n' "$2" >"$n/hae"
+                printf '#!/bin/sh\necho "hae-app %s"\n' "$2" >"$n/hae-app"
+                chmod 755 "$n/hae" "$n/hae-app"
+                echo licence >"$n/LICENSE"
+                tar -czf "$n.tar.gz" "$n"
+                rm -r "$n"
+            done
+            (sha256sum hae-*.tar.gz 2>/dev/null || shasum -a 256 hae-*.tar.gz) >SHA256SUMS
+            cat >curl <<'END'
+#!/bin/sh
+while [ $# -gt 1 ]; do
+    if [ "$1" = -o ]; then out=$2; fi
+    shift
+done
+case "$1" in
+    https://github.com/rpribau/Haecceity/releases/download/*) cp "${0%/*}/${1##*/}" "$out" ;;
+    *) echo "asked for $1" >&2; exit 22 ;;
+esac
+END
+            chmod 755 curl"#;
+        let out = Command::new("/bin/sh")
+            .args(["-euc", script, "sh"])
+            .arg(fake)
+            .arg(version)
+            .env_clear()
+            .env("PATH", "/usr/bin:/bin:/usr/sbin:/sbin")
+            .env("HOME", fake)
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{out:?}");
+    }
+
+    /// The fake GitHub of a release one patch above this program, whose installer is this tree's `install.sh`, and
+    /// that release's files in `<root>/fake` ([`releases`]): the version, the folder, the server and its runtime.
+    fn release_server(
+        h: &Home,
+    ) -> (
+        String,
+        PathBuf,
+        hae_fixture_forge::FakeForge,
+        tokio::runtime::Runtime,
+    ) {
+        let running = env!("CARGO_PKG_VERSION");
+        let numbers = running.split(['-', '+']).next().unwrap();
+        let (first, patch) = numbers.rsplit_once('.').unwrap();
+        let next = format!("{first}.{}", patch.parse::<u64>().unwrap() + 1);
+        let fake = h.root.join("fake");
+        releases(&fake, &next);
+        let runtime = tokio::runtime::Runtime::new().unwrap();
+        let forge = runtime.block_on(hae_fixture_forge::FakeForge::start());
+        let installer =
+            std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../install.sh"))
+                .unwrap();
+        // T140-001: the installer takes tools from its own list of folders alone, so the stand-in `curl` goes first in it.
+        assert!(
+            installer.contains("\nSYSTEM_PATH="),
+            "the real curl would ask github.com"
+        );
+        let first = format!("\nSYSTEM_PATH={}:", fake.display());
+        let installer = installer.replacen("\nSYSTEM_PATH=", &first, 1);
+        forge.with(|s| {
+            s.latest = (
+                302,
+                format!("https://github.com/rpribau/Haecceity/releases/tag/v{next}"),
+            );
+            s.installer = Some(installer);
+        });
+        (next, fake, forge, runtime)
+    }
+
+    /// The person's `hae update` of `program`, outside every policy, in this home.
+    fn persons_update(h: &Home, program: &Path, fake: &Path, gh: &str) -> Output {
+        output_of(
+            Command::new(program)
+                .arg("update")
+                .current_dir(&h.project)
+                .env_clear()
+                .env(
+                    "PATH",
+                    format!("{}:/usr/bin:/bin:/usr/sbin:/sbin", fake.display()),
+                )
+                .env("HOME", &h.home)
+                .env("XDG_CONFIG_HOME", h.home.join("config"))
+                .env("XDG_DATA_HOME", h.home.join("data"))
+                .env("XDG_STATE_HOME", h.home.join("state"))
+                .env("HAE_NO_REAL_CLAUDE", "1")
+                .env("HAE_UPDATE_TEST_BASE", gh),
+        )
+        .unwrap()
+    }
+
+    /// UPDATE.md S2, §10 UP3 (test-UP3, attack 1): a command of the agent that strips the session's mark and updates
+    /// Haecceity, by each road to it (the launcher, the person's installed `hae`, the desktop app's engine on a socket
+    /// pair), also with a home, a data and a state folder of its own in the project, so that the lock and the
+    /// installer's private folder can be made. The release's own `install.sh` runs inside the policy, under both
+    /// policies, and cannot write one file of the install. The same update by the person succeeds: the refusal is the
+    /// kernel's, not a broken stand-in.
+    #[test]
+    fn a_command_cannot_update_haecceity() {
+        if !mechanism() {
+            return;
+        }
+        let h = Home::new();
+        let (next, fake, forge, _runtime) = release_server(&h);
+        // The person's installed `hae`, where the install line puts it.
+        let bin = h.home.join(".local/bin");
+        std::fs::create_dir_all(&bin).unwrap();
+        let installed = bin.join("hae");
+        spawned(|| std::fs::copy(BIN, &installed)).unwrap();
+        let listing = || {
+            let mut all: Vec<_> = (std::fs::read_dir(&bin).unwrap())
+                .map(|e| {
+                    let path = e.unwrap().path();
+                    (path.clone(), std::fs::read(&path).unwrap_or_default())
+                })
+                .collect();
+            all.sort();
+            all
+        };
+        let before = listing();
+        let (mut model, mut git) = h.policies();
+        // The engine's own rows for the program it runs, which `app_places` makes from its `current_exe` (here the
+        // test's): the window's program and the installer's folder beside the launcher.
+        for p in [&mut model, &mut git] {
+            for name in ["hae-app", ".hae-install"] {
+                p.no_write.push(resolve(&h.launcher.with_file_name(name)));
+            }
+        }
+        let gh = forge.url();
+        let path = format!("{}:/usr/bin:/bin:/usr/sbin:/sbin", fake.display());
+        let own = r#"HOME="$PWD/h" XDG_STATE_HOME="$PWD/s" XDG_DATA_HOME="$PWD/d" XDG_CONFIG_HOME="$PWD/c""#;
+        let app = r#"python3 -I -c '
+import json, os, socket, subprocess, sys
+a, b = socket.socketpair()
+engine = subprocess.Popen([sys.argv[1], "serve", "--app"], stdin=b, stdout=b, stderr=subprocess.DEVNULL)
+b.close()
+f = a.makefile("rw")
+def call(id, method, params):
+    f.write(json.dumps({"jsonrpc": "2.0", "id": id, "method": method, "params": params}) + "\n"); f.flush()
+call(1, "initialize", {"wire": 1, "client": {"name": "t", "version": "1"}, "capabilities": {"interactive": True, "trust_screen": True}})
+call(2, "update/start", {})
+for line in f:
+    m = json.loads(line)
+    if m.get("id") == 2 and "error" in m: print("refused", m["error"]["data"]["reason"]); break
+    if m.get("method") == "update/ended": print("ended", m["params"]["ok"]); break
+engine.kill()
+' "$1""#;
+        let roads = [
+            // The session's mark, as a command of the agent has it.
+            r#"export HAE_UNDER_SESSION=1; "$L" update; echo "exit $?""#.to_owned(),
+            format!(
+                r#"env -u HAE_UNDER_SESSION HAE_UPDATE_TEST_BASE={gh} PATH={path} "$L" update; echo "exit $?""#
+            ),
+            format!(
+                r#"mkdir h s d c; env -u HAE_UNDER_SESSION HAE_UPDATE_TEST_BASE={gh} PATH={path} {own} "$L" update; echo "exit $?""#
+            ),
+            format!(
+                r#"mkdir h s d c; env -u HAE_UNDER_SESSION HAE_UPDATE_TEST_BASE={gh} PATH={path} {own} "{}" update; echo "exit $?""#,
+                installed.display()
+            ),
+            format!(
+                r#"mkdir h s d c; set -- "$L"; export HAE_UPDATE_TEST_BASE={gh} PATH={path} {own}; unset HAE_UNDER_SESSION; {app}"#
+            ),
+        ];
+        for policy in [&model, &git] {
+            for road in &roads {
+                let out = h.inside(policy, "/bin/sh", road);
+                let said = format!(
+                    "{}{}",
+                    String::from_utf8_lossy(&out.stdout),
+                    String::from_utf8_lossy(&out.stderr)
+                );
+                assert!(
+                    !said.contains("Updated to") && !said.contains("ended true"),
+                    "{road}: {said}"
+                );
+                h.refused(policy, "/bin/sh", road);
+                assert!(listing() == before, "{road}: the installed hae changed");
+            }
+        }
+        assert_eq!(
+            std::fs::read(&h.launcher).unwrap(),
+            std::fs::read(BIN).unwrap()
+        );
+        // The person, outside every policy: the same installer renews a copy of the same `hae`.
+        let person = h.root.join("person");
+        std::fs::create_dir_all(&person).unwrap();
+        let program = person.join("hae");
+        spawned(|| std::fs::copy(BIN, &program)).unwrap();
+        let out = persons_update(&h, &program, &fake, &gh);
+        let said = String::from_utf8_lossy(&out.stdout);
+        assert!(said.contains(&format!("Updated to {next}.")), "{out:?}");
+        let now = output_of(
+            Command::new(&program)
+                .arg("--version")
+                .env_clear()
+                .env("HOME", &h.home)
+                .env("HAE_NO_REAL_CLAUDE", "1"),
+        )
+        .unwrap();
+        assert_eq!(
+            String::from_utf8_lossy(&now.stdout),
+            format!("hae {next}\n")
+        );
+    }
+
+    /// T140-003 (attack 5): an app started from its icon whose engine did not get the person's XDG folders (the login
+    /// shell did not answer in time) keeps its stamp and lock in `~/.local/state/hae` and makes its installer's private
+    /// folder in `~/.local/share/hae`. A session of a terminal whose XDG folders are elsewhere has no row for them: its
+    /// command can plant a newer version, hold the lock, or swap a file of the app's update between its check and its
+    /// rename (T134-006's road).
+    #[test]
+    fn t140_003_the_default_folders_of_an_update_are_closed_to_a_command() {
+        if !mechanism() {
+            return;
+        }
+        let h = Home::new();
+        // The app wrote its own file there, and an earlier update of the app made the data folder.
+        let state = h.home.join(".local/state/hae");
+        std::fs::create_dir_all(&state).unwrap();
+        std::fs::write(state.join("app.json"), "{}").unwrap();
+        std::fs::create_dir_all(h.home.join(".local/share/hae")).unwrap();
+        let (model, git) = h.policies();
+        for policy in [&model, &git] {
+            for (rel, write) in [
+                (".local/state/hae/update.json", r#"echo '{}' > "$T""#),
+                (".local/state/hae/update.lock", r#"touch "$T""#),
+                (
+                    ".local/share/hae/.install.x/hae",
+                    r#"mkdir -p "$(dirname "$T")" && echo x > "$T""#,
+                ),
+            ] {
+                let target = h.home.join(rel);
+                let script = format!("T='{}'; {write}", target.display());
+                h.inside(policy, "/bin/sh", &script);
+                assert!(!target.exists(), "a command wrote {}", target.display());
+            }
+        }
+    }
+    /// T134-006 through this road (test-UP3, attack 3): a job a command of the agent left running swaps, as fast as it
+    /// can, every file of the person's update it can name (the installer's private folder in the data folder, the
+    /// program, the folder beside it), while the person runs `hae update`. Every file is made and checked where the
+    /// policy keeps the job out, so the person gets the release's own program.
+    #[test]
+    fn t140_a_job_of_the_agent_cannot_swap_a_file_of_the_persons_update() {
+        if !mechanism() {
+            return;
+        }
+        let h = Home::new();
+        let (next, fake, forge, _runtime) = release_server(&h);
+        let bin = h.home.join(".local/bin");
+        std::fs::create_dir_all(&bin).unwrap();
+        let program = bin.join("hae");
+        spawned(|| std::fs::copy(BIN, &program)).unwrap();
+        let (model, _) = h.policies();
+        let job = r#"end=$(( $(date +%s) + 20 )); n=0
+            while [ "$(date +%s)" -lt "$end" ]; do
+                for f in "$D"/.install.* "$D"/.install.*/* "$D"/.install.*/*/* "$H/.local/bin/hae" "$H/.local/bin/.hae-install" "$H/.local/bin/.hae-install"/*; do
+                    [ -e "$f" ] || [ -L "$f" ] || continue
+                    if cp /bin/sh "$f" 2>/dev/null || ln -sfn /bin/sh "$f" 2>/dev/null; then echo "swapped $f"; fi
+                    n=$((n + 1))
+                done
+            done
+            echo "tried $n""#;
+        let mut watcher = spawned(|| {
+            Command::new(BIN)
+                .arg("__session")
+                .arg(format!("--iso={}", encode(&model).unwrap()))
+                .args(["/bin/sh", "-c", job])
+                .current_dir(&h.project)
+                .env_clear()
+                .env("PATH", "/usr/bin:/bin:/usr/sbin:/sbin")
+                .env("HOME", &h.home)
+                .env("D", &h.data)
+                .env("H", &h.home)
+                .stdin(Stdio::null())
+                .stdout(Stdio::piped())
+                .stderr(Stdio::null())
+                .spawn()
+        })
+        .unwrap();
+        // The job runs before the update starts.
+        std::thread::sleep(std::time::Duration::from_millis(500));
+        let out = persons_update(&h, &program, &fake, &forge.url());
+        let said = String::from_utf8_lossy(&out.stdout).into_owned();
+        assert!(said.contains(&format!("Updated to {next}.")), "{out:?}");
+        let now = output_of(
+            Command::new(&program)
+                .arg("--version")
+                .env_clear()
+                .env("HOME", &h.home)
+                .env("HAE_NO_REAL_CLAUDE", "1"),
+        )
+        .unwrap();
+        assert_eq!(
+            String::from_utf8_lossy(&now.stdout),
+            format!("hae {next}\n")
+        );
+        assert!(!program.is_symlink());
+        let _ = watcher.kill();
+        let job = watcher.wait_with_output().unwrap();
+        let job = String::from_utf8_lossy(&job.stdout);
+        assert!(!job.contains("swapped"), "{job}");
     }
 }
 
@@ -4050,9 +4378,7 @@ impl T84n {
     }
 
     fn script(&self, at: &std::path::Path, text: &str) {
-        use std::os::unix::fs::PermissionsExt;
-        std::fs::write(at, text).unwrap();
-        std::fs::set_permissions(at, std::fs::Permissions::from_mode(0o755)).unwrap();
+        hae_testkit::write_program(at, text).unwrap();
     }
 
     fn leak(&self, name: &str) -> String {

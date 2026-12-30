@@ -11,6 +11,9 @@ set -eu
 
 REPO_URL="https://github.com/rpribau/Haecceity"
 APP_ID="app.haecceity.desktop" # packaging/macos/Info.plist: how the script knows its own Haecceity.app
+# T140-001: the only folders a tool is taken from. A command of an agent can write the folder this script installs into,
+# and others of the person's PATH; it cannot write these (the second line's last one is NixOS, root's).
+SYSTEM_PATH=/usr/bin:/bin:/usr/sbin:/sbin:/run/current-system/sw/bin
 
 say() { printf 'hae-install: %s\n' "$*"; }
 die() {
@@ -66,13 +69,14 @@ detect_target() {
     esac
 }
 
+# -q, first: no ~/.curlrc, which a command of an agent can write and which could name another server.
 fetch() { # url, output file
-    curl --proto '=https' --tlsv1.2 -fsSL --retry 2 -o "$2" "$1"
+    curl -q --proto '=https' --tlsv1.2 -fsSL --retry 2 -o "$2" "$1"
 }
 
 # Prints the version of the latest published release, from the redirect of /releases/latest (no API call).
 latest_version() {
-    url=$(curl --proto '=https' --tlsv1.2 -fsSLI -o /dev/null -w '%{url_effective}' "$BASE/latest") ||
+    url=$(curl -q --proto '=https' --tlsv1.2 -fsSLI -o /dev/null -w '%{url_effective}' "$BASE/latest") ||
         die "could not reach $BASE/latest"
     tag=${url##*/}
     case "$tag" in
@@ -305,8 +309,10 @@ put() {
 }
 
 install_hae() {
-    command -v curl >/dev/null 2>&1 || die "curl is needed and was not found"
-    command -v tar >/dev/null 2>&1 || die "tar is needed and was not found"
+    for tool in curl tar; do
+        command -v "$tool" >/dev/null 2>&1 ||
+            die "$tool is needed and was not found in the system folders (/usr/bin, /bin): install it with your system's package manager (on Ubuntu and Debian: sudo apt install $tool). A $tool from snap, Homebrew or your own folders is not used"
+    done
     target=$(detect_target)
     version=${HAE_VERSION:-}
     version=${version#v}
@@ -376,7 +382,7 @@ install_hae() {
     fi
     tell_if_marked "$INSTALL_DIR/hae"
 
-    case ":$PATH:" in
+    case ":$USER_PATH:" in
         *":$INSTALL_DIR:"*) ;;
         *)
             say "$INSTALL_DIR is not on your PATH. Add this line to your shell's startup file:"
@@ -388,6 +394,9 @@ install_hae() {
 }
 
 main() {
+    USER_PATH=$PATH
+    PATH=$SYSTEM_PATH
+    export PATH
     BASE="${HAE_DOWNLOAD_BASE:-$REPO_URL/releases}"
     case "$BASE" in
         https://*) ;;

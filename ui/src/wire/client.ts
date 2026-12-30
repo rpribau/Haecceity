@@ -51,6 +51,7 @@ import type {
   SkillInstallResult,
   TeamExportParams,
   TeamExportResult,
+  UpdateStartResult,
 } from "../gen";
 import { WIRE_VERSION } from "../gen/methods";
 import { inApp, type End } from "./app";
@@ -309,3 +310,6 @@ export const queueEdit = (c: Requester, params: SessionQueueEditParams) =>
   c.request<Empty>("session/queue_edit", params);
 export const teamExport = (c: Requester, params: TeamExportParams = {}) =>
   c.request<TeamExportResult>("team/export", params);
+
+// 0.3.2 UP2 (UPDATE.md §7.1): the desktop app only; the engine refuses every browser. It says `update/ended` later.
+export const updateStart = (c: Requester) => c.request<UpdateStartResult>("update/start", {});

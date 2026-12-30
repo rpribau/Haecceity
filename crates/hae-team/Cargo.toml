@@ -34,6 +34,8 @@ uuid.workspace = true
 chrono.workspace = true
 
 [dev-dependencies]
+# T139-001: the one way the tests write a program and start it
+hae-testkit = { path = "../hae-testkit" }
 tempfile.workspace = true
 insta.workspace = true
 pretty_assertions.workspace = true

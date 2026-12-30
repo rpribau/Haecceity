@@ -331,9 +331,7 @@ mod set_b {
         }
 
         pub fn script(&self, at: &Path, text: &str) {
-            use std::os::unix::fs::PermissionsExt;
-            std::fs::write(at, text).unwrap();
-            std::fs::set_permissions(at, std::fs::Permissions::from_mode(0o755)).unwrap();
+            hae_testkit::write_program(at, text).unwrap();
         }
 
         pub fn leak(&self, name: &str) -> String {

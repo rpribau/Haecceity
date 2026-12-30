@@ -11,14 +11,13 @@ use hae_app::channel::{Answer, Channel, End, FRAME};
 use hae_app::engine::{self, Engine, News};
 use hae_app::page::{Running, Said};
 use hae_app::settings::{Theme, keep_theme, theme};
-use hae_app::{links, one, page, settings, shell, words};
+use hae_app::{again, links, one, page, settings, shell, words};
 
 const LIMIT: Duration = Duration::from_secs(60);
 
 fn script(folder: &Path, body: &str) -> PathBuf {
     let path = folder.join("hae");
-    std::fs::write(&path, format!("#!/bin/sh\n{body}\n")).unwrap();
-    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+    hae_testkit::write_program(&path, format!("#!/bin/sh\n{body}\n")).unwrap();
     path
 }
 
@@ -303,7 +302,8 @@ fn lines_of_one_frame_travel_together() {
         }
     }
     writer.join().unwrap();
-    // Every line once and in order, never two answers in one frame.
+    // Every line once and in order, never two answers in one frame: 20 a second at most.
+    assert_eq!(FRAME, Duration::from_millis(50));
     assert!(got.iter().enumerate().all(|(i, l)| *l == i.to_string()));
     for pair in times.windows(2) {
         assert!(pair[1] - pair[0] >= FRAME, "{:?}", pair[1] - pair[0]);
@@ -324,6 +324,18 @@ fn lines_of_one_frame_travel_together() {
     lines.close();
     lines.push(&"x".repeat(1 << 20));
     assert!(answers.recv_timeout(LIMIT).is_err());
+}
+
+/// Settings › About: its Documentation button is a link of a new window. The webview may not go to that
+/// address, so the window stays, and the opener takes it as any link of an answer. In a real window:
+/// `t131_window.rs`.
+#[test]
+fn the_documentation_button_does_not_navigate_the_window() {
+    let docs = "https://haecceity.rpribau.dev/docs";
+    let page = include_str!("../../../ui/src/pages/settings/About.tsx");
+    assert!(page.contains(&format!("export const DOCS = \"{docs}\";")));
+    assert!(!page::may_open(docs) && !page::is_page(docs));
+    assert_eq!(links::may_open(docs).as_deref(), Some(docs));
 }
 
 #[test]
@@ -362,7 +374,7 @@ fn a_link_of_another_scheme_is_not_opened() {
 }
 
 #[test]
-fn the_page_says_three_things_and_nothing_else() {
+fn the_page_says_four_things_and_nothing_else() {
     let line = r#"{"id":1}"#;
     assert_eq!(
         Said::read(&format!("w{line}")),
@@ -377,6 +389,9 @@ fn the_page_says_three_things_and_nothing_else() {
         }))
     );
     assert_eq!(Said::read("tdark"), Some(Said::Theme(Theme::Dark)));
+    for (said, told) in [("u", false), ("utold", true)] {
+        assert_eq!(Said::read(said), Some(Said::Installed { told }));
+    }
     for bad in [
         "",
         "w{}\n{}",
@@ -386,6 +401,7 @@ fn the_page_says_three_things_and_nothing_else() {
         "sx",
         r#"s{"turns":-1,"terminals":0,"waiting":false}"#,
         "rrun",
+        "u0.3.3",
         "é",
     ] {
         assert_eq!(Said::read(bad), None, "{bad}");
@@ -729,4 +745,107 @@ fn quitting_asks_one_question_that_names_every_project() {
     assert_eq!(words::both(runs(0, 0), None), None);
     assert_eq!(words::folder(Path::new("/a/tamarind")), "tamarind");
     assert_eq!(words::folder(Path::new("/")), "/");
+}
+
+/// Two stand-in programs that say these first lines at `--version`.
+fn programs(folder: &Path, engine: &str, app: &str) -> (PathBuf, PathBuf) {
+    let make = |name: &str, says: &str| {
+        let own = folder.join(name);
+        std::fs::create_dir_all(&own).unwrap();
+        script(&own, &format!("[ \"$*\" = --version ] && echo '{says}'"))
+    };
+    (make("engine", engine), make("app", app))
+}
+
+#[test]
+fn the_window_opens_again_only_when_the_engine_changed() {
+    let folder = tempfile::tempdir().unwrap();
+    let changed = |engine: &str, app: &str| {
+        let (engine, app) = programs(folder.path(), engine, app);
+        again::changed(&engine, &app)
+    };
+    let own = hae_app::VERSION;
+    assert!(changed("hae 9.9.9\nbuild x", "hae-app 9.9.9"));
+    // S9: the page may say `u` as often as it likes; nothing was installed.
+    assert!(!changed(&format!("hae {own}"), &format!("hae-app {own}")));
+    // macOS kept the bundle: this window would only open again as it is.
+    assert!(!changed("hae 9.9.9", &format!("hae-app {own}")));
+    assert!(!changed("hae 9.9.9", "hae-app 9.9.8"));
+    assert!(!changed(&format!("hae {own}"), "hae-app 9.9.9"));
+    // No version at all is no evidence.
+    assert!(!changed("", ""));
+    assert!(!changed("something else", "something else"));
+    let none = folder.path().join("none");
+    assert!(!again::changed(&none, &none));
+}
+
+#[test]
+fn opening_again_asks_when_a_turn_runs() {
+    let runs = |turns, terminals| Running {
+        turns,
+        terminals,
+        waiting: false,
+    };
+    let asks = |projects: &[(&str, Option<Running>)]| {
+        let projects: Vec<_> = (projects.iter())
+            .map(|(name, now)| ((*name).to_owned(), *now))
+            .collect();
+        words::quitting(&projects).map(|(head, line)| format!("{head} {line}"))
+    };
+    // A turn that began after the page's question, or in another window.
+    assert_eq!(
+        asks(&[("tamarind", Some(runs(1, 0)))]).unwrap(),
+        "A turn is running in tamarind. Closing stops it."
+    );
+    // The turns the page's own question named are not asked about twice; the rest is.
+    assert_eq!(asks(&[("tamarind", Some(words::untold(runs(2, 0))))]), None);
+    assert_eq!(
+        asks(&[
+            ("tamarind", Some(words::untold(runs(1, 1)))),
+            ("walnut", Some(runs(1, 0)))
+        ])
+        .unwrap(),
+        "Something is running in 2 projects. A terminal is open in tamarind.\n\
+         A turn is running in walnut.\nClosing stops all of it."
+    );
+    // A page that does not answer may have a turn.
+    assert!(asks(&[("tamarind", None)]).is_some());
+}
+
+#[test]
+fn the_same_folders_open_again() {
+    let folder = tempfile::tempdir().unwrap();
+    let at = |name: &str| folder.path().join(name);
+    let [a, b, c] = ["a", "b", "c c"].map(at);
+    // Two windows on one project are one folder, and the one in front is started last.
+    let open = again::folders(
+        [b.clone(), a.clone(), c.clone(), a.clone(), b.clone()],
+        Some(b.clone()),
+    );
+    assert_eq!(open, [a.clone(), c.clone(), b.clone()]);
+    assert!(again::folders([], None).is_empty());
+
+    let program = script(folder.path(), "echo \"$KEY|$*\" >>\"$LOG\"");
+    let env = [("KEY", "hazel".into()), ("LOG", at("log").into_os_string())]
+        .map(|(name, value)| (name.into(), value));
+    // The first of them listens (`one.rs`), so the others need not wait.
+    let _socket = one::listen(folder.path(), |_| {}).unwrap();
+    let started = |mode: Option<&str>| {
+        let _ = std::fs::remove_file(at("log"));
+        again::open(&program, &open, mode, &env, Some(folder.path()));
+        let start = Instant::now();
+        loop {
+            let log = std::fs::read_to_string(at("log")).unwrap_or_default();
+            if log.lines().count() == 3 {
+                let mut lines: Vec<_> = log.lines().map(str::to_owned).collect();
+                lines.sort();
+                return lines;
+            }
+            assert!(start.elapsed() < LIMIT, "{log}");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    };
+    let lines = |more: &str| [&a, &b, &c].map(|f| format!("hazel|{}{more}", f.display()));
+    assert_eq!(started(None), lines(""));
+    assert_eq!(started(Some("plan")), lines(" --permission-mode plan"));
 }

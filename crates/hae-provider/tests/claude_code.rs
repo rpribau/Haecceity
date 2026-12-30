@@ -37,16 +37,11 @@ impl Fake {
             env!("CARGO_MANIFEST_DIR")
         );
         let claude = bin.join("claude");
-        std::fs::write(
+        hae_testkit::write_program(
             &claude,
             format!("#!/bin/sh\nexec python3 -I '{script}' \"$@\"\n"),
         )
         .unwrap();
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            std::fs::set_permissions(&claude, std::fs::Permissions::from_mode(0o755)).unwrap();
-        }
         let path = home.path().to_owned();
         // The fake is pinned and first on PATH: a test must never reach a real Claude Code (the
         // resolver also probes /opt/homebrew/bin and /usr/local/bin, as the original does).

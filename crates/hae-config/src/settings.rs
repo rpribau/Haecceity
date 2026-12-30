@@ -777,6 +777,11 @@ pub const ROWS: &[Row] = &[
         .d(Dir::Off)
         .now()
         .page(),
+    row("update.check", Kind::Bool)
+        .c("Haecceity stops telling you when a new version is out.")
+        .d(Dir::On)
+        .now()
+        .page(),
     row("verify.command", Kind::Text(1000))
         .p(Trust)
         .c("This command runs after the agent's turns, with no question.")

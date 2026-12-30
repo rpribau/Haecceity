@@ -15,7 +15,9 @@ fn client() -> reqwest::Client {
 async fn every_route_is_served() {
     let forge = FakeForge::start().await;
     let client = client();
-    for (method, path) in ROUTES {
+    // Two pages of the web, not of the API: the newest release's address, and a file.
+    let page = |path: &str| path.ends_with("/latest") || path.ends_with("/install.sh");
+    for (method, path) in ROUTES.iter().filter(|(_, path)| !page(path)) {
         let path = path
             .replace("{login}", "alice")
             .replace("{owner}", "acme")
@@ -53,6 +55,29 @@ async fn every_route_is_served() {
         .await
         .unwrap();
     assert_eq!(missing.status().as_u16(), 404);
+}
+
+/// UPDATE.md §2.
+#[tokio::test]
+async fn the_newest_release_is_a_redirect_and_an_installer_is_text() {
+    let forge = FakeForge::start().await;
+    let ask = async |method, path| {
+        let url = format!("{}{path}", forge.url());
+        client().request(method, url).send().await.unwrap()
+    };
+    let latest = "/acme/billing/releases/latest";
+    let answer = ask(reqwest::Method::HEAD, latest).await;
+    assert_eq!(answer.status().as_u16(), 302);
+    assert_eq!(
+        answer.headers()["location"],
+        "https://github.com/acme/billing/releases"
+    );
+    let script = "/acme/billing/refs/tags/v1.2.3/install.sh";
+    let get = reqwest::Method::GET;
+    assert_eq!(ask(get.clone(), script).await.status().as_u16(), 404);
+    forge.with(|s| s.installer = Some("exit 0\n".to_owned()));
+    let answer = ask(get, script).await;
+    assert_eq!(answer.text().await.unwrap(), "exit 0\n");
 }
 
 #[tokio::test]
@@ -1091,16 +1116,12 @@ mod gitea {
         std::fs::create_dir_all(home.join(".config")).unwrap();
         std::fs::create_dir_all(root.join("alice")).unwrap();
         let helper = home.join("helper.sh");
-        std::fs::write(
+        hae_testkit::write_program_mode(
             &helper,
             "#!/bin/sh\necho username=x-access-token\necho \"password=$GT1_TOKEN\"\n",
+            0o700,
         )
         .unwrap();
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            std::fs::set_permissions(&helper, std::fs::Permissions::from_mode(0o700)).unwrap();
-        }
         let bare = root.join("alice/team-knowledge.git");
         let bare_s = bare.to_str().unwrap().to_owned();
         ok(&git(&home, &tmp, "", &["init", "--bare", "-q", &bare_s]));

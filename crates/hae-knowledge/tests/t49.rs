@@ -73,7 +73,6 @@ fn git(root: &Path, args: &[&str]) -> Option<String> {
 #[cfg(unix)]
 #[test]
 fn t49_001_git_log_runs_no_program_named_by_the_repository() {
-    use std::os::unix::fs::PermissionsExt;
     let tmp = tempfile::tempdir().unwrap();
     std::fs::create_dir_all(tmp.path().join("hostile")).unwrap();
     let root = tmp.path().join("hostile").canonicalize().unwrap();
@@ -103,15 +102,13 @@ fn t49_001_git_log_runs_no_program_named_by_the_repository() {
     // The planted program: it only leaves a marker.
     let marker = tmp.path().join("ran");
     let program = tmp.path().join("verify.sh");
-    std::fs::write(
+    hae_testkit::write_program(
         &program,
         format!("#!/bin/sh\necho ran > '{}'\nexit 1\n", marker.display()),
     )
     .unwrap();
-    std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).unwrap();
     git(&root, &["config", "log.showSignature", "true"]).unwrap();
     git(&root, &["config", "gpg.program", program.to_str().unwrap()]).unwrap();
-
     extract_project(&config(&root, true), &[]).unwrap();
     assert!(
         !marker.exists(),
@@ -557,7 +554,6 @@ fn t49_held_tool_answers_quote_every_stored_string() {
 #[cfg(unix)]
 #[test]
 fn t49_010_safe_git_holds_on_a_git_that_ignores_config_count() {
-    use std::os::unix::fs::PermissionsExt;
     let tmp = tempfile::tempdir().unwrap();
     let root = tmp.path().join("repo");
     std::fs::create_dir_all(&root).unwrap();
@@ -571,21 +567,18 @@ fn t49_010_safe_git_holds_on_a_git_that_ignores_config_count() {
     std::fs::write(root.join("a.txt"), "two\n").unwrap();
     let marker = tmp.path().join("ran");
     let hook = tmp.path().join("fsmonitor.sh");
-    std::fs::write(
+    hae_testkit::write_program(
         &hook,
         format!("#!/bin/sh\necho ran > '{}'\nexit 1\n", marker.display()),
     )
     .unwrap();
-    std::fs::set_permissions(&hook, std::fs::Permissions::from_mode(0o755)).unwrap();
     git(&root, &["config", "core.fsmonitor", hook.to_str().unwrap()]).unwrap();
     let old_git = tmp.path().join("old-git");
-    std::fs::write(
+    hae_testkit::write_program(
         &old_git,
         "#!/bin/sh\nexec env -u GIT_CONFIG_COUNT git \"$@\"\n",
     )
     .unwrap();
-    std::fs::set_permissions(&old_git, std::fs::Permissions::from_mode(0o755)).unwrap();
-
     let program = old_git.to_str().unwrap();
     let built = safe_git::command_with(program, &root, safe_git::Scope::Isolated, &[]);
     if let Ok(mut command) = built {
@@ -894,17 +887,15 @@ fn t49_015_credentials_in_config_values_are_not_stored() {
 #[cfg(unix)]
 #[test]
 fn honest_repositories_build_and_hostile_ones_run_nothing() {
-    use std::os::unix::fs::PermissionsExt;
     let tmp = tempfile::tempdir().unwrap();
     let base = tmp.path().canonicalize().unwrap();
     let marker = base.join("ran");
     let hook = base.join("hook.sh");
-    std::fs::write(
+    hae_testkit::write_program(
         &hook,
         format!("#!/bin/sh\necho \"$0 $*\" >> '{}'\ncat\n", marker.display()),
     )
     .unwrap();
-    std::fs::set_permissions(&hook, std::fs::Permissions::from_mode(0o755)).unwrap();
     let hook = hook.to_str().unwrap().to_owned();
     let make = |name: &str| {
         let dir = base.join(name);

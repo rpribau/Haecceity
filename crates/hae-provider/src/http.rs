@@ -18,6 +18,14 @@ pub fn build_client(builder: ClientBuilder) -> Result<Client, String> {
     client_with(builder, platform_roots() > 0)
 }
 
+/// UPDATE.md §5.1 `[U22]`: no variable chooses whom https trusts. Where one names certificates
+/// (the system's store would read it on Linux), the public Mozilla roots are used.
+pub fn build_client_for_an_update(builder: ClientBuilder) -> Result<Client, String> {
+    let named = |v: &str| std::env::var_os(v).is_some();
+    let system = !named("SSL_CERT_FILE") && !named("SSL_CERT_DIR") && platform_roots() > 0;
+    client_with(builder, system)
+}
+
 /// T56-007: a provider on this machine is dialled directly, never through `HTTP_PROXY` and kin
 /// (the proxy would get the key in clear across the network). Same parser as the request's.
 pub fn direct_if_local(builder: ClientBuilder, base_url: &str) -> ClientBuilder {
@@ -85,6 +93,19 @@ fn chain(error: &dyn Error) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// UPDATE.md `[U22]`: a file named in the environment neither adds a root nor stops the build.
+    #[test]
+    fn an_update_trusts_nobody_a_variable_names() {
+        if std::env::var_os(CHILD).is_none() {
+            return in_child(
+                "http::tests::an_update_trusts_nobody_a_variable_names",
+                &[("SSL_CERT_FILE", Some("/dev/null")), ("SSL_CERT_DIR", None)],
+            );
+        }
+        assert!(build_client(Client::builder()).is_err(), "it is read there");
+        assert!(build_client_for_an_update(Client::builder()).is_ok());
+    }
 
     const CHILD: &str = "HAE_HTTP_TEST_CHILD";
 

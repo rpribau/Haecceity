@@ -1168,9 +1168,7 @@ mod tests {
         let bin = tmp.path().join("bin");
         std::fs::create_dir_all(&bin).unwrap();
         let server = bin.join("only-here-sb0");
-        std::fs::write(&server, "#!/bin/sh\n").unwrap();
-        use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(&server, std::fs::Permissions::from_mode(0o755)).unwrap();
+        hae_testkit::write_program(&server, "#!/bin/sh\n").unwrap();
         let name = OsStr::new("only-here-sb0");
         assert!(!findable(name, None, None));
         assert!(findable(name, Some(bin.as_os_str()), None));
@@ -1287,8 +1285,7 @@ mod tests {
         // link there to a system file: a command can point it at `/bin/sh` (T84-003).
         let tmp = tempfile::tempdir().unwrap();
         let mine = tmp.path().join("srv");
-        std::fs::write(&mine, "#!/bin/sh\n").unwrap();
-        std::fs::set_permissions(&mine, std::fs::Permissions::from_mode(0o755)).unwrap();
+        hae_testkit::write_program(&mine, "#!/bin/sh\n").unwrap();
         assert!(
             outside_program(mine.as_os_str())
                 .unwrap_err()

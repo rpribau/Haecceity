@@ -407,6 +407,11 @@
 }
 
 /* While it follows a streamed answer, what scrolls grows in steps (`Transcript.tsx`, `STEP`) */
+/* Following, the page sets its own position; anchoring would move it up and read as the reader (T137-001). */
+.transcript.following {
+  overflow-anchor: none;
+}
+
 .transcript-steps {
   position: absolute;
   top: 0;

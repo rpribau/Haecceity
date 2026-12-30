@@ -2,7 +2,8 @@
 //
 //   swift -O packaging/icon.swift docs/assets/logo.png packaging [master.png]
 //
-// It writes macos/Haecceity.icns and linux/haecceity.png there, and the 1024-pixel master when a third path is given.
+// It writes macos/Haecceity.icns and linux/haecceity.png there, the page's copy (Settings, About) in
+// ui/src/icons/haecceity.png, and the 1024-pixel master when a third path is given.
 //
 // The mark is the whole logo, never a crop, in its two inks. The logo has 720 x 589 pixels and a printed grain, so it is
 // not scaled: the black figure is traced to a smooth edge and the red one is put back on its grid of square pixels.
@@ -235,4 +236,6 @@ let list = entries.reduce(Data()) { $0 + Data($1.0.utf8) + big(pictures[$1.1]!.c
 write(Data("icns".utf8) + big(list.count + 8) + list, "\(args[2])/macos/Haecceity.icns")
 // Linux: no margin for a shadow, only room to breathe, and no shadow, which the desktop draws.
 write(png(icon(512, inset: 48, shadow: false)), "\(args[2])/linux/haecceity.png")
+// The page draws it at 96: sharp on a screen of two or more pixels a point. With the shadow, or it has no edge on paper.
+write(png(icon(256, inset: 48)), "\(args[2])/../ui/src/icons/haecceity.png")
 if args.count > 3 { write(pictures[1024]!, args[3]) }

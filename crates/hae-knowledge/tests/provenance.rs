@@ -414,13 +414,11 @@ fn a_hostile_repository_gives_no_blob_no_edge_and_runs_nothing() {
     let r = Repo::new();
     let marker = r.home.join("ran");
     let hook = r.home.join("hook.sh");
-    std::fs::write(
+    hae_testkit::write_program(
         &hook,
         format!("#!/bin/sh\ntouch {}\ncat\n", marker.display()),
     )
     .unwrap();
-    use std::os::unix::fs::PermissionsExt;
-    std::fs::set_permissions(&hook, std::fs::Permissions::from_mode(0o755)).unwrap();
     // A program the repository's own config names (`diff.external`, off `safe_git`'s data keys
     // and not one it neutralises): every git read of this repository is refused.
     r.git(&["config", "diff.external", hook.to_str().unwrap()], T);
@@ -671,13 +669,11 @@ fn a_squash_of_two_chats_is_partly_from_each() {
 #[cfg(unix)]
 #[test]
 fn a_hostile_repository_is_not_read() {
-    use std::os::unix::fs::PermissionsExt;
     let long = std::time::Duration::from_secs(60);
     let r = Repo::new();
     let marker = r.home.join("ran");
     let hook = r.home.join("hook.sh");
-    std::fs::write(&hook, format!("#!/bin/sh\ntouch {}\n", marker.display())).unwrap();
-    std::fs::set_permissions(&hook, std::fs::Permissions::from_mode(0o755)).unwrap();
+    hae_testkit::write_program(&hook, format!("#!/bin/sh\ntouch {}\n", marker.display())).unwrap();
     r.write("a.rs", &format!("{RETRY}{}", body("base")));
     r.write("*.rs", WAIT);
     // What a diff could be mistaken for, as text of the file.

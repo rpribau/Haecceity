@@ -64,6 +64,10 @@ python3 -I scripts/measure-app/measure.py
 The tag must equal the workspace version or `release.yml` stops at its first step: the version bump and the
 changelog cut are their own commit, made after the test rounds and before the export.
 
+The version is three numbers, `X.Y.Z`, or those with a hyphen part (`0.3.3-prerelease-1`), which makes a pre-release. A stable release never has
+anything after its numbers, no leading zero and no fourth number: every installed `hae` reads the tag strictly and would take any other form for "GitHub answered
+something unexpected". The new one must be higher than every published one, because `hae update` refuses a downgrade. A tag is `v` and the version.
+
 The bot page must answer 200 at the address in `hae-net`'s `BOT_URL`, with the text of [`BOT.md`](BOT.md):
 
 ```sh
@@ -183,7 +187,7 @@ The workflow, on a pushed tag `v*`:
    release-notes-end marker plus the install line; a version with a pre-release part (a hyphen, as
    `0.3.1-prerelease-1`) is created as a **pre-release**, which GitHub never makes "latest", and its install line
    names the version (`HAE_VERSION=<version> sh`), since `install.sh` alone installs the latest release;
-3. builds `cargo build --release --locked -p hae`, on macOS with `-p hae-app` (both without their symbols), on `macos-15` (aarch64-apple-darwin), `macos-15-intel`
+3. builds `cargo build --release --locked -p hae` with [the release mark](#the-mark-and-the-update), on macOS with `-p hae-app` (both without their symbols), on `macos-15` (aarch64-apple-darwin), `macos-15-intel`
    (x86_64-apple-darwin), `ubuntu-22.04` (x86_64-unknown-linux-gnu) and `ubuntu-22.04-arm`
    (aarch64-unknown-linux-gnu), runs `hae-app --version`, `hae --version` and `hae doctor` (in an empty home: no key, exit 1 is
    expected), reports the macOS signature (the release is unsigned: the arm64 linker signs ad hoc by itself, the x86_64
@@ -193,6 +197,34 @@ The workflow, on a pushed tag `v*`:
 4. downloads the four archives back from the draft, names any target whose archive is missing (it also runs after a
    failed build, for that), and uploads one `SHA256SUMS` over them (`sha256sum` format, the
    lines `install.sh` reads).
+
+### The mark and the update
+
+An installed `hae` asks once a day which release is the latest, and `hae update` installs it. What a release must give for that:
+
+- **The mark.** `HAE_RELEASE: "1"` in the `env` of the step `Build` of `release.yml`, and only there: not for the whole workflow, not in `ci.yml`, not on a developer's
+  machine. Without it the program believes that it was built from source: it tells nobody of a newer version and never updates itself, for as long as people keep it.
+  The step "The built binary runs" guards it: `hae doctor` must have the row `update` and must not say `built from source` (on the runner it says `off (CI)`).
+- **`install.sh` in the tag.** `hae update` runs the installer of the new tag, from
+  `https://raw.githubusercontent.com/rpribau/Haecceity/refs/tags/v<version>/install.sh`, at most 256 KiB. A fault in it reaches everyone who updates to that version.
+- **The repository's owner and name do not change.** They are inside every installed `hae`, which does not follow GitHub's redirect of a renamed repository: all of
+  them would go silent for good, though the install line would still work.
+- **`Policy` and the launcher's arguments only grow** ([`ARCHITECTURE.md`](ARCHITECTURE.md) §5, "New versions and updates").
+- **When Linux gets its desktop app**, the release notes say to run the install line once: `hae update` adds no app where there is none.
+
+**The first real update must be tried by hand.** No test has asked GitHub, and no program with the mark ran before the first release that has it. An update needs an
+installed release with the mark and a stable one above it: a pre-release of a version does (`HAE_VERSION=<pre-release>` before `sh`), once that version is published.
+First, two questions to GitHub:
+
+```sh
+# 1. The Location of releases/latest is exactly https://github.com/rpribau/Haecceity/releases/tag/v<version>.
+curl -sSI https://github.com/rpribau/Haecceity/releases/latest | grep -i '^location:'
+# 2. The installer of a tag is served: 200.
+curl -sS -o /dev/null -w '%{http_code}\n' https://raw.githubusercontent.com/rpribau/Haecceity/refs/tags/v<version>/install.sh
+```
+
+Then, with that pre-release or an older release installed: `hae update --check`, `hae update`, `hae --version` in a terminal, and **Update** in the desktop app. If line 1 or 2 differs, `hae update` says that it could not check or could not fetch
+the installer, and the install line is the way until a release mends it.
 
 If a job fails, fix the cause here, delete the draft and the tag (`git -C "$OUT" push --delete origin v0.3.0`,
 `git -C "$OUT" tag -d v0.3.0`), publish a fixed commit (later releases, below) and tag again.
@@ -246,5 +278,5 @@ author line, and a fetch brings objects. Copy files only, through the export.
 
 ## What has not run yet
 
-Both workflows have run for every published release. Not tried by a person: the desktop app's window on Linux, which no
+Both workflows have run for every published release. Not tried by anyone: the update of an installed `hae` from GitHub ([above](#the-mark-and-the-update)). Not tried by a person: the desktop app's window on Linux, which no
 release has until its test on the public CI passes, and the install line on a clean Mac account with the app.

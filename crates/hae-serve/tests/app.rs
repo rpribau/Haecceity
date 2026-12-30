@@ -40,3 +40,15 @@ fn the_app_transport_may_decide_trust_and_stdio_may_not() {
     assert_eq!(reply["error"]["code"], -32602, "{reply}");
     assert!(!app.initialized());
 }
+
+/// Settings › About: the page compares its own build with this one.
+#[test]
+fn a_page_learns_the_build_that_version_prints_and_stdio_does_not() {
+    let person = json!({"interactive": true, "trust_screen": true});
+    let build: Value = serde_json::from_str(include_str!("../web/BUILD.json")).unwrap();
+    let id = &build["sources_sha256"].as_str().unwrap()[..12];
+    let (_app, reply) = initialize(Transport::App, &person);
+    assert_eq!(reply["result"]["web_ui"], id, "{reply}");
+    let (_stdio, reply) = initialize(Transport::Stdio, &person);
+    assert!(reply["result"].get("web_ui").is_none(), "{reply}");
+}

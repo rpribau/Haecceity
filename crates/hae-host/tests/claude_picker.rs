@@ -16,22 +16,23 @@ fn host(extra: &[(&str, &str)]) -> (tempfile::TempDir, Host) {
         env!("CARGO_MANIFEST_DIR")
     );
     let claude = bin.join("claude");
-    std::fs::write(
+    hae_testkit::write_program(
         &claude,
         format!("#!/bin/sh\nexec python3 -I '{script}' \"$@\"\n"),
     )
     .unwrap();
-    use std::os::unix::fs::PermissionsExt;
-    std::fs::set_permissions(&claude, std::fs::Permissions::from_mode(0o755)).unwrap();
     // T120: macOS checks a new program at its first start (11 to 23 s measured when many are
     // new). Pay that here, so the waits below time the picker and not the system's check.
-    let warm = std::process::Command::new(&claude)
-        .arg("--version")
-        .env_clear()
-        .env("PATH", "/usr/bin:/bin")
-        .env("HOME", dir.path())
-        .output()
-        .unwrap();
+    // T139-001: Linux may refuse that first start too (`start` retries only that error).
+    let warm = hae_testkit::start(|| {
+        std::process::Command::new(&claude)
+            .arg("--version")
+            .env_clear()
+            .env("PATH", "/usr/bin:/bin")
+            .env("HOME", dir.path())
+            .output()
+    })
+    .unwrap();
     assert!(warm.status.success(), "the fake CLI does not start");
     let home = dir.path().display().to_string();
     let mut env = BTreeMap::from([

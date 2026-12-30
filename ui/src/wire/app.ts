@@ -8,6 +8,17 @@ const ipc = (globalThis as { ipc?: { postMessage(message: string): void } }).ipc
 /** Whether this page is in the app's window. */
 export const inApp = typeof ipc?.postMessage === "function";
 
+// WebKit asks the window whether it may go to the address of a clicked `target=_blank` link before it asks for a new
+// window, and the window goes nowhere: such a link did nothing. `window.open` asks for the new window alone, which the
+// window hands to the system's opener. A person's click only (T131-003).
+if (inApp)
+  document.addEventListener("click", (e) => {
+    const link = e.isTrusted && !e.defaultPrevented && (e.target as Element).closest<HTMLAnchorElement>('a[target="_blank"][href]');
+    if (!link) return;
+    e.preventDefault();
+    window.open(link.href, "_blank", "noopener,noreferrer");
+  });
+
 /** Why no more lines come (the body of a 410). `version`: the window and the engine are not of one version. */
 export type End = { end: "stopped"; detail: string } | { end: "version"; engine: string | null; app: string };
 
@@ -30,6 +41,10 @@ export function sayRunning(now: Running): void {
 
 /** The window keeps the theme: the page's own store ends with it. */
 export const keepTheme = (theme: "system" | "dark" | "light"): void => ipc?.postMessage(`t${theme}`);
+
+/** A new version is installed. The window looks for itself, and opens again only when its engine is another one; what
+ * runs is asked about first, but for the turns here that the person was `told` stop (UPDATE.md §5.4). */
+export const openAgain = (told: boolean): void => ipc?.postMessage(told ? "utold" : "u");
 
 /** The person asks for the engine again; false: the window did not start one. */
 export const startEngine = (): Promise<boolean> =>

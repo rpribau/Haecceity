@@ -1,6 +1,5 @@
 //! T131 (test-DA8): the security round of the desktop app, what needs no window.
 
-use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
 use std::time::Duration;
 
@@ -24,7 +23,7 @@ fn t131_004_what_the_shells_files_print_cannot_stand_for_the_environment() {
     )
     .unwrap();
     let shell = folder.path().join("shell");
-    std::fs::write(
+    hae_testkit::write_program(
         &shell,
         format!(
             "#!/bin/sh\ncat '{}'\n/bin/sh -c \"$4\"\n",
@@ -32,7 +31,6 @@ fn t131_004_what_the_shells_files_print_cannot_stand_for_the_environment() {
         ),
     )
     .unwrap();
-    std::fs::set_permissions(&shell, std::fs::Permissions::from_mode(0o755)).unwrap();
     let env = shell::ask(&shell, program, Duration::from_secs(60)).expect("an environment");
     let names: Vec<_> = env.iter().map(|(name, _)| name.to_string_lossy()).collect();
     assert!(

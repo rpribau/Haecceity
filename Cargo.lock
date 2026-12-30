@@ -2402,6 +2402,7 @@ dependencies = [
  "hae-serve",
  "hae-skills",
  "hae-team",
+ "hae-testkit",
  "hae-tools",
  "hae-tui",
  "hae-web",
@@ -2448,6 +2449,7 @@ dependencies = [
  "gtk",
  "hae-config",
  "hae-protocol",
+ "hae-testkit",
  "muda",
  "nix 0.31.3",
  "objc2",
@@ -2469,6 +2471,7 @@ version = "0.3.2-dev"
 dependencies = [
  "base64 0.22.1",
  "hae-protocol",
+ "hae-testkit",
  "jsonc-parser",
  "nix 0.31.3",
  "process-wrap",
@@ -2504,6 +2507,7 @@ dependencies = [
  "hae-provider",
  "hae-skills",
  "hae-team",
+ "hae-testkit",
  "hae-tools",
  "hae-web",
  "ignore",
@@ -2527,6 +2531,7 @@ version = "0.3.2-dev"
 dependencies = [
  "axum",
  "base64 0.22.1",
+ "hae-testkit",
  "http-body-util",
  "hyper",
  "hyper-util",
@@ -2603,6 +2608,7 @@ dependencies = [
  "hae-protocol",
  "hae-provider",
  "hae-team",
+ "hae-testkit",
  "hae-tools",
  "hae-web",
  "reqwest",
@@ -2655,6 +2661,7 @@ dependencies = [
  "globset",
  "hae-config",
  "hae-protocol",
+ "hae-testkit",
  "ignore",
  "insta",
  "jsonc-parser",
@@ -2713,6 +2720,7 @@ dependencies = [
  "hae-net",
  "hae-protocol",
  "hae-provider",
+ "hae-testkit",
  "hae-tools",
  "hae-web",
  "http-body-util",
@@ -2792,6 +2800,7 @@ dependencies = [
  "getrandom 0.3.4",
  "hae-config",
  "hae-protocol",
+ "hae-testkit",
  "httpdate",
  "insta",
  "process-wrap",
@@ -2894,6 +2903,7 @@ dependencies = [
  "hae-knowledge",
  "hae-protocol",
  "hae-skills",
+ "hae-testkit",
  "insta",
  "pretty_assertions",
  "regex",
@@ -2905,6 +2915,13 @@ dependencies = [
  "thiserror 2.0.21",
  "tracing",
  "uuid",
+]
+
+[[package]]
+name = "hae-testkit"
+version = "0.3.2-dev"
+dependencies = [
+ "tempfile",
 ]
 
 [[package]]

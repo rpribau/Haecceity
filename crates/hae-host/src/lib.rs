@@ -11,6 +11,7 @@ pub mod doctor;
 pub mod settings;
 pub mod setup;
 pub mod start_notice;
+pub mod update;
 
 pub use hae_core::home_warning;
 use std::collections::BTreeMap;
@@ -925,12 +926,7 @@ mod tests {
             ])
         };
         let claude = dir.path().join("claude");
-        std::fs::write(&claude, "#!/bin/sh\n").unwrap();
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            std::fs::set_permissions(&claude, std::fs::Permissions::from_mode(0o755)).unwrap();
-        }
+        hae_testkit::write_program(&claude, "#!/bin/sh\n").unwrap();
         let rows = claude_choices(&env(dir.path()), None);
         assert_eq!(rows.len(), 11);
         // T105-002: the 5.6 models are listed, with their 1M window.

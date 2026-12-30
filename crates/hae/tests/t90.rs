@@ -1888,9 +1888,7 @@ async fn t90_the_start_up_lines_name_a_program_behind_other_launchers() {
     let p = Project::new();
     let bin = home(&p).join("bin");
     std::fs::create_dir_all(&bin).unwrap();
-    std::fs::write(bin.join("t90-fmt"), "#!/bin/sh\ntrue\n").unwrap();
-    use std::os::unix::fs::PermissionsExt;
-    std::fs::set_permissions(bin.join("t90-fmt"), std::fs::Permissions::from_mode(0o755)).unwrap();
+    hae_testkit::write_program(&bin.join("t90-fmt"), "#!/bin/sh\ntrue\n").unwrap();
     let server = MockNvidia::start(vec![answer("done"), answer("done")]).await;
     let mut hooks = vec![
         ("t90exec", "exec t90-fmt --check"),

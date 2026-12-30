@@ -27,10 +27,9 @@ fn within(what: &dyn Fn() -> bool, limit: Duration) -> bool {
 
 fn executable(path: &Path, body: &str) {
     std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-    std::fs::write(path, body).unwrap();
-    std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755)).unwrap();
+    hae_testkit::write_program(path, body).unwrap();
     // macOS checks a new program at its first run, for seconds on a busy machine.
-    let _ = Command::new(path).arg("--first-run").output();
+    let _ = hae_testkit::start(|| Command::new(path).arg("--first-run").output());
 }
 
 // ---------------------------------------------------------------------------------------------

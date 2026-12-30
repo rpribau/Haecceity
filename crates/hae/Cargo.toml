@@ -43,6 +43,8 @@ tracing-subscriber.workspace = true
 nix = { version = "0.31", features = ["user", "process", "signal"] }
 
 [dev-dependencies]
+# T139-001: the one way the tests write a program and start it
+hae-testkit = { path = "../hae-testkit" }
 assert_cmd.workspace = true
 futures.workspace = true
 portable-pty.workspace = true

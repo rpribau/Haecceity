@@ -440,6 +440,7 @@ async fn t54b_person_verbs_refuse_under_a_session() {
         &["key", "remove", "nvidia"],
         &["doctor"],
         &["models"],
+        &["update"],
         &["app"],
         &["serve", "--app"],
         // CH3: a past chat's turn in full.

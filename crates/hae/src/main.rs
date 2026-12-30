@@ -58,6 +58,7 @@ mod launch;
 mod mcp_cmd;
 mod setup_cmd;
 mod team_cmd;
+mod update_cmd;
 mod web_cmd;
 
 use clap::{Parser, Subcommand, ValueEnum};
@@ -84,18 +85,32 @@ static LONG_VERSION: LazyLock<String> = LazyLock::new(|| {
         "{}\n{}\n{}\n{LICENCE_LINE}",
         env!("CARGO_PKG_VERSION"),
         hae_core::commands::version_lines(),
-        web_version_line(include_str!("../../hae-serve/web/BUILD.json"))
-    )
+        web_version_line()
+    ) + &update_line()
 });
 
-/// `web UI <first 12 of the bundle's sources_sha256> (alpha), wire N` (UI.md §7), from the
-/// embedded bundle's `BUILD.json`.
-fn web_version_line(build_json: &str) -> String {
-    let build: serde_json::Value = serde_json::from_str(build_json).unwrap_or_default();
-    let sources = build["sources_sha256"].as_str().unwrap_or("unknown");
+/// UPDATE.md §8: the last line of `hae --version` when a newer version is known, from the stamp. This text is made at every
+/// start of every command, which must not read the stamp for it.
+fn update_line() -> String {
+    if !std::env::args_os().any(|a| a == "--version") {
+        return String::new();
+    }
+    let on = || {
+        std::env::current_dir()
+            .ok()
+            .and_then(|cwd| hae_host::load_config(cwd, None, None, None).ok())
+            .is_some_and(|(_, loaded)| loaded.config.update.check)
+    };
+    hae_config::state_dir()
+        .and_then(|state| hae_host::update::version_line(&state, on))
+        .map_or_else(String::new, |line| format!("\n{line}"))
+}
+
+/// `web UI <first 12 of the bundle's sources_sha256> (alpha), wire N` (UI.md §7).
+fn web_version_line() -> String {
     format!(
         "web UI {} (alpha), wire {}",
-        sources.get(..12).unwrap_or(sources),
+        hae_serve::http::web_ui(),
         hae_protocol::wire::WIRE_VERSION
     )
 }
@@ -307,6 +322,13 @@ enum Command {
         #[arg(long, default_value_t = 4, value_parser = clap::value_parser!(u32).range(1..=16))]
         max_sessions: u32,
     },
+    /// Update Haecceity to the newest release: runs that release's own installer, which verifies the
+    /// download, for the folder this program is in. Nothing that runs is stopped.
+    Update {
+        /// Only say whether a newer version is out.
+        #[arg(long)]
+        check: bool,
+    },
     /// Open this folder's project in the desktop app, and give the prompt back.
     App,
     /// Internal: extract a PDF's text from stdin in this child process (web engine [A16]).
@@ -508,6 +530,7 @@ async fn start() -> ExitCode {
                 | Command::Key { .. }
                 | Command::Doctor
                 | Command::Models { .. }
+                | Command::Update { .. }
         )
     ) && let Some(verb) = hae_core::person_verb(&std::env::args().skip(1).collect::<Vec<_>>())
         && let Err(e) = knowledge_cmd::refuse_under_session(&verb)
@@ -701,6 +724,10 @@ async fn run(cli: Cli) -> Result<ExitCode> {
     }
     if let Some(Command::Skills { command }) = cli.command {
         return hae_skills::run(command, hae_config::data_dir().as_deref()).await;
+    }
+    if let Some(Command::Update { check }) = cli.command {
+        // No config: a file that does not load must not keep the person from an update.
+        return update_cmd::run(check).await;
     }
     if let Some(Command::Trace { command }) = cli.command {
         return match command {
@@ -915,6 +942,7 @@ async fn run(cli: Cli) -> Result<ExitCode> {
             | Command::Skills { .. }
             | Command::Doctor
             | Command::App
+            | Command::Update { .. }
             | Command::PdfExtract,
         ) => {
             unreachable!("dispatched before loading the config")
@@ -1054,6 +1082,14 @@ async fn run(cli: Cli) -> Result<ExitCode> {
                 let tui = hae_config::settings_log::Viewer::Tui;
                 for line in hae_host::start_notice::say_once(dir, tui) {
                     state.startup_notice(&line);
+                }
+                // UPDATE.md §8, U5: what is known, then the question behind the first frame.
+                let check = host.loaded().config.update.check;
+                if let Some(updates) = hae_host::update::Updates::here(dir, check) {
+                    for line in updates.start_lines() {
+                        state.startup_notice(&line);
+                    }
+                    tokio::spawn(async move { updates.check_daily().await });
                 }
             }
             let result = hae_tui::run_with_state(state, ops.clone(), events).await;

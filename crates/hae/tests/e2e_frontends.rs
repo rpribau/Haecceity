@@ -480,7 +480,7 @@ async fn a_local_server_only_after_look_and_claude_only_after_its_check() {
     std::fs::create_dir_all(&bin).unwrap();
     let marker = p.home.path().join("claude-started");
     let fake = bin.join("claude");
-    std::fs::write(
+    hae_testkit::write_program(
         &fake,
         format!(
             "#!/bin/sh\necho started >> '{}'\necho '{{\"loggedIn\": true}}'\n",
@@ -488,7 +488,6 @@ async fn a_local_server_only_after_look_and_claude_only_after_its_check() {
         ),
     )
     .unwrap();
-    std::fs::set_permissions(&fake, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
     let fake_path = fake.display().to_string();
     let cfg = json!({"providers": {"ollama": {"base_url": local.url()}}});
     let status = tokio::task::block_in_place(|| {

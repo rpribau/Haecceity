@@ -7,6 +7,7 @@ import type { AgentEvent, Message, Verdict } from "../src/gen";
 import { bashAsk, capabilities, planAsk, questionAsk, waitingOn } from "./ask-fixtures";
 import { attachOptions, give, proposing, shot, snippetAsk, snippetFixture } from "./attach-fixtures";
 import { installMockWire, MOCK_DEFAULTS, type MockWireOptions } from "./mock-wire";
+import { aboutOptions, BUILD } from "./about-build";
 import { settingsOptions } from "./settings-fixtures";
 import { st6rOptions } from "./settings-st6r-fixtures";
 import { batchAsking, batchHistory, batchLimited, batchRunning } from "./batch-fixtures";
@@ -388,6 +389,16 @@ const SCENES: Record<string, Scene> = {
     },
     ready: async (page) => expect(page.locator('[data-row="mcp_catalog.enabled"]').getByRole("switch")).toBeVisible(),
   },
+  "settings-about": {
+    options: aboutOptions(BUILD),
+    act: async (page) => {
+      await command(page, "/config");
+      await page.getByRole("navigation", { name: "Settings" }).getByRole("button", { name: "About", exact: true }).click();
+      await page.evaluate(() => (document.activeElement as HTMLElement | null)?.blur());
+      await page.mouse.move(0, 0);
+    },
+    ready: async (page) => expect(page.getByRole("link", { name: "Documentation" })).toBeVisible(),
+  },
   "settings-server": {
     options: settingsOptions,
     act: async (page) => {
@@ -735,7 +746,7 @@ function rewindScenes(): Record<string, Scene> {
 const WIDTHS: [number, number, string[]][] = [
   [1440, 900, Object.keys(SCENES).filter((n) => n !== "sheet")],
   [820, 900, ["empty", "done", "permission", "plan", "question", "trust", "evidence", "nokey"]],
-  [390, 844, ["empty", "palette", "sheet", "streaming", "unpaired", "permission", "plan", "question", "trust", "settings-overview", "settings-providers", "settings-model-sheet", "settings-knowledge", "settings-confirm", "settings-web", "settings-memory", "settings-terminal", "settings-knowledge-ask", "settings-connections", "settings-server", "settings-add-program", "evidence", "nokey", "knowledge", "team-board", ...Object.keys(SCENES).filter((n) => /^(subagent-|attach-|rewind-|steer$|queue-edit$|chat-rename$)/.test(n))]],
+  [390, 844, ["empty", "palette", "sheet", "streaming", "unpaired", "permission", "plan", "question", "trust", "settings-overview", "settings-providers", "settings-model-sheet", "settings-knowledge", "settings-confirm", "settings-web", "settings-memory", "settings-terminal", "settings-knowledge-ask", "settings-connections", "settings-about", "settings-server", "settings-add-program", "evidence", "nokey", "knowledge", "team-board", ...Object.keys(SCENES).filter((n) => /^(subagent-|attach-|rewind-|steer$|queue-edit$|chat-rename$)/.test(n))]],
 ];
 
 for (const scheme of ["dark", "light"] as const) {

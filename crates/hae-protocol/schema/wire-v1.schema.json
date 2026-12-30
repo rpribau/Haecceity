@@ -192,6 +192,10 @@
     "team/export": {
       "params": "#/$defs/TeamExportParams",
       "result": "#/$defs/TeamExportResult"
+    },
+    "update/start": {
+      "params": "#/$defs/Empty",
+      "result": "#/$defs/UpdateStartResult"
     }
   },
   "x-notifications": {
@@ -224,6 +228,9 @@
     },
     "terminal/detached": {
       "params": "#/$defs/TerminalIdParams"
+    },
+    "update/ended": {
+      "params": "#/$defs/UpdateEndedParams"
     }
   },
   "oneOf": [
@@ -2668,6 +2675,24 @@
             }
           ],
           "description": "0.3.2: this connection may open terminals. Absent: an older host, `terminal.enabled: false`,\na connection that is not a page a person drives, or a host that cannot keep the agent's\ncommands away from a terminal. The page then shows no terminal anywhere."
+        },
+        "web_ui": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "0.3.2: the build of the web UI inside this `hae`, as `hae --version` prints it (12 hex).\nSettings › About compares the page's own with it. Absent: an older host, or stdio."
+        },
+        "update": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/UpdateInfo"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "0.3.2 (UPDATE.md §7.1): what is known of a newer version. Absent: an older host, a program\nthat is no release, a connection that is not a person's, or the check is off."
         }
       },
       "required": [
@@ -8411,6 +8436,96 @@
         }
       ],
       "description": "Why a turn ended."
+    },
+    "UpdateEndedParams": {
+      "type": "object",
+      "properties": {
+        "ok": {
+          "type": "boolean",
+          "description": "The new program is in its place and answers its version."
+        },
+        "version": {
+          "type": "string"
+        },
+        "lines": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "The installer's last lines, at most 20, through `visible()`."
+        }
+      },
+      "required": [
+        "ok",
+        "version",
+        "lines"
+      ],
+      "description": "`update/ended`: how the update ended."
+    },
+    "UpdateInfo": {
+      "type": "object",
+      "properties": {
+        "latest": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "A newer published version, three numbers. `None`: none is known, which is not \"this is the\nnewest one\"; never an error."
+        },
+        "install": {
+          "type": "boolean",
+          "description": "`update/start` works here: the desktop app's connection. A browser's page says `hae update`."
+        },
+        "tell": {
+          "type": "boolean",
+          "description": "The sentence of the first start was not said to this person yet; it counts as said now."
+        }
+      },
+      "required": [
+        "install",
+        "tell"
+      ],
+      "description": "What this `hae` knows of a newer version, asked once a day and kept (UPDATE.md §7.1)."
+    },
+    "UpdateRefusal": {
+      "oneOf": [
+        {
+          "type": "string",
+          "enum": [
+            "not_a_release",
+            "up_to_date",
+            "could_not_check"
+          ]
+        },
+        {
+          "type": "string",
+          "const": "not_a_person",
+          "description": "Not the desktop app's window: a browser, stdio, or a connection that is not a person's."
+        },
+        {
+          "type": "string",
+          "const": "restart",
+          "description": "The program was already replaced under this engine."
+        },
+        {
+          "type": "string",
+          "const": "running",
+          "description": "Another program checks or installs."
+        }
+      ],
+      "description": "`data.reason` of the -32009 error `update/start` is refused with."
+    },
+    "UpdateStartResult": {
+      "type": "object",
+      "properties": {
+        "version": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "version"
+      ],
+      "description": "`update/start` (no params): the installer of this version runs."
     },
     "Usage": {
       "type": "object",

@@ -28,6 +28,7 @@ pub(crate) async fn run(cwd: PathBuf, model: Option<&str>) -> ExitCode {
     let mut rows: Vec<SetupCheck> = Vec::new();
     let mut secrets = Vec::new();
     let mut keys_in_env = Vec::new();
+    let mut check_updates = true;
 
     match hae_host::load_config(cwd, model, None, None) {
         Err(e) => {
@@ -36,6 +37,7 @@ pub(crate) async fn run(cwd: PathBuf, model: Option<&str>) -> ExitCode {
         }
         Result::Ok((options, loaded)) => {
             hae_core::isolation::set_for_process(Some(&loaded.config.isolation));
+            check_updates = loaded.config.update.check;
             keys_in_env = doctor::keys_in_env(&loaded, &options.env);
             secrets = hae_core::commands::secrets_of(&loaded);
             rows.extend(doctor::config_rows(&loaded));
@@ -59,7 +61,7 @@ pub(crate) async fn run(cwd: PathBuf, model: Option<&str>) -> ExitCode {
         fix: fix.map(str::to_owned),
     };
     rows.push(if hae_serve::http::embedded("index.html") {
-        let line = crate::web_version_line(include_str!("../../hae-serve/web/BUILD.json"));
+        let line = crate::web_version_line();
         web(Ok, line, None)
     } else {
         web(
@@ -67,6 +69,25 @@ pub(crate) async fn run(cwd: PathBuf, model: Option<&str>) -> ExitCode {
             "not embedded".into(),
             Some("rebuild with ui/tools/build.sh"),
         )
+    });
+    // UPDATE.md §8: from the stamp, never a question. The release workflow reads this row.
+    let updates = hae_config::state_dir()
+        .and_then(|state| hae_host::update::Updates::here(&state, check_updates));
+    // T140-002: a desktop app an update left behind comes first.
+    let behind = match &updates {
+        Some(u) => (u.app_behind().await).map(|app| crate::update_cmd::left_behind(u, &app)),
+        None => None,
+    };
+    rows.push(SetupCheck {
+        level: if behind.is_some() { Warn } else { Ok },
+        what: "update".into(),
+        fix: behind.is_some().then(|| "run hae update".to_owned()),
+        detail: behind.unwrap_or_else(|| {
+            updates.map_or_else(
+                || "this build does not check (built from source)".to_owned(),
+                |u| u.doctor(),
+            )
+        }),
     });
 
     let mut failed = 0;

@@ -124,6 +124,8 @@ function terminalFrame(): Plugin {
 export default defineConfig({
   root,
   base: "/",
+  // The page names its own build in Settings › About, as `hae --version` does.
+  define: { __WEB_UI__: JSON.stringify(sourcesSha256().slice(0, 12)) },
   plugins: [react(), buildInfo(), licences(), terminalFrame()],
   resolve: {
     // micromark's browser entity decoder writes `innerHTML` on a detached element; the table-based one does not

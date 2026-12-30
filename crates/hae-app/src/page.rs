@@ -84,6 +84,9 @@ pub enum Said {
     Running(Running),
     /// `tdark`, `tlight`, `tsystem`: keep the theme.
     Theme(Theme),
+    /// `u`, `utold`: a new version is installed. The window looks for itself (`again.rs`). `told`: the
+    /// person just said yes to a question that names the turns running in this window.
+    Installed { told: bool },
 }
 
 impl Said {
@@ -101,6 +104,11 @@ impl Said {
                     waiting: v["waiting"].as_bool()?,
                 }))
             }
+            "u" => match rest {
+                "" => Some(Self::Installed { told: false }),
+                "told" => Some(Self::Installed { told: true }),
+                _ => None,
+            },
             "t" => Theme::read(rest).map(Self::Theme),
             _ => None,
         }

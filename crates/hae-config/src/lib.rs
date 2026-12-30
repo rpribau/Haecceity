@@ -52,8 +52,8 @@ pub use schema::{
     LearnConfig, LspConfig, LspServerConfig, McpCatalogConfig, McpOAuthConfig, McpServerConfig,
     McpServerOptions, ModelOverride, Offer, OnOff, PermissionConfig, PluginsConfig, ProviderConfig,
     ProviderEntry, SkillsConfig, SubagentsConfig, TeamChatsConfig, TeamConfig, TerminalConfig,
-    ToolOutputConfig, TuiConfig, UiConfig, VerifyConfig, default_rules, guarded_read, read_rules,
-    wildcard_match,
+    ToolOutputConfig, TuiConfig, UiConfig, UpdateConfig, VerifyConfig, default_rules, guarded_read,
+    read_rules, wildcard_match,
 };
 pub use skills::{
     INSTALLED_STATUS, InstalledSkill, MAX_SKILLS, SkillInfo, discover_skills, read_skill_dir,

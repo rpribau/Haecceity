@@ -1575,9 +1575,7 @@ mod set_b {
         }
 
         pub fn script(&self, at: &Path, text: &str) {
-            use std::os::unix::fs::PermissionsExt;
-            std::fs::write(at, text).unwrap();
-            std::fs::set_permissions(at, std::fs::Permissions::from_mode(0o755)).unwrap();
+            hae_testkit::write_program(at, text).unwrap();
         }
 
         pub fn leak(&self, name: &str) -> String {
@@ -1739,8 +1737,8 @@ mod set_b {
         let ro = b.root.join("ro");
         std::fs::create_dir_all(&ro).unwrap();
         let prog = ro.join("t91-ro");
-        std::fs::copy(&b.shim, &prog).unwrap();
-        std::fs::set_permissions(&prog, std::fs::Permissions::from_mode(0o555)).unwrap();
+        let shim = std::fs::read(&b.shim).unwrap();
+        hae_testkit::write_program_mode(&prog, shim, 0o555).unwrap();
         std::fs::set_permissions(&ro, std::fs::Permissions::from_mode(0o555)).unwrap();
         // kept/t91-chain -> kept/t91-mid -> /bin/cat
         symlink("/bin/cat", b.kept.join("t91-mid")).unwrap();
