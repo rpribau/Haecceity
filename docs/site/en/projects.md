@@ -14,7 +14,7 @@ The folder goes to the top of the list, and a new chat opens in it. When the fol
 
 Opening a folder does not approve what is in it. [Code the project brings](project-code.md) waits for you as always.
 
-Some folders cannot be a project: your home folder and the ones above it, folders with your keys such as `~/.ssh` and those that hold one, your browsers' folders and Haecceity's own.
+Some folders cannot be a project: your home folder and the ones above it, folders with your keys such as `~/.ssh` and those that hold one (also the folders your shell reads at start, and those of messengers and wallets), your browsers' folders and Haecceity's own.
 
 ## Choose a folder in a browser
 

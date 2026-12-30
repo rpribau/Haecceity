@@ -14,7 +14,7 @@ La carpeta queda al principio de la lista y se abre un chat nuevo en ella. Si la
 
 Abrir una carpeta no aprueba lo que contiene. [El código que trae el proyecto](project-code.md) te espera como siempre.
 
-Algunas carpetas no pueden ser un proyecto: tu carpeta personal y las que la contienen, las carpetas con tus claves como `~/.ssh` y las que tienen una adentro, las de tus navegadores y las de Haecceity.
+Algunas carpetas no pueden ser un proyecto: tu carpeta personal y las que la contienen, las carpetas con tus claves como `~/.ssh` y las que tienen una adentro (también las que tu shell lee al empezar y las de mensajeros y carteras), las de tus navegadores y las de Haecceity.
 
 ## Elige una carpeta en un navegador
 

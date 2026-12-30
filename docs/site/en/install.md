@@ -8,7 +8,7 @@ curl --proto '=https' --tlsv1.2 -fsSL https://raw.githubusercontent.com/rpribau/
 
 It downloads the build for your computer, checks its SHA-256 sum against the one published with the release, and puts `hae` in `~/.local/bin`. It does not use `sudo` and does not edit your shell's files. It needs `curl` and `tar` in the system's folders: it takes no tool from your own folders, from snap or from Homebrew.
 
-On macOS it also installs the desktop app, as `Haecceity` in the Applications folder of your home (`~/Applications`). Linux has no desktop app yet.
+On macOS it also installs the desktop app, as `Haecceity` in the Applications folder of your home (`~/Applications`). On Linux it installs it too, as a [preview](desktop-app.md#on-linux-a-preview) (CI under X11 only, Wayland untested, not tried by a person), with an entry in your applications menu.
 
 Then check it:
 

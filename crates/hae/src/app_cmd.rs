@@ -16,14 +16,10 @@ pub fn run(folder: &Path, mode: Option<&str>) -> ExitCode {
     let program = match program {
         Ok(program) if program.is_file() => program,
         _ => {
-            // Linux: until a release has the window ([D8]; the comment in release.yml says when).
-            let why = if cfg!(target_os = "linux") {
-                "The desktop app is not on Linux yet: use `hae serve --open`"
-            } else {
-                "the desktop app is not installed beside `hae`: run the install line again, \
+            eprintln!(
+                "hae: the desktop app is not installed beside `hae`: run the install line again, \
                  or use `hae serve --open`"
-            };
-            eprintln!("hae: {why}");
+            );
             return ExitCode::FAILURE;
         }
     };

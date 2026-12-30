@@ -1,6 +1,6 @@
 # La app de escritorio
 
-La app es [la página](page.md) en su propia ventana. No tiene enlace ni puerto. Solo existe para macOS.
+La app es [la página](page.md) en su propia ventana. No tiene enlace ni puerto. Existe para macOS y, como [versión preliminar, para Linux](#en-linux-versión-preliminar).
 
 La [línea de instalación](install.md) la pone en `~/Applications`. Ábrela desde ahí y escribe: empieza con un chat nuevo y no te pide ninguna carpeta. Para abrirla en un proyecto, ejecuta esto en su carpeta:
 
@@ -42,4 +42,14 @@ Cuando la abres desde su ícono, la app no viene de una terminal. Por eso le pid
 - No está firmada por Apple. Después de una actualización, macOS puede volver a pedirte acceso a Documentos, Escritorio o Descargas.
 - Si la sacas de `~/Applications`, ni **Update** ni la línea de instalación la renuevan, y al desinstalar no se quita.
 
-En Linux, `hae app` te dice que uses `hae serve --open`.
+## En Linux: versión preliminar
+
+La app se compila y pasa una prueba básica en CI solo bajo X11. Wayland no se ha probado, y ninguna persona la ha usado todavía. Puede que no funcione en tu computadora; `hae serve --open` hace el mismo trabajo en un navegador.
+
+La línea de instalación la pone en tu menú de aplicaciones como `Haecceity`. Necesita WebKitGTK 4.1:
+
+```sh
+sudo apt install libwebkit2gtk-4.1-0   # Ubuntu y Debian
+```
+
+La barra de menús está arriba de cada ventana, y los atajos usan Ctrl en vez de ⌘.

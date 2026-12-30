@@ -37,7 +37,8 @@ Environment:
   HAE_NO_APP=1      leave the desktop app out (and remove the one this script installed), for servers
 
 Supported: macOS (arm64, x86_64) and Linux with glibc (x86_64, aarch64).
-The desktop app is ~/Applications/Haecceity.app on macOS and an entry of the applications menu on Linux.
+The desktop app is ~/Applications/Haecceity.app on macOS and on Linux (a preview, not tried by a person) an entry of the
+applications menu.
 Nothing is installed with sudo and no shell profile is edited.
 EOF
 }
@@ -198,6 +199,7 @@ install_menu_entry() {
         esac
     done <"$1/haecceity.desktop" >"$TMP/entry" && place "$TMP/entry" "$entry" 644 || return 1
     say "installed $entry"
+    say "the desktop app on Linux is a preview: built and smoke-tested on CI under X11 only, Wayland untested, not yet tried by a person"
 }
 
 uninstall() {

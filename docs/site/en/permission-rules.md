@@ -78,6 +78,7 @@ With this rule the agent can read those files and every command can too. What a 
 ## Side effects to know
 
 - "For this chat" is not offered for your home folder, a folder above it, a folder of keys or one that holds it, or a folder with `*`, `?` or `\` in its name. A rule of yours for `external_directory` still opens them.
+- Looking into a hidden folder of your home, such as `~/.cargo`, asks each time too. A rule of yours for `external_directory` opens it.
 - A pattern with a relative path counts from the project. In [a chat with no folder](no-folder.md) it never applies: write the full path.
 - With `"edit": "ask"`, Haecceity keeps no copy of the files it changes, so [going back](go-back.md) cannot restore them.
 - A `deny` on a command is about its words. `"rm *": "deny"` does not stop a script that deletes files.

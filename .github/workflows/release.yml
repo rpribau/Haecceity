@@ -49,6 +49,8 @@ jobs:
             echo "Install: \`curl --proto '=https' --tlsv1.2 -fsSL https://raw.githubusercontent.com/$GH_REPO/$TAG/install.sh | ${pin}sh\`"
             echo
             echo "On macOS the same line installs the desktop app, which is not signed by Apple: use the line, not a download with a browser."
+            echo
+            echo "On Linux the same line also installs the desktop app as a preview: built and smoke-tested on CI under X11 only, Wayland untested, not yet tried by a person. \`HAE_NO_APP=1\` leaves it out."
           } >> notes.md
       - name: Create the draft release
         run: |
@@ -61,14 +63,13 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # `app`: what builds the desktop app. Linux has none until the smoke test of its window passes; then the two
-        # lines get `app: "-p hae-app --features hae-app/window"`, and the step that installs WebKitGTK runs.
-        # Then crates/hae/src/app_cmd.rs drops its Linux sentence ("not on Linux yet") for the other one.
+        # `app`: what builds the desktop app. On Linux it is behind the feature `window` (WebKitGTK) and is a preview:
+        # CI builds and smoke-tests it under X11 only.
         include:
           - { os: macos-15, target: aarch64-apple-darwin, app: "-p hae-app" }
           - { os: macos-15-intel, target: x86_64-apple-darwin, app: "-p hae-app" }
-          - { os: ubuntu-22.04, target: x86_64-unknown-linux-gnu }
-          - { os: ubuntu-22.04-arm, target: aarch64-unknown-linux-gnu }
+          - { os: ubuntu-22.04, target: x86_64-unknown-linux-gnu, app: "-p hae-app --features hae-app/window" }
+          - { os: ubuntu-22.04-arm, target: aarch64-unknown-linux-gnu, app: "-p hae-app --features hae-app/window" }
     runs-on: ${{ matrix.os }}
     env:
       CARGO_PROFILE_RELEASE_STRIP: symbols

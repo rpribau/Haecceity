@@ -1,6 +1,6 @@
 # The desktop app
 
-The app is [the page](page.md) in a window of its own. It has no link and no port. It exists for macOS only.
+The app is [the page](page.md) in a window of its own. It has no link and no port. It exists for macOS, and as a [preview on Linux](#on-linux-a-preview).
 
 The [install line](install.md) puts it in `~/Applications`. Open it from there and write: it starts with a new chat and asks for no folder. To open it on a project, run this in the project's folder:
 
@@ -42,4 +42,14 @@ Opened from its icon, the app does not come from a terminal, so it asks your log
 - It is not signed by Apple. After an update macOS may ask again for access to Documents, Desktop or Downloads.
 - If you move it out of `~/Applications`, neither **Update** nor the install line renews it, and uninstalling does not remove it.
 
-On Linux, `hae app` tells you to use `hae serve --open`.
+## On Linux: a preview
+
+The app is built and smoke-tested on CI under X11 only. Wayland is untested, and no person has tried it yet. It may not work on your computer; `hae serve --open` does the same work in a browser.
+
+The install line puts it in your applications menu as `Haecceity`. It needs WebKitGTK 4.1:
+
+```sh
+sudo apt install libwebkit2gtk-4.1-0   # Ubuntu and Debian
+```
+
+The menu bar is at the top of each window, and the shortcuts use Ctrl instead of ⌘.

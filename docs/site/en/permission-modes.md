@@ -77,7 +77,7 @@ These ask in every mode except yolo:
 - a command that feeds code to an interpreter, such as `cat <<EOF | sh`, or whose shell syntax Haecceity cannot read
 - a web address that did not come from a search or from a page the agent read, and that could carry your data out
 - loading a skill you installed from somewhere else
-- changing a file in a folder of keys, such as `~/.ssh`, or a file your shell runs when it starts, such as `~/.zshrc`. "For this chat" is not offered for it.
+- changing a file in a folder of keys, such as `~/.ssh`, a file your shell runs when it starts, such as `~/.zshrc`, or anything under a file or folder of your home whose name starts with a dot, such as `~/.config`. You see the lines of the change, and "for this chat" is not offered. A project that itself lies under a hidden folder works normally inside itself.
 
 These ask in every mode, yolo included:
 

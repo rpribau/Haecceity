@@ -49,7 +49,11 @@ picks a version, `HAE_INSTALL_DIR` another folder, `--uninstall` removes what it
 
 On macOS, from 0.3.2 on, it also installs the **desktop app**, `Haecceity` in the Applications folder of your home
 (`~/Applications`); put `HAE_NO_APP=1` before `sh` to leave it out. The app is not signed by Apple, so this line is the only
-way to get it: there is no app to download with a browser. Linux has no desktop app yet.
+way to get it: there is no app to download with a browser.
+
+On Linux, from 0.3.2 on, the same line also installs the desktop app as a **preview**: it is built and smoke-tested on CI
+under X11 only, Wayland is untested, and no person has tried it yet. It needs WebKitGTK 4.1
+(`libwebkit2gtk-4.1-0` on Ubuntu and Debian); `hae` itself does not. `HAE_NO_APP=1` leaves it out.
 
 **0.3.1 is the stable release**, and it is what the line above installs. To update from an earlier version, 0.3.0 or a
 0.3.1 pre-release, run the same line again: it replaces `hae` and leaves your settings, keys and sessions as they are. Quit the

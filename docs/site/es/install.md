@@ -8,7 +8,7 @@ curl --proto '=https' --tlsv1.2 -fsSL https://raw.githubusercontent.com/rpribau/
 
 Descarga la versión para tu computadora, compara su suma SHA-256 con la que se publicó y pone `hae` en `~/.local/bin`. No usa `sudo` ni modifica los archivos de tu shell. Necesita `curl` y `tar` en las carpetas del sistema: no toma herramientas de tus carpetas, de snap ni de Homebrew.
 
-En macOS también instala la app de escritorio, con el nombre `Haecceity`, en la carpeta de aplicaciones de tu usuario (`~/Applications`). En Linux todavía no hay app de escritorio.
+En macOS también instala la app de escritorio, con el nombre `Haecceity`, en la carpeta de aplicaciones de tu usuario (`~/Applications`). En Linux también la instala, como [versión preliminar](desktop-app.md#en-linux-versión-preliminar) (probada en CI solo bajo X11, Wayland sin probar, no la ha usado ninguna persona), con una entrada en tu menú de aplicaciones.
 
 Después compruébalo:
 

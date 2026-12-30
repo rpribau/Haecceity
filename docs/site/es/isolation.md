@@ -14,6 +14,7 @@ Un comando **no puede leer**:
 
 - tus claves de proveedor guardadas, tus sesiones de GitHub, Gitea y servidores MCP, ni la clave de tu equipo
 - tus chats ni los archivos del mapa de conocimiento
+- el resto de las carpetas de datos y de estado de Haecceity (`~/.local/share/hae`, `~/.local/state/hae`): salidas guardadas de herramientas, memoria, registros, aprobaciones. Los archivos de una skill sí se pueden leer
 - los archivos `.env` que no permitiste
 - las carpetas de tus navegadores, con sus sesiones y su historial
 

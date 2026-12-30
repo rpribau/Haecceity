@@ -6,7 +6,7 @@ Cada palabra de esta lista significa una sola cosa en todas las páginas de esta
 |---|---|
 | **agente** | El modelo cuando trabaja en un chat, con sus herramientas, sus instrucciones y sus reglas. Un chat nuevo empieza con el agente `build`. |
 | **aislamiento** | Los límites que el sistema operativo impone a cada comando que ejecuta el agente. |
-| **app** | La app de escritorio en macOS: la página en su propia ventana. |
+| **app** | La app de escritorio en macOS (preliminar en Linux): la página en su propia ventana. |
 | **chat** | Una conversación con el agente, en un proyecto o sin carpeta. Se guarda sobre la marcha y puedes retomarla. |
 | **clave** | El secreto que te da un proveedor para saber quién le pide algo (*key* o *API key*). |
 | **directiva** | Una instrucción que publica quien dirige un equipo. La lee el agente de cada integrante. |

@@ -14,6 +14,7 @@ A command **cannot read**:
 
 - your saved provider keys, your sign-ins to GitHub, Gitea and MCP servers, and your team key
 - your chats and the knowledge map's files
+- the rest of Haecceity's data and state folders (`~/.local/share/hae`, `~/.local/state/hae`): saved tool outputs, memory, logs, approvals. A skill's own files stay readable
 - `.env` files that you did not allow
 - the folders of your browsers, with their sign-ins and history
 

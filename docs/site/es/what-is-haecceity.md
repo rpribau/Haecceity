@@ -10,7 +10,7 @@ El comando es `hae`. El nombre se pronuncia jek-SI-i-ti. El programa está en in
 |---|---|---|
 | Tu terminal | `hae` en la carpeta de un proyecto | Trabajar junto a tu shell y tu editor |
 | Tu navegador | `hae serve --open` | El mapa de conocimiento, el tablero del equipo, los ajustes |
-| Una ventana en macOS | Su ícono, o `hae app` | La misma página que en el navegador, en su propia ventana |
+| Una ventana en macOS (en Linux, preliminar) | Su ícono, o `hae app` | La misma página que en el navegador, en su propia ventana |
 
 Las tres usan el mismo motor, los mismos chats, los mismos ajustes y las mismas reglas. Para scripts está [`hae run`](scripts.md), que recibe un mensaje e imprime una respuesta.
 
@@ -26,7 +26,7 @@ Las tres usan el mismo motor, los mismos chats, los mismos ajustes y las mismas 
 | Sistema | Terminal y página | App de escritorio |
 |---|---|---|
 | macOS, Apple silicon o Intel | Sí | Sí |
-| Linux, x86_64 o aarch64, glibc 2.35 o más reciente | Sí | No |
+| Linux, x86_64 o aarch64, glibc 2.35 o más reciente | Sí | [Preliminar](desktop-app.md#en-linux-versión-preliminar): en CI solo X11, sin probar por una persona |
 | Windows | No | No |
 
 La página se prueba en Chrome con macOS. Nadie ha revisado Firefox, Safari ni otros sistemas.

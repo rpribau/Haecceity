@@ -78,6 +78,7 @@ Con esta regla el agente puede leer esos archivos, y también cualquier comando.
 ## Efectos que conviene conocer
 
 - El permiso para todo el chat no se ofrece para tu carpeta personal, una carpeta que la contiene, una carpeta de claves o que tiene una adentro, ni una carpeta con `*`, `?` o `\` en el nombre. Una regla tuya de `external_directory` sí las abre.
+- Mirar dentro de una carpeta oculta de tu carpeta personal, como `~/.cargo`, también pregunta cada vez. Una regla tuya de `external_directory` la abre.
 - Un patrón con una ruta relativa se cuenta desde el proyecto. En [un chat sin carpeta](no-folder.md) nunca se aplica: escribe la ruta completa.
 - Con `"edit": "ask"`, Haecceity no guarda copia de los archivos que cambia, así que [volver atrás](go-back.md) no puede restaurarlos.
 - Un `deny` sobre un comando se fija en sus palabras. `"rm *": "deny"` no detiene un script que borra archivos.

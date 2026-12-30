@@ -5,7 +5,7 @@ Each word below means one thing on every page of this documentation.
 | Word | Meaning |
 |---|---|
 | **agent** | The model at work in a chat, with its tools, its instructions and its rules. A new chat starts with the agent `build`. |
-| **app** | The desktop app on macOS: the page in a window of its own. |
+| **app** | The desktop app on macOS (a preview on Linux): the page in a window of its own. |
 | **ask** | A question Haecceity puts to you before something runs. You allow it or refuse it. |
 | **card** | One piece of team work on the board. It mirrors an issue or a pull request, or it is a draft. |
 | **chat** | One conversation with the agent, in a project or with no folder. It is saved as you go and you can resume it. |

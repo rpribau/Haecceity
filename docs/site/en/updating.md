@@ -69,7 +69,7 @@ The sum finds a damaged download. It is published in the same place as the build
 - **It never updates by itself.** You type the command or click the button. `hae update` refuses when a command of the agent starts it.
 - **It never installs an older version.**
 - **It never replaces a `hae` you built from source**, with `cargo install` or another way. It never asks about new versions there either. Build the new version the way you built the one you have.
-- **It never adds the desktop app if you do not have it.** That goes for Linux too, which has no app yet: when a version brings it, run the install line once to get it.
+- **It never adds the desktop app if you do not have it.** That goes for Linux too: 0.3.2 is the first version with an app there (a [preview](desktop-app.md#on-linux-a-preview)); if your `hae` has none, run the install line once to get it.
 
 ## Switch the check off
 

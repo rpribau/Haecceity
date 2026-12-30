@@ -77,7 +77,7 @@ Esto pregunta en todos los modos menos en yolo:
 - un comando que le pasa código a un intérprete, como `cat <<EOF | sh`, o cuya sintaxis Haecceity no puede leer
 - una dirección web que no salió de una búsqueda ni de una página que el agente leyó, y que podría llevarse tus datos
 - cargar una skill que instalaste de otro lugar
-- cambiar un archivo de una carpeta de claves, como `~/.ssh`, o un archivo que tu shell ejecuta al empezar, como `~/.zshrc`. Para eso no se ofrece permitirlo todo el chat.
+- cambiar un archivo de una carpeta de claves, como `~/.ssh`, un archivo que tu shell ejecuta al empezar, como `~/.zshrc`, o cualquier cosa dentro de un archivo o carpeta de tu carpeta personal cuyo nombre empieza con punto, como `~/.config`. Ves las líneas del cambio y no se ofrece permitirlo todo el chat. Un proyecto que está dentro de una carpeta oculta trabaja con normalidad dentro de sí mismo.
 
 Esto pregunta en todos los modos, incluido yolo:
 

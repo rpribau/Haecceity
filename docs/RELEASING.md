@@ -115,8 +115,8 @@ that Apple has not checked. Everybody uses the install line.
   the installed app for the person's own and leave it there.
 - The icons are drawn from the mark: `swift -O packaging/icon.swift docs/assets/logo.png packaging`. Do not pack the `.icns` with
   `iconutil`: it makes the file more than twice as heavy, and its 16 and 32 at 1x get a grey tray on macOS 26.
-- Linux archives have no desktop app until its window passes its smoke test there. To add it, give the two Linux lines of
-  the matrix in `release.yml` the `app` value that the comment above them names. `install.sh` then writes the menu entry.
+- From 0.3.2 the Linux archives have the desktop app too, as a preview (CI builds and smoke-tests it under X11 only):
+  `hae-app`, `haecceity.desktop` and `haecceity.png`, from which `install.sh` writes the menu entry.
 
 ## The export, checked on its own
 

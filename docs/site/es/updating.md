@@ -69,7 +69,7 @@ La suma detecta una descarga dañada. Se publica en el mismo lugar que el progra
 - **Nunca se actualiza por su cuenta.** Tú escribes el comando o haces clic en el botón. `hae update` se niega cuando lo inicia un comando del agente.
 - **Nunca instala una versión anterior.**
 - **Nunca reemplaza un `hae` que compilaste desde el código**, con `cargo install` o de otra forma. Ahí tampoco pregunta por versiones nuevas. Compila la nueva igual que compilaste la que tienes.
-- **Nunca agrega la app de escritorio si no la tienes.** Eso vale también para Linux, donde todavía no existe: cuando una versión la traiga, ejecuta una vez la línea de instalación para tenerla.
+- **Nunca agrega la app de escritorio si no la tienes.** Eso vale también para Linux: 0.3.2 es la primera versión con app ahí ([preliminar](desktop-app.md#en-linux-versión-preliminar)); si tu `hae` no la tiene, ejecuta una vez la línea de instalación.
 
 ## Apaga la revisión
 

@@ -5,7 +5,7 @@ All notable changes to Haecceity are recorded here. The format follows
 
 ## [Unreleased]
 
-Haecceity 0.3.2 adds a desktop app on macOS, all your projects in one sidebar, chats that need no folder, a terminal in the web page, files and pictures with a message, steering a running
+Haecceity 0.3.2 adds a desktop app on macOS (a preview on Linux), all your projects in one sidebar, chats that need no folder, a terminal in the web page, files and pictures with a message, steering a running
 turn, going back in a chat, and subagents you can start yourself. It is still alpha: commands, settings and on-disk formats
 may change before 1.0. To install it, or to update from any earlier version, run the install script (the line at the end of these
 notes, and in the README). Read "Changed" first: some things you may use behave differently.
@@ -74,7 +74,7 @@ notes, and in the README). Read "Changed" first: some things you may use behave 
   Pin a project, rename it, put it in your order, or take it off the list with **Undo**. **Go to anything** (⌘K) finds the chats of all of them.
 - **A chat needs no folder.** The app opens on one from its icon, and so does `hae serve` in your home folder. It works from your home folder and asks before it
   looks into a folder, changes a file or runs a command. Only Manual and Plan are there. **Move to a project…**, in the chat's menu, gives it a folder later, once.
-- **Open a folder without typing its path**: with the Mac's own picker in the app, or in a browser with a chooser that shows the folders of the computer Haecceity runs on.
+- **Open a folder without typing its path**: with the system's own picker in the app, or in a browser with a chooser that shows the folders of the computer Haecceity runs on.
   `folders.browse` (Settings › Isolation › Folders in the page) limits the chooser to the folders that have chats.
 - **Your home folder, the folders of your keys and Haecceity's own are never opened as a project** from the page or the app.
 - **Up to four projects work at once**, besides the chats with no folder. One with nothing to do for a minute goes to sleep, and opens again when you open one of its chats.
@@ -82,8 +82,9 @@ notes, and in the README). Read "Changed" first: some things you may use behave 
 
 **Desktop app and terminals**
 
-- **The desktop app** (macOS): the same page in a window of its own, with no port and no pairing. The install line brings it, `hae app` or
-  its icon opens it. Its title bar has the three buttons and no text; the projects and their chats are in the page's sidebar.
+- **The desktop app** (macOS; on Linux a preview): the same page in a window of its own, with no port and no pairing. The install line brings it, `hae app` or
+  its icon opens it. On macOS its title bar has the three buttons and no text; the projects and their chats are in the page's sidebar.
+- **On Linux the app is a preview**: built and smoke-tested on CI under X11 only, Wayland untested, not yet tried by a person. The install line puts it in the applications menu; it needs WebKitGTK 4.1, which `hae` does not.
 - **New Window** is a second view of the same projects and chats. Closing a window that is not the last stops nothing, and **Reload** no longer
   stops what runs. The question before the app closes names the projects at work.
 - **A terminal under the chat** on the page and in the app: a real shell of your account, up to eight in tabs. The terminal icon in the
@@ -161,7 +162,7 @@ notes, and in the README). Read "Changed" first: some things you may use behave 
 What you may have to do something about:
 
 - **Before you update: a `~/.local/bin/hae` that is a link you made yourself stops the install line.** Remove the link and run the line again.
-- **The install line also installs the desktop app on macOS.** Put `HAE_NO_APP=1` before `sh` to leave it out.
+- **The install line also installs the desktop app**: on macOS, and on Linux as a preview. Put `HAE_NO_APP=1` before `sh` to leave it out (on a server, say).
 - **A chat you went back in cannot be opened by Haecceity 0.3.1 or older.** Every other chat still can. A branch of it can too.
 - **The agent can no longer run `git config --global`**, `git lfs install` or anything else that writes your global git settings: the command
   gets "Operation not permitted". Run it yourself, or set it for the project (`git config`).
@@ -197,6 +198,8 @@ What you will notice:
   with no folder. With another `--port`, the agent's commands could reach the page's port, so it shows only the project it was started in, as before.
 - **"For this chat" is no longer offered for your home folder, a folder that holds your keys (`~/.ssh`, `~/.config`, …), one above them, or one
   with `*`, `?` or `\` in its name.** A yes there is for once; every other folder still offers it.
+- **An edit of anything under a hidden file or folder of your home (`~/.config`, a dotfile) is asked each time with its change**, also after
+  "for this chat"; looking into a hidden folder of your home asks each time too.
 - **The third-party licences left Settings › About.** They are under **Third-party licences** in Go to anything (⌘K) and **Licences** in the app's menu.
   About now says "MIT licence, Copyright (c) 2026 rpribau", and its one link to the guides is **Documentation**.
 - A chat that a command started has the line you typed as its title and in search, not the text the command stands for.
@@ -212,10 +215,6 @@ What you will notice:
 
 ### Fixed
 
-- The Linux ARM app job no longer loses the first-paint mark (or a test's report): one queue writes the title the window reads (fix-LNX10).
-- Security (T148-001 to T148-003): an edit of a hidden file or folder of your home is asked every time with its change; more
-  start files, wallets, messengers' sign-ins and tools' tokens are key places; a folder's name can no longer add lines to the
-  system prompt.
 - **The web page's styles are applied in one written order** (T147-001): "Forget this chat…" is red again, "Share with the
   team" is one column on a narrow screen, the text boxes of notes and snippets have their space back, and the registry
   results, the Gitea confirmation and the Go back sheet look as approved. The steps of "Add your own Gitea" and of "Add a
@@ -223,29 +222,9 @@ What you will notice:
   (T147-003).
 - On macOS, two programs started at the same moment could leave a chat that never ended and a `hae serve` that waited for
   ever at Ctrl+C: one kept the other's output open.
-- Tests: two security tests of config and hook-script writes follow the folder ask that now comes before each write
-  (the writes were and are all asked and shown).
-- **An idle chat no longer wakes for the local web index**, which is opened at the first search or page, and the desktop app
-  takes four projects at work at once, not three (fix-POLL).
-**Settings page, security (fix-T143)**
-
-- A rules list put in another order is judged by what the move does: one that loosens a rule asks and says which.
-- A key from a variable of your computer is never sent to a provider's or a search server's address that was set from the
-  settings page, by any later start; only a key saved for that address is. How a forge with a token variable is reached is
-  changed in the file.
-- An agent's "Ask first" that would undo a "Never allow" asks; so does a new key for the mode cycle or for sending.
-- Two new providers differing only in case are not added together; a long address that does not parse is not said back;
-  a new language server can be added; a provider's confirmation shows the port.
-
-- **Security (T140-003): a command of the agent cannot write the default folders of an update.** `~/.local/state/hae` and
-  `~/.local/share/hae` are closed to it also where your terminal's `XDG_` folders are others than the desktop app's, and an
-  update's lock left by a program that died no longer holds the next one back.
+- **An idle chat no longer wakes for the local web index**, which is opened at the first search or page (fix-POLL).
 - **An update that stopped half-way can be finished (T140-002).** Where `hae` is new and the desktop app is old, `hae update`
   and `hae doctor` say so, `hae update` renews the app, and the app's screen tells you to run it.
-- **Security (T140-001): the installer takes tools from the system's folders only.** `hae update` no longer puts the install
-  folder on the installer's `PATH`, and `install.sh`, however you run it, finds `curl`, `tar` and the rest in `/usr/bin`, `/bin`,
-  `/usr/sbin`, `/sbin` (and NixOS's system folder) and nowhere else, and its `curl` no longer reads `~/.curlrc`. If yours come
-  from snap or Homebrew only, install them with your system's package manager.
 - You can scroll up in an answer that is still being written, by however little; a lower window or a growing draft no
   longer stops the following. Names on the knowledge map no longer lie under its key hints and legend.
 
@@ -265,8 +244,6 @@ What you will notice:
 - Two processes no longer damage each other's web index, and two crawlers no longer ask for the same page twice. A search says when a site's
   own delay let it read one page only.
 - The set-up takes any model a provider offers.
-- The public export scan is clean (fix-PUB2): a team test's fake time is near 1 700 000 000, the chat reader's test frames are a copy in the crate's own fixture
-- The public tree's test of the places that clear the environment (T117-003) no longer names `bench/` files the export leaves out (fix-PUB3); a file under a left-out folder is required only when the folder is in the trees, and the docs of the eval, sandbox and web sources no longer name private files.
 
 ### Security
 
@@ -303,6 +280,26 @@ What you will notice:
   Settings no longer offers Claude Code as the form of messages or chooses the folder your Claude login is read from.
 - Settings does not turn off the only agent new chats can start in, and editing a value a project sets no longer copies the
   project's into your file.
+- An edit of a hidden file or folder of your home is asked every time with its change; more
+  start files, wallets, messengers' sign-ins and tools' tokens are key places; a folder's name can no longer add lines to the
+  system prompt (T148-001 to T148-003).
+- **Security (T140-001): the installer takes tools from the system's folders only.** `hae update` no longer puts the install
+  folder on the installer's `PATH`, and `install.sh`, however you run it, finds `curl`, `tar` and the rest in `/usr/bin`, `/bin`,
+  `/usr/sbin`, `/sbin` (and NixOS's system folder) and nowhere else, and its `curl` no longer reads `~/.curlrc`. If yours come
+  from snap or Homebrew only, install them with your system's package manager.
+- **Security (T140-003): a command of the agent cannot write the default folders of an update.** `~/.local/state/hae` and
+  `~/.local/share/hae` are closed to it also where your terminal's `XDG_` folders are others than the desktop app's, and an
+  update's lock left by a program that died no longer holds the next one back.
+
+**Settings page, security (fix-T143)**
+
+- A rules list put in another order is judged by what the move does: one that loosens a rule asks and says which.
+- A key from a variable of your computer is never sent to a provider's or a search server's address that was set from the
+  settings page, by any later start; only a key saved for that address is. How a forge with a token variable is reached is
+  changed in the file.
+- An agent's "Ask first" that would undo a "Never allow" asks; so does a new key for the mode cycle or for sending.
+- Two new providers differing only in case are not added together; a long address that does not parse is not said back;
+  a new language server can be added; a provider's confirmation shows the port.
 
 ### Known limits
 
@@ -320,8 +317,10 @@ The limits of 0.3.1 still hold, but for those marked there as fixed or changed i
 
 **Desktop app**
 
-- macOS only, and not signed by Apple: the install line is the only way to get it. After an update macOS may ask again for access to
-  Documents, Desktop or Downloads. Linux has no app yet.
+- macOS, and Linux as a preview (built and smoke-tested on CI under X11 only, Wayland untested, not yet tried by a person). It needs
+  WebKitGTK 4.1 there (`libwebkit2gtk-4.1-0` on Ubuntu and Debian).
+- On macOS it is not signed by Apple: the install line is the only way to get it. After an update macOS may ask again for access to
+  Documents, Desktop or Downloads.
 - An update from the app opens one window again, on the project you were in and not on its chat; a message you were typing is lost, and the question says so. Closing
   or reloading the window that updates stops the update: if the app then says it does not fit its engine, run the install line again.
 - When macOS or a missing right keeps the app itself from being replaced, `hae` is new and the app is old: `hae update` then says that you have the newest
@@ -388,7 +387,7 @@ The limits of 0.3.1 still hold, but for those marked there as fixed or changed i
 - A browser that is not on Haecceity's list, or whose profile is in another place, is not closed to commands. Other macOS services that fetch
   something for a program were not all tried.
 - Your global git settings are closed as they were at the start: a file you include later is closed from the next start.
-- What is new on Linux was not tried by a person.
+- What is new on Linux, the desktop app included, was not tried by a person.
 
 The guides have the limits of each part in full: `docs/WEB-UI.md`, `docs/PROVIDERS.md`, `docs/MCP.md`, `docs/EXTENSIONS.md`, `docs/KNOWLEDGE.md` and
 `docs/TEAM.md`.
@@ -400,6 +399,11 @@ One entry a package, as it was written when the package was merged, sorted by ki
 a security round is fixed by the entry that names its number.
 
 ### Detail: added
+
+#### Added (dev-REL032, the Linux app preview in the release)
+
+- The two Linux archives hold `hae-app`, `haecceity.desktop` and `haecceity.png`; `install.sh` says it is a preview. `hae app` on Linux
+  without the app says what it says on macOS.
 
 #### Added (docs-UPD, the documents about updates)
 
@@ -1184,6 +1188,13 @@ a security round is fixed by the entry that names its number.
 
 ### Detail: fixed
 
+#### Fixed (moved from the notes above: CI and tests)
+
+- The Linux ARM app job no longer loses the first-paint mark (or a test's report): one queue writes the title the window reads (fix-LNX10).
+- Tests: two security tests of config and hook-script writes follow the folder ask that now comes before each write
+  (the writes were and are all asked and shown).
+- The public export scan is clean (fix-PUB2): a team test's fake time is near 1 700 000 000, the chat reader's test frames are a copy in the crate's own fixture
+- The public tree's test of the places that clear the environment (T117-003) no longer names `bench/` files the export leaves out (fix-PUB3); a file under a left-out folder is required only when the folder is in the trees, and the docs of the eval, sandbox and web sources no longer name private files.
 - T144-001: the launcher and `hae serve --app` close every descriptor above stdio that they were handed, so a long-lived
   child cannot hold another program's pipe (macOS has no `pipe2`). `docs/design/notes/fix-T144.md`.
 #### Fixed (fix-SCROLL)

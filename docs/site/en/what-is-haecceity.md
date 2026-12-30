@@ -10,7 +10,7 @@ The command is `hae`. The name is said hek-SEE-i-tee.
 |---|---|---|
 | Your terminal | `hae` in a project folder | Working next to your shell and editor |
 | Your browser | `hae serve --open` | The knowledge map, the team board, the settings page |
-| A window on macOS | Its icon, or `hae app` | The same page as the browser, in a window of its own |
+| A window on macOS (on Linux, a preview) | Its icon, or `hae app` | The same page as the browser, in a window of its own |
 
 All three run the same engine. They use the same chats, the same settings and the same rules. There is also [`hae run`](scripts.md) for scripts, which takes one message and prints one answer.
 
@@ -26,7 +26,7 @@ All three run the same engine. They use the same chats, the same settings and th
 | System | Terminal and page | Desktop app |
 |---|---|---|
 | macOS, Apple silicon or Intel | Yes | Yes |
-| Linux, x86_64 or aarch64, glibc 2.35 or newer | Yes | No |
+| Linux, x86_64 or aarch64, glibc 2.35 or newer | Yes | [Preview](desktop-app.md#on-linux-a-preview): X11 only on CI, not tried by a person |
 | Windows | No | No |
 
 The page is tested in Chrome on macOS. Firefox, Safari and other systems have not been checked by a person.
